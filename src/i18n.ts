@@ -202,6 +202,35 @@ const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
   "仅账号管理页可以保存云端同步配置": "Only Account Manager can save cloud sync config",
   "仅账号管理页可以测试云端连接": "Only Account Manager can test cloud connection",
   "仅账号管理页可以推送云端同步": "Only Account Manager can push cloud sync",
+  "仅账号管理页可以配置浏览器伴侣": "Only Account Manager can configure browser companion",
+  "仅账号管理页可以打开浏览器扩展目录": "Only Account Manager can open browser extension folder",
+  "仅账号管理页可以预热账号": "Only Account Manager can prewarm accounts",
+  "仅账号管理页可以批量切换轻量模式": "Only Account Manager can batch switch lightweight mode",
+  "当前没有需要切换的账号": "No accounts need switching",
+  "仅账号管理页可以读取媒体缓存": "Only Account Manager can read cached media",
+  "仅账号管理页可以保存附件": "Only Account Manager can save attachments",
+  "仅账号管理页可以保存消息通道配置": "Only Account Manager can save messaging channel settings",
+  "仅账号管理页可以删除消息通道": "Only Account Manager can delete messaging channels",
+  "仅账号管理页可以查看消息通道状态": "Only Account Manager can view messaging channel status",
+  "仅账号管理页可以发起微信扫码绑定": "Only Account Manager can start WeChat QR sign-in",
+  "仅账号管理页可以轮询微信扫码状态": "Only Account Manager can poll WeChat QR sign-in",
+  "仅账号管理页可以保存笔记": "Only Account Manager can save notes",
+  "仅账号管理页可以删除笔记": "Only Account Manager can delete notes",
+  "仅账号管理页可以导出笔记": "Only Account Manager can export notes",
+  "仅账号管理页可以切换 AI 笔记本权限": "Only Account Manager can change AI notebook permissions",
+  "仅账号管理页可以处理 AI 笔记请求": "Only Account Manager can resolve AI note actions",
+  "仅账号管理页可以撤销 AI 笔记操作": "Only Account Manager can undo AI note actions",
+  "仅账号管理页可以处理群聊授权": "Only Account Manager can resolve group approvals",
+  "仅账号管理页可以查看浏览器伴侣状态": "Only Account Manager can view browser companion status",
+  "外部消息通道仅支持桌面端": "External messaging channels are desktop-only",
+  "微信 iLink 通道仅支持桌面端": "WeChat iLink channel is desktop-only",
+  "浏览器伴侣仅支持桌面端": "Browser companion is desktop-only",
+  "无效的缓存文件名": "Invalid cache filename",
+  "缓存媒体文件不存在": "Cached media file not found",
+  "缓存文件体积过大，请使用保存功能到本地查看": "Cached file is too large for inline preview; use Save to open locally",
+  "当前平台暂不支持保存到下载目录": "Saving to Downloads is not supported on this platform",
+  "缓存文件已被清理或不存在": "Cached file was cleared or does not exist",
+  "仅账号管理页可以刷新代理会话": "Only Account Manager can rotate proxy sessions",
 };
 
 const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[]) => string]> = [
@@ -242,9 +271,9 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
   [/^(启动|恢复)自动拉取跳过：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-pull skipped: ${tBackend(reason)}`],
   [/^(启动|恢复)自动合并失败：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-merge failed: ${tBackend(reason)}`],
   [
-    /^同步完成：新增\s*(\d+)\s*个账号，更新\s*(\d+)\s*个账号，写入\s*(\d+)\s*个账号登录态(?:，(\d+)\s*个账号登录态写入失败（(.*)）)?$/,
-    (_, a, u, c, failCnt, failErr) =>
-      `Synced: +${a} added, ${u} updated, ${c} sessions written${failCnt ? `, ${failCnt} failed (${tBackend(failErr || "")})` : ""}`,
+    /^同步完成：新增\s*(\d+)\s*个账号，更新\s*(\d+)\s*个账号，写入\s*(\d+)\s*个账号登录态(?:，合并\s*(\d+)\s*个代理池)?(?:，(\d+)\s*个账号登录态写入失败（(.*)）)?$/,
+    (_, a, u, c, pools, failCnt, failErr) =>
+      `Synced: +${a} added, ${u} updated, ${c} sessions written${pools ? `, ${pools} proxy pools merged` : ""}${failCnt ? `, ${failCnt} failed (${tBackend(failErr || "")})` : ""}`,
   ],
   [/^自动(上传|加密|解密|同步打包)失败：(.*)$/, (_, kind, reason) => {
     const map: Record<string, string> = { "上传": "upload", "加密": "encryption", "解密": "decryption", "同步打包": "packaging" };
@@ -253,6 +282,7 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
   [/^已同步 Cue Agent\/角色列表（共\s*(\d+)\s*个）$/, (_, count) => `Synced Cue roles (${count} total)`],
   [/^已为「(.+?)」开启原生轻量单聊，已释放网页视图$/, (_, alias) => `Enabled lightweight chat for "${alias}" and released webview`],
   [/^已将「(.+?)」切换回网页端模式$/, (_, alias) => `Switched "${alias}" back to web view`],
+  [/^已为「(.+?)」刷新代理会话 IP$/, (_, alias) => `Rotated proxy session IP for "${alias}"`],
   [/^已切换 Cue 角色：(.+)$/, (_, name) => `Switched Cue role: ${name}`],
   [/^已切换到话题：(.+)$/, (_, title) => `Switched topic: ${title}`],
   [/^已归档并开启新的\s*(.+?)\s*对话$/, (_, name) => `Archived and started a new ${tBackend(name)} chat`],
@@ -291,6 +321,13 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
   [/^小豆(?:会话|登录态)已失效\s*\(([^)]+)\)$/, (_, code) => `Xiaodou session expired (${code})`],
   [/^(.+?)（HTTP\s*(\d+)）$/, (_, msg, code) => `${tBackend(msg)} (HTTP ${code})`],
   [/^(.+?)\s*\(HTTP\s*(\d+)\)$/, (_, msg, code) => `${tBackend(msg)} (HTTP ${code})`],
+  [/^解析上传附件「(.+?)」失败[:：]\s*(.*)$/, (_, name, err) => `Failed to parse attachment "${name}": ${tBackend(err)}`],
+  [/^缓存上传附件「(.+?)」失败[:：]\s*(.*)$/, (_, name, err) => `Failed to cache attachment "${name}": ${tBackend(err)}`],
+  [/^读取缓存媒体失败[:：]\s*(.*)$/, (_, err) => `Failed to read cached media: ${tBackend(err)}`],
+  [/^保存文件失败[:：]\s*(.*)$/, (_, err) => `Failed to save file: ${tBackend(err)}`],
+  [/^指挥派单\s*·\s*R(\d+)$/, (_, r) => `Commander Dispatch · R${r}`],
+  [/^已将\s*(\d+)\s*个账号切换为原生轻量模式$/, (_, n) => `Switched ${n} accounts to native lightweight mode`],
+  [/^已将\s*(\d+)\s*个账号切回网页端模式$/, (_, n) => `Switched ${n} accounts back to web view mode`],
 ];
 
 export function tBackend(source: string): string {

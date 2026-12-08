@@ -273,6 +273,7 @@
 | Windows | `account-manager-windows-x64-setup.exe` | x64（Windows 10 / 11） |
 | Android | `account-manager-android-universal-release.apk` | 通用 ABI（Android 7.0+） |
 | iOS | `account-manager-ios-unsigned.ipa` | arm64 未签名安装包（iOS 17.0+，需自签） |
+| Chrome 浏览器伴侣扩展 | `account-manager-browser-extension.zip` | Chrome / Edge 解压安装（开发者模式） |
 
 > `account-manager-macos-universal.app.tar.gz` 仅用于 macOS 应用内自动更新，首次安装请下载 `.dmg`。
 
@@ -354,6 +355,18 @@ npm run tauri -- build
 bash scripts/build-ios-ipa.sh
 cd relay-worker && npx wrangler deploy
 ```
+
+---
+
+## Token 赞助
+
+如果「叠号」帮你省下了时间，欢迎赞助一点 AI Token 续命 ☕（开源免费、纯属自愿，感谢每一份支持！）
+
+<p>
+  <img src="public/sponsor-wechat.jpg" alt="微信支付二维码" width="200" />
+  <img src="public/sponsor-alipay.jpg" alt="支付宝二维码" width="200" />
+  <img src="public/sponsor-binance.png" alt="币安支付二维码" width="200" />
+</p>
 
 ---
 

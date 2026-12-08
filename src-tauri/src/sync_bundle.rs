@@ -1,7 +1,7 @@
 use crate::platform::ImportedCookieSpec;
 use crate::storage::{
   now_ms, AccountRecord, CloudSyncProvider, CueDirectChatRecord, CustomProviderRecord,
-  ExternalAgentRecord, GroupChatRecord, PromptTemplate, WebDavConfig,
+  ExternalAgentRecord, GroupChatRecord, NoteRecord, PromptTemplate, ProxyPool, WebDavConfig,
 };
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -55,6 +55,10 @@ pub struct SyncBundlePayload {
   pub custom_providers: Vec<CustomProviderRecord>,
   #[serde(default)]
   pub prompt_templates: Vec<PromptTemplate>,
+  #[serde(default)]
+  pub notes: Vec<NoteRecord>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub proxy_pools: Vec<ProxyPool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +97,8 @@ pub struct SyncImportSummary {
   pub skipped_cookie_accounts: usize,
   pub merged_groups: usize,
   pub merged_external_agents: usize,
+  #[serde(default)]
+  pub merged_proxy_pools: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2149,6 +2155,7 @@ mod tests {
         proxy_via_relay: false,
         proxy_pool_id: None,
         proxy_pool_node_id: None,
+        proxy_session_nonce: None,
         timezone: Some("America/New_York".to_string()),
         avatar_url: None,
         quota_text: None,
@@ -2169,6 +2176,20 @@ mod tests {
       cue_direct_chats: Vec::new(),
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
+      notes: Vec::new(),
+      proxy_pools: vec![ProxyPool {
+        id: "pool-socks5-test".to_string(),
+        name: "Socks5 Pool".to_string(),
+        proxies: vec!["socks5://127.0.0.1:1080".to_string()],
+        timezone: Some("America/New_York".to_string()),
+        subscription_url: None,
+        node_filter: None,
+        subscription_nodes: Vec::new(),
+        subscription_updated_at_ms: None,
+        bypass_tun: true,
+        dynamic_rotating: false,
+        updated_at_ms: 1700000000000,
+      }],
     };
 
     let encrypted = encrypt_sync_bundle(&payload, "pass1234").expect("encrypt ok");
@@ -2177,6 +2198,9 @@ mod tests {
     let dec = decrypt_sync_bundle(&encrypted, "pass1234").expect("decrypt ok");
     assert_eq!(dec.accounts.len(), 1);
     assert_eq!(dec.accounts[0].alias, "work@example.com");
+    assert_eq!(dec.proxy_pools.len(), 1);
+    assert_eq!(dec.proxy_pools[0].proxies, vec!["socks5://127.0.0.1:1080".to_string()]);
+    assert_eq!(dec.proxy_pools[0].updated_at_ms, 1700000000000);
     assert_eq!(
       dec.account_cookies["muse:11111111-1111-4111-8111-111111111111"][0].value,
       "secret-val"
