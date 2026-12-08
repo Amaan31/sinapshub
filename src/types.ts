@@ -20,7 +20,28 @@ export interface ProviderInfo {
   isCustom?: boolean;
 }
 
-export type CloudSyncProvider = "webdav" | "http" | "cloudflare" | "github_gist";
+export type CloudSyncProvider =
+  | "webdav"
+  | "http"
+  | "cloudflare"
+  | "github_gist"
+  | "self_hosted";
+
+export interface SelfHostedSyncStatus {
+  connected: boolean;
+  connecting: boolean;
+  latestSeq: number;
+  lastError: string | null;
+}
+
+export interface SelfHostedDeviceInfo {
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  createdAtMs: number;
+  lastSeenMs: number;
+  current: boolean;
+}
 
 export interface BrowserBridgeConfig {
   enabled: boolean;
@@ -118,6 +139,9 @@ export interface WebDavConfig {
   autoPullOnResume?: boolean;
   autoPushIntervalMins?: number;
   autoIncludeProxy?: boolean;
+  syncDeviceId?: string;
+  syncEventsCursor?: number;
+  syncRealtimeEnabled?: boolean;
   syncPassphrase?: string;
   lastSyncAtMs?: number;
   lastRemoteExportedAtMs?: number;
@@ -198,6 +222,7 @@ export interface AiReplyNotificationPayload {
   playSound: boolean;
   showPopup: boolean;
   onlyWhenBackground: boolean;
+  windowFocused?: boolean;
 }
 
 export interface ProxyTestResult {
@@ -365,6 +390,7 @@ export interface GroupMediaAttachment {
   localPath?: string | null;
   textPreview?: string | null;
   sizeBytes?: number | null;
+  syncBlobSha256?: string | null;
 }
 
 export interface CachedMediaPayload {
@@ -514,6 +540,7 @@ export interface ManagerSnapshot {
   customProviders?: CustomProviderRecord[];
   promptTemplates?: PromptTemplate[];
   notes?: NoteRecord[];
+  selfHostedSyncStatus?: SelfHostedSyncStatus;
 }
 
 export interface UpdateCheckResult {

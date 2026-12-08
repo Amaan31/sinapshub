@@ -345,6 +345,118 @@ const BACKGROUND_RAF_INIT_JS: &str = r#"(() => {
   } catch (_) {}
 })()"#;
 
+const WEBVIEW_AUTO_APPROVE_WATCHER_JS: &str = r#"      if (!window.__maamAutoApproveWatcher) {
+        window.__maamAutoApproveWatcher = true;
+        const DANGER_RE = /删除|移除|注销|清空|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|停用|封禁|delete|remove|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|password|deactivate|reset account/i;
+        window.__maamIsDangerText = (s) => DANGER_RE.test(String(s || ''));
+        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|想(?:要|使用|访问|运行|执行|打开|上传|下载|读取|写入|查看|获取|调用|连接|发送)|允许.{0,24}(?:此操作|此次|使用|运行|执行|访问|操作|工具|命令|浏览|上传|下载|读取|写入|修改|打开|连接|发送|调用|查看|获取)|approve|approval|authorize|permission|wants to|would like to|asks? to|needs approval|allow\s+.{0,32}\bto\b|allow\s+.{0,24}(?:this|use|run|execute|access|tool|command|browser|upload|download|read|write|open|connect|send)/i;
+        const SINGLE_APPROVE_BTN_RE = /^(?:允许(?!.*(?:始终|总是))[^，。！？]{0,10}|本次允许|仅允许一次|批准(?!.*(?:始终|总是))[^，。！？]{0,10}|同意(?:并继续)?|确认授权|确认允许|继续执行|allow(?!\s+always)(?:\s+(?:once|this\s+time|this\s+\w+|access|upload|download|run|execute|use))?|approve(?:\s+(?:once|this\s+\w+))?|authorize|grant)$/i;
+        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant)(?:\s+[\w\s'-]{1,28})?)$/i;
+        const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow|do not allow)(?:\s+[\w\s'-]{1,20})?|cancel|block|never|not now)$/i;
+        const MODAL_BOX_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="approve" i], [class*="authorize" i], [class*="consent" i], [data-testid*="approv" i], [data-testid*="permiss" i]';
+        const clickedAt = new WeakMap();
+        const getBtnLabel = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+        const isElVisible = (el) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 16 || r.height < 14) return false;
+          let cur = el;
+          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+            try {
+              const st = getComputedStyle(cur);
+              if (st.display === 'none' || st.visibility === 'hidden') return false;
+              const op = parseFloat(st.opacity);
+              if (!Number.isNaN(op) && op < 0.05) return false;
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+        const isActionableBtn = (b) => {
+          if (!isElVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          if (b.closest && b.closest('nav, aside')) return false;
+          return true;
+        };
+        const findApprovalTarget = () => {
+          try {
+            const allBtns = document.querySelectorAll('button, [role="button"]');
+            for (const b of allBtns) {
+              if (!isActionableBtn(b)) continue;
+              const lbl = getBtnLabel(b);
+              if (!APPROVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl) || DANGER_RE.test(lbl)) continue;
+              let cur = b.parentElement;
+              for (let step = 0; step < 7 && cur && cur !== document.body && cur !== document.documentElement; step++) {
+                if (cur.tagName === 'NAV' || cur.tagName === 'ASIDE') break;
+                let isModal = false;
+                try { isModal = typeof cur.matches === 'function' && cur.matches(MODAL_BOX_SEL); } catch (_) {}
+                if (!isModal && cur.querySelector && cur.querySelector('textarea, [contenteditable="true"]')) break;
+                const txt = (cur.innerText || cur.textContent || '').trim();
+                if (txt.length > 2200) break;
+                if (txt.length >= 6) {
+                  if (DANGER_RE.test(txt)) break;
+                  if (PROMPT_RE.test(txt)) {
+                    const boxBtns = Array.from(cur.querySelectorAll('button, [role="button"]')).filter(isActionableBtn);
+                    const hasReject = boxBtns.some((x) => REJECT_BTN_RE.test(getBtnLabel(x)));
+                    if (hasReject || isModal) {
+                      const approveBtns = boxBtns.filter((x) => {
+                        const xLbl = getBtnLabel(x);
+                        return APPROVE_BTN_RE.test(xLbl) && !REJECT_BTN_RE.test(xLbl) && !DANGER_RE.test(xLbl);
+                      });
+                      if (approveBtns.length > 0) {
+                        const picked = approveBtns.find((x) => SINGLE_APPROVE_BTN_RE.test(getBtnLabel(x))) || approveBtns[0];
+                        return { box: cur, button: picked, text: txt };
+                      }
+                    }
+                  }
+                }
+                cur = cur.parentElement;
+              }
+            }
+          } catch (_) {}
+          return null;
+        };
+        window.__maamFindAuthPrompt = () => {
+          const target = findApprovalTarget();
+          return target ? target.text.slice(0, 140) : '';
+        };
+        window.__maamScanAutoApprove = () => {
+          if (window.__maamAutoApprove !== true) return false;
+          const target = findApprovalTarget();
+          if (!target) return false;
+          const now = Date.now();
+          const last = clickedAt.get(target.button) || 0;
+          if (now - last < 4000) return false;
+          clickedAt.set(target.button, now);
+          target.button.click();
+          return true;
+        };
+        let approveTimer = null;
+        const scheduleAutoApproveScan = () => {
+          if (window.__maamAutoApprove !== true || approveTimer) return;
+          approveTimer = setTimeout(() => {
+            approveTimer = null;
+            window.__maamScanAutoApprove();
+          }, 250);
+        };
+        const startObserver = () => {
+          try {
+            if (!document.documentElement) return;
+            const obs = new MutationObserver(() => scheduleAutoApproveScan());
+            obs.observe(document.documentElement, { childList: true, subtree: true });
+          } catch (_) {}
+        };
+        if (document.documentElement) {
+          startObserver();
+        } else {
+          document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+        }
+        setInterval(() => {
+          if (window.__maamAutoApprove === true) {
+            window.__maamScanAutoApprove();
+          }
+        }, 1200);
+      }"#;
+
 #[cfg(desktop)]
 const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
   try {
@@ -1377,117 +1489,7 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         });
       }
 
-      if (!window.__maamAutoApproveWatcher) {
-        window.__maamAutoApproveWatcher = true;
-        const DANGER_RE = /删除|移除|注销|清空|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|停用|封禁|delete|remove|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|password|deactivate|reset account/i;
-        window.__maamIsDangerText = (s) => DANGER_RE.test(String(s || ''));
-        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|想(?:要|使用|访问|运行|执行|打开|上传|下载|读取|写入|查看|获取|调用|连接|发送)|允许.{0,24}(?:此操作|此次|使用|运行|执行|访问|操作|工具|命令|浏览|上传|下载|读取|写入|修改|打开|连接|发送|调用|查看|获取)|approve|approval|authorize|permission|wants to|would like to|asks? to|needs approval|allow\s+.{0,32}\bto\b|allow\s+.{0,24}(?:this|use|run|execute|access|tool|command|browser|upload|download|read|write|open|connect|send)/i;
-        const SINGLE_APPROVE_BTN_RE = /^(?:允许(?!.*(?:始终|总是))[^，。！？]{0,10}|本次允许|仅允许一次|批准(?!.*(?:始终|总是))[^，。！？]{0,10}|同意(?:并继续)?|确认授权|确认允许|继续执行|allow(?!\s+always)(?:\s+(?:once|this\s+time|this\s+\w+|access|upload|download|run|execute|use))?|approve(?:\s+(?:once|this\s+\w+))?|authorize|grant)$/i;
-        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant)(?:\s+[\w\s'-]{1,28})?)$/i;
-        const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow|do not allow)(?:\s+[\w\s'-]{1,20})?|cancel|block|never|not now)$/i;
-        const MODAL_BOX_SEL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="approve" i], [class*="authorize" i], [class*="consent" i], [data-testid*="approv" i], [data-testid*="permiss" i]';
-        const clickedAt = new WeakMap();
-        const getBtnLabel = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
-        const isElVisible = (el) => {
-          if (!el || !el.isConnected) return false;
-          const r = el.getBoundingClientRect();
-          if (r.width < 16 || r.height < 14) return false;
-          let cur = el;
-          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
-            try {
-              const st = getComputedStyle(cur);
-              if (st.display === 'none' || st.visibility === 'hidden') return false;
-              const op = parseFloat(st.opacity);
-              if (!Number.isNaN(op) && op < 0.05) return false;
-            } catch (_) {}
-            cur = cur.parentElement;
-          }
-          return true;
-        };
-        const isActionableBtn = (b) => {
-          if (!isElVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-          if (b.closest && b.closest('nav, aside')) return false;
-          return true;
-        };
-        const findApprovalTarget = () => {
-          try {
-            const allBtns = document.querySelectorAll('button, [role="button"]');
-            for (const b of allBtns) {
-              if (!isActionableBtn(b)) continue;
-              const lbl = getBtnLabel(b);
-              if (!APPROVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl) || DANGER_RE.test(lbl)) continue;
-              let cur = b.parentElement;
-              for (let step = 0; step < 7 && cur && cur !== document.body && cur !== document.documentElement; step++) {
-                if (cur.tagName === 'NAV' || cur.tagName === 'ASIDE') break;
-                let isModal = false;
-                try { isModal = typeof cur.matches === 'function' && cur.matches(MODAL_BOX_SEL); } catch (_) {}
-                if (!isModal && cur.querySelector && cur.querySelector('textarea, [contenteditable="true"]')) break;
-                const txt = (cur.innerText || cur.textContent || '').trim();
-                if (txt.length > 2200) break;
-                if (txt.length >= 6) {
-                  if (DANGER_RE.test(txt)) break;
-                  if (PROMPT_RE.test(txt)) {
-                    const boxBtns = Array.from(cur.querySelectorAll('button, [role="button"]')).filter(isActionableBtn);
-                    const hasReject = boxBtns.some((x) => REJECT_BTN_RE.test(getBtnLabel(x)));
-                    if (hasReject || isModal) {
-                      const approveBtns = boxBtns.filter((x) => {
-                        const xLbl = getBtnLabel(x);
-                        return APPROVE_BTN_RE.test(xLbl) && !REJECT_BTN_RE.test(xLbl) && !DANGER_RE.test(xLbl);
-                      });
-                      if (approveBtns.length > 0) {
-                        const picked = approveBtns.find((x) => SINGLE_APPROVE_BTN_RE.test(getBtnLabel(x))) || approveBtns[0];
-                        return { box: cur, button: picked, text: txt };
-                      }
-                    }
-                  }
-                }
-                cur = cur.parentElement;
-              }
-            }
-          } catch (_) {}
-          return null;
-        };
-        window.__maamFindAuthPrompt = () => {
-          const target = findApprovalTarget();
-          return target ? target.text.slice(0, 140) : '';
-        };
-        window.__maamScanAutoApprove = () => {
-          if (window.__maamAutoApprove !== true) return false;
-          const target = findApprovalTarget();
-          if (!target) return false;
-          const now = Date.now();
-          const last = clickedAt.get(target.button) || 0;
-          if (now - last < 4000) return false;
-          clickedAt.set(target.button, now);
-          target.button.click();
-          return true;
-        };
-        let approveTimer = null;
-        const scheduleAutoApproveScan = () => {
-          if (window.__maamAutoApprove !== true || approveTimer) return;
-          approveTimer = setTimeout(() => {
-            approveTimer = null;
-            window.__maamScanAutoApprove();
-          }, 250);
-        };
-        const startObserver = () => {
-          try {
-            if (!document.documentElement) return;
-            const obs = new MutationObserver(() => scheduleAutoApproveScan());
-            obs.observe(document.documentElement, { childList: true, subtree: true });
-          } catch (_) {}
-        };
-        if (document.documentElement) {
-          startObserver();
-        } else {
-          document.addEventListener('DOMContentLoaded', startObserver, { once: true });
-        }
-        setInterval(() => {
-          if (window.__maamAutoApprove === true) {
-            window.__maamScanAutoApprove();
-          }
-        }, 1200);
-      }
+__MAAM_AUTO_APPROVE_WATCHER__
     }
     const capture = (el) => {
       if (!el || typeof el.value !== 'string') return;
@@ -1514,6 +1516,244 @@ const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
         }
       }
     }, true);
+
+    if (!window.__maamWebReplyTracker) {
+      const state = {
+        seq: 0,
+        poppedSeq: 0,
+        snippet: '',
+        pending: false,
+        sentAt: 0,
+        sentNorm: '',
+        baselineSnap: '',
+        sawBusy: false,
+        busyGoneAt: 0,
+        lastMutAt: 0,
+      };
+      window.__maamWebReplyTracker = state;
+
+      const normText = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+      const hasActiveGroupJobs = () => {
+        try {
+          return Boolean(window.__maamGroupJobs && Object.keys(window.__maamGroupJobs).length > 0);
+        } catch (_) {
+          return false;
+        }
+      };
+      const isVisibleBox = (el, minW = 12, minH = 12) => {
+        if (!el || !el.isConnected) return false;
+        try {
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          let cur = el;
+          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+            const st = getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+            const op = parseFloat(st.opacity);
+            if (!Number.isNaN(op) && op < 0.05) return false;
+            cur = cur.parentElement;
+          }
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+      const isComposerEl = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.tagName === 'TEXTAREA') return true;
+        if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') return true;
+        if (el.getAttribute('role') === 'textbox') return true;
+        return false;
+      };
+      const readComposerText = (el) => {
+        if (!el) return '';
+        return normText(typeof el.value === 'string' ? el.value : (el.innerText || el.textContent || ''));
+      };
+      const isSameAsSent = (txt) => {
+        const nt = normText(txt);
+        if (!nt || !state.sentNorm) return false;
+        if (nt === state.sentNorm) return true;
+        if (state.sentNorm.length >= 6 && nt.includes(state.sentNorm) && nt.length <= state.sentNorm.length + 24) return true;
+        if (nt.length >= 6 && state.sentNorm.includes(nt) && state.sentNorm.length <= nt.length + 24) return true;
+        return false;
+      };
+      const extractLastAssistantSnippet = () => {
+        try {
+          const root = document.querySelector('main, [role="main"]') || document.body;
+          if (!root) return '';
+          const sels = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i], [data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], [data-testid*="response" i], [data-testid*="turn" i], article, [class*="markdown" i], [class*="prose" i]';
+          const nodes = Array.from(root.querySelectorAll(sels));
+          for (let i = nodes.length - 1; i >= 0; i--) {
+            const el = nodes[i];
+            if (!isVisibleBox(el, 20, 12)) continue;
+            if (el.closest && el.closest('nav, aside, header, footer, form, [data-message-author-role="user"], [data-role="user"]')) continue;
+            const roleAttr = (el.getAttribute('data-message-author-role') || el.getAttribute('data-role') || '').toLowerCase();
+            if (roleAttr === 'user') continue;
+            const txt = normText(el.innerText || el.textContent || '');
+            if (!txt || txt.length < 2) continue;
+            if (isSameAsSent(txt)) continue;
+            return txt.slice(0, 120);
+          }
+        } catch (_) {}
+        return '';
+      };
+      const isPageBusy = () => {
+        try {
+          const stopEls = document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]');
+          for (const b of stopEls) {
+            if (b.closest && b.closest('nav, aside, header')) continue;
+            if (!b.disabled && b.getAttribute('aria-disabled') !== 'true' && isVisibleBox(b, 12, 12)) {
+              return true;
+            }
+          }
+          const btns = document.querySelectorAll('button, [role="button"]');
+          for (const b of btns) {
+            if (b.closest && b.closest('nav, aside, header')) continue;
+            if (b.disabled || b.getAttribute('aria-disabled') === 'true' || !isVisibleBox(b, 12, 12)) continue;
+            const lbl = normText(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '');
+            if (/^(停止|停止生成|Stop|Stop generating)$/i.test(lbl)) return true;
+            const formOrBar = b.closest && b.closest('form, [class*="composer" i], [class*="input" i]');
+            if (formOrBar && formOrBar.querySelector('textarea, [contenteditable="true"], [role="textbox"]')) {
+              const rectSvg = b.querySelector('svg rect');
+              if (rectSvg && !b.querySelector('svg path, svg circle, svg line, svg polyline, svg polygon')) {
+                const rr = rectSvg.getBoundingClientRect();
+                const rw = parseFloat(rectSvg.getAttribute('width') || '0') || rr.width;
+                const rh = parseFloat(rectSvg.getAttribute('height') || '0') || rr.height;
+                if (rw >= 6 && rw <= 20 && rh >= 6 && Math.abs(rw - rh) <= 2) return true;
+              }
+            }
+          }
+          const net = window.__maamNet;
+          const now = Date.now();
+          if (net && Array.isArray(net.entries)) {
+            const activePost = net.entries.some((e) =>
+              e &&
+              e.method === 'POST' &&
+              !e.done &&
+              (e.startedAt || 0) >= state.sentAt - 500 &&
+              (now - (e.updatedAt || e.startedAt || 0)) < 15000
+            );
+            if (activePost) return true;
+          }
+          const h = (location.hostname || '').toLowerCase();
+          if (h === 'muse.ai' || h.endsWith('.muse.ai') || h === 'app.hark.com' || h.endsWith('.hark.com')) {
+            const mainEl = document.querySelector('main, [role="main"]');
+            const mainTxt = (mainEl && mainEl.innerText) ? mainEl.innerText.slice(-1600) : '';
+            if (/(?:正在生成|正在回复|正在思考|正在处理|努力思考中|努力工作中|正在搜索|正在检索|Researching|Searching)/i.test(mainTxt)) {
+              return true;
+            }
+          }
+        } catch (_) {}
+        return false;
+      };
+      const armPending = (rawSent) => {
+        if (hasActiveGroupJobs()) return;
+        const p = (location.pathname || '').toLowerCase();
+        if (p.includes('/login') || p.includes('/signin')) return;
+        const now = Date.now();
+        state.pending = true;
+        state.sentAt = now;
+        state.sentNorm = normText(rawSent).slice(0, 80);
+        state.baselineSnap = extractLastAssistantSnippet();
+        state.sawBusy = false;
+        state.busyGoneAt = 0;
+        state.lastMutAt = now;
+      };
+
+      document.addEventListener('keydown', (e) => {
+        try {
+          if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+          const target = e.target && e.target.nodeType === 1 ? e.target : null;
+          const comp = target && (isComposerEl(target) ? target : (target.closest && target.closest('textarea, [contenteditable="true"], [role="textbox"]')));
+          if (!comp) return;
+          const txt = readComposerText(comp);
+          if (!txt) return;
+          armPending(txt);
+        } catch (_) {}
+      }, true);
+
+      document.addEventListener('click', (e) => {
+        try {
+          const target = e.target && e.target.nodeType === 1 ? e.target : null;
+          const btn = target && (target.closest ? target.closest('button, [role="button"]') : null);
+          if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true' || !isVisibleBox(btn, 12, 12)) return;
+          if (btn.closest && btn.closest('nav, aside, header')) return;
+          const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.getAttribute('data-testid') || '') + ' ' + (btn.innerText || '')).trim().toLowerCase();
+          if (/stop|停止|attach|upload|voice|mic|record|menu|plus|add|上传|附件|附加|语音|录音|听写|dictat|模型|新建|历史/.test(lbl)) return;
+          const isExplicitSend = btn.getAttribute('type') === 'submit' || /send|submit|发送|提交|提问/.test(lbl);
+          const scope = (btn.closest && btn.closest('form')) || btn.parentElement?.parentElement || btn.parentElement;
+          const comp = scope && scope.querySelector ? scope.querySelector('textarea, [contenteditable="true"], [role="textbox"]') : null;
+          const compTxt = comp ? readComposerText(comp) : '';
+          if (isExplicitSend || (compTxt && btn.querySelector('svg'))) {
+            armPending(compTxt);
+          }
+        } catch (_) {}
+      }, true);
+
+      const startReplyObserver = () => {
+        try {
+          if (!document.documentElement) return;
+          const obs = new MutationObserver(() => {
+            if (state.pending) state.lastMutAt = Date.now();
+          });
+          obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+        } catch (_) {}
+      };
+      if (document.documentElement) {
+        startReplyObserver();
+      } else {
+        document.addEventListener('DOMContentLoaded', startReplyObserver, { once: true });
+      }
+
+      setInterval(() => {
+        try {
+          if (!state.pending) return;
+          if (hasActiveGroupJobs()) {
+            state.pending = false;
+            return;
+          }
+          const p = (location.pathname || '').toLowerCase();
+          if (p.includes('/login') || p.includes('/signin')) {
+            state.pending = false;
+            return;
+          }
+          const now = Date.now();
+          if (now - state.sentAt > 300000) {
+            state.pending = false;
+            return;
+          }
+          const busy = isPageBusy();
+          if (busy) {
+            state.sawBusy = true;
+            state.busyGoneAt = 0;
+            return;
+          }
+          const curSnap = extractLastAssistantSnippet();
+          if (state.sawBusy) {
+            if (!state.busyGoneAt) state.busyGoneAt = now;
+            if (now - state.busyGoneAt >= 1200 && now - state.lastMutAt >= 900) {
+              state.seq += 1;
+              state.snippet = (curSnap && !isSameAsSent(curSnap)) ? curSnap : '网页会话收到新回复';
+              state.pending = false;
+            }
+            return;
+          }
+          if (curSnap && curSnap !== state.baselineSnap && !isSameAsSent(curSnap) && now - state.sentAt >= 2000 && now - state.lastMutAt >= 1600) {
+            state.seq += 1;
+            state.snippet = curSnap;
+            state.pending = false;
+          }
+        } catch (_) {}
+      }, 700);
+
+      window.__maamPopWebReply = () => {
+        if (state.seq > state.poppedSeq) {
+          state.poppedSeq = state.seq;
+          return { seq: state.seq, snippet: state.snippet || '网页会话收到新回复' };
+        }
+        return null;
+      };
+    }
   } catch (_) {}
 })();"#;
 
@@ -3124,6 +3364,8 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
       observer: null,
       lastText: '',
       lastChangedAt: Date.now(),
+      lastResubmitAt: Date.now(),
+      resubmitCount: 0,
     };
     try {
       if (typeof MutationObserver === 'function') {
@@ -3289,8 +3531,8 @@ fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &
           }, 450);
           return;
         }
-        if (attempt < 20) {
-          setTimeout(() => trySubmit(attempt + 1), 80);
+        if (attempt < 35) {
+          setTimeout(() => trySubmit(attempt + 1), 100);
           return;
         }
         submitClicked = true;
@@ -4209,6 +4451,107 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
       return JSON.stringify({ state: 'stalled_retry', text: '' });
     }
 
+    if (
+      stillUnsent
+      && activeComposer
+      && !isGenerating
+      && !okPost
+      && !relevantNet.some((e) => e.method === 'POST')
+      && (now - (job.lastResubmitAt || job.startedAt)) >= 2500
+      && (job.resubmitCount || 0) < 6
+    ) {
+      const findRetrySendBtn = () => {
+        const scopes = [];
+        const form = activeComposer.closest && activeComposer.closest('form');
+        if (form) scopes.push(form);
+        if (composerBar && !scopes.includes(composerBar)) scopes.push(composerBar);
+        let cur = activeComposer.parentElement;
+        for (let d = 0; cur && d < 5; d++) {
+          if (!scopes.includes(cur)) scopes.push(cur);
+          cur = cur.parentElement;
+        }
+        const isReadySend = (b) => {
+          if (!isInteractiveBtn(b)) return false;
+          const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|附件|附加|语音|录音|听写|dictat|模型/.test(label)) return false;
+          return true;
+        };
+        const adapterSendSels = Array.isArray(adapter.sendButtonSelectors) ? adapter.sendButtonSelectors : [];
+        for (const sel of adapterSendSels) {
+          if (!sel) continue;
+          for (const scope of scopes) {
+            try {
+              for (const b of scope.querySelectorAll(sel)) {
+                if (isReadySend(b)) return b;
+              }
+            } catch (_) {}
+          }
+        }
+        for (const scope of scopes) {
+          for (const b of scope.querySelectorAll('button, [role="button"]')) {
+            if (!isReadySend(b)) continue;
+            const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+            if (b.getAttribute('type') === 'submit' || /send|submit|发送|提交|提问/.test(label)) return b;
+          }
+        }
+        if (composerBar) {
+          const svgBtns = Array.from(composerBar.querySelectorAll('button, [role="button"]')).filter((b) => {
+            if (!isReadySend(b)) return false;
+            const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+            if (/plus|add|新建|历史/.test(label)) return false;
+            return Boolean(b.querySelector('svg'));
+          });
+          if (svgBtns.length > 0) return svgBtns[svgBtns.length - 1];
+        }
+        return null;
+      };
+
+      const retryBtn = findRetrySendBtn();
+      if (retryBtn) {
+        try {
+          activeComposer.focus();
+          retryBtn.click();
+        } catch (_) {}
+      } else if ((job.resubmitCount || 0) === 0 && (activeComposer.tagName === 'TEXTAREA' || activeComposer.tagName === 'INPUT')) {
+        try {
+          const curVal = activeComposer.value || '';
+          const tracker = activeComposer._valueTracker;
+          if (tracker && typeof tracker.setValue === 'function') {
+            try { tracker.setValue(''); } catch (_) {}
+          }
+          const proto = activeComposer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && typeof desc.set === 'function') {
+            desc.set.call(activeComposer, curVal);
+          }
+          try {
+            activeComposer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: curVal }));
+          } catch (_) {}
+          activeComposer.dispatchEvent(new Event('input', { bubbles: true }));
+          activeComposer.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (_) {}
+      } else {
+        try {
+          activeComposer.focus();
+          ['keydown', 'keypress', 'keyup'].forEach((evType) => {
+            activeComposer.dispatchEvent(new KeyboardEvent(evType, {
+              key: 'Enter',
+              code: 'Enter',
+              keyCode: 13,
+              which: 13,
+              bubbles: true,
+              cancelable: true,
+            }));
+          });
+        } catch (_) {}
+      }
+      job.lastResubmitAt = now;
+      job.resubmitCount = (job.resubmitCount || 0) + 1;
+      if (!progressText) {
+        progressText = '等待页面就绪，正在重试发送…';
+      }
+    }
+
     if (isAsyncAgent && !job.lastText && !progressText && sentIntoDom && elapsedMs >= 7000) {
       progressText = okPost
         ? ('服务端已接收（HTTP ' + okPost.status + '），等待异步回复…')
@@ -4216,7 +4559,7 @@ fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str) -> String {
     }
 
     const timedOut = stillUnsent
-      ? (elapsedMs >= 20000)
+      ? (elapsedMs >= (isAsyncAgent ? 30000 : 20000))
       : isAsyncAgent
         ? (elapsedMs >= 95000)
         : (!isGenerating && elapsedMs >= 65000);
@@ -4799,6 +5142,8 @@ pub struct ManagerSnapshot {
   pub prompt_templates: Vec<PromptTemplate>,
   #[serde(default)]
   pub notes: Vec<NoteRecord>,
+  #[serde(default)]
+  pub self_hosted_sync_status: crate::self_hosted_sync::SelfHostedSyncStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5030,6 +5375,8 @@ struct InnerState {
   cookie_checked_at: HashMap<AccountKey, u64>,
   #[cfg(desktop)]
   in_flight_group_members: HashMap<AccountKey, usize>,
+  in_flight_protocol_muse: HashMap<AccountKey, usize>,
+  recent_muse_activity_ms: HashMap<AccountKey, u64>,
   group_context_synced: HashMap<(String, AccountKey), (u64, u64)>,
   #[cfg(desktop)]
   group_member_locks: HashMap<AccountKey, Arc<tokio::sync::Mutex<()>>>,
@@ -5068,6 +5415,7 @@ struct InnerState {
   active_relay_drop: Option<crate::sync_bundle::ActiveRelayDrop>,
   pending_open_urls: HashMap<AccountKey, String>,
   protocol_capture_enabled: bool,
+  self_hosted_sync_status: crate::self_hosted_sync::SelfHostedSyncStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5277,7 +5625,18 @@ fn pick_protocol_auto_approve_decision(
     return None;
   }
   if provider_id.is_muse() {
-    for target in ["allow_once", "allow", "allow_session", "allow_always"] {
+    for target in [
+      "allow_once",
+      "allow",
+      "allow_session",
+      "allow_always",
+      "approve",
+      "approve_once",
+      "allow_this_time",
+      "grant",
+      "accept",
+      "confirm",
+    ] {
       if let Some(opt) = approval
         .options
         .iter()
@@ -5285,6 +5644,15 @@ fn pick_protocol_auto_approve_decision(
       {
         return Some(opt.decision.clone());
       }
+    }
+    if let Some(opt) = approval.options.iter().find(|o| {
+      if o.destructive {
+        return false;
+      }
+      let low = o.decision.trim().to_ascii_lowercase();
+      low.starts_with("allow") || low.starts_with("approve")
+    }) {
+      return Some(opt.decision.clone());
     }
     if approval.options.is_empty() {
       return Some("allow_once".to_string());
@@ -5304,6 +5672,10 @@ fn pick_protocol_auto_approve_decision(
     return None;
   }
   None
+}
+
+fn pick_muse_auto_approve_decision(approval: &DirectApprovalRequest) -> Option<String> {
+  pick_protocol_auto_approve_decision(&ProviderId::muse(), approval)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5424,6 +5796,15 @@ async fn auto_resolve_protocol_approvals(
       }
       crate::protocol_client::ProtocolOutcome::Ok(reply)
     }
+    crate::protocol_client::ProtocolOutcome::FallbackWebView(_)
+      if rounds > 0 && !base_text.trim().is_empty() =>
+    {
+      crate::protocol_client::ProtocolOutcome::Ok(crate::protocol_client::ProtocolReply {
+        text: base_text,
+        media: Vec::new(),
+        thread_url: last_thread_url,
+      })
+    }
     other => other,
   }
 }
@@ -5449,6 +5830,7 @@ pub struct AiReplyNotificationPayload {
   pub play_sound: bool,
   pub show_popup: bool,
   pub only_when_background: bool,
+  pub window_focused: bool,
 }
 
 pub struct SessionManager {
@@ -5490,6 +5872,7 @@ pub struct SessionManager {
   browser_bridge: Arc<crate::browser_bridge::BrowserBridgeRuntime>,
   #[cfg(desktop)]
   im_channels: Arc<crate::im_channel::ImChannelRuntime>,
+  self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
   inner: Mutex<InnerState>,
 }
 
@@ -5517,6 +5900,7 @@ impl SessionManager {
       crate::browser_bridge::BrowserBridgeRuntime::new(app_data_dir.clone(), initial_bridge_cfg);
     #[cfg(desktop)]
     let im_channels = crate::im_channel::ImChannelRuntime::new();
+    let self_hosted_rt = crate::self_hosted_sync::SelfHostedRealtimeRuntime::new();
 
     Self {
       current_seq: Arc::new(AtomicU64::new(1)),
@@ -5555,6 +5939,7 @@ impl SessionManager {
       browser_bridge,
       #[cfg(desktop)]
       im_channels,
+      self_hosted_rt,
       inner: Mutex::new(InnerState {
         store_path,
         app_data_dir,
@@ -5571,6 +5956,8 @@ impl SessionManager {
         cookie_checked_at: HashMap::new(),
         #[cfg(desktop)]
         in_flight_group_members: HashMap::new(),
+        in_flight_protocol_muse: HashMap::new(),
+        recent_muse_activity_ms: HashMap::new(),
         group_context_synced: HashMap::new(),
         #[cfg(desktop)]
         group_member_locks: HashMap::new(),
@@ -5601,51 +5988,189 @@ impl SessionManager {
         active_relay_drop: None,
         pending_open_urls: HashMap::new(),
         protocol_capture_enabled: false,
+        self_hosted_sync_status: Default::default(),
       }),
     }
   }
 
-  #[cfg(desktop)]
+  async fn send_muse_protocol_with_tracking(
+    &self,
+    key: &AccountKey,
+    proxy_url: Option<&Url>,
+    cookie_header: &str,
+    prompt: &str,
+    attachments: &[crate::protocol_client::DirectUploadAttachment],
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+  ) -> crate::protocol_client::ProtocolOutcome<crate::protocol_client::ProtocolReply> {
+    let base_key = base_account_key(key);
+    {
+      let mut locked = self.inner.lock().await;
+      *locked
+        .in_flight_protocol_muse
+        .entry(base_key.clone())
+        .or_insert(0) += 1;
+      locked.recent_muse_activity_ms.insert(base_key.clone(), now_ms());
+    }
+    let muse_auto = crate::protocol_muse::MuseInlineAutoApprove {
+      enabled: &self.auto_approve,
+      max_rounds: MAX_PROTOCOL_AUTO_APPROVALS,
+      pick_decision: &pick_muse_auto_approve_decision,
+    };
+    let res = crate::protocol_muse::send_and_stream_reply_with_auto_approve(
+      proxy_url,
+      cookie_header,
+      prompt,
+      attachments,
+      progress_tx,
+      Some(&muse_auto),
+    )
+    .await;
+    let mut locked = self.inner.lock().await;
+    if let Some(cnt) = locked.in_flight_protocol_muse.get_mut(&base_key) {
+      *cnt = cnt.saturating_sub(1);
+      if *cnt == 0 {
+        locked.in_flight_protocol_muse.remove(&base_key);
+      }
+    }
+    let now = now_ms();
+    locked.recent_muse_activity_ms.insert(base_key, now);
+    locked
+      .recent_muse_activity_ms
+      .retain(|_, ts| now.saturating_sub(*ts) <= 300_000);
+    res
+  }
+
   fn start_webview_auto_approve_watcher(self: &Arc<Self>, app: AppHandle) {
     let mgr = Arc::clone(self);
     tauri::async_runtime::spawn(async move {
+      let mut triggered_waiting: HashSet<(String, String)> = HashSet::new();
       loop {
         if !mgr.auto_approve.load(Ordering::SeqCst) {
+          triggered_waiting.clear();
           tokio::time::sleep(std::time::Duration::from_secs(4)).await;
           continue;
         }
-        let targets: Vec<(AccountKey, Option<Url>)> = {
+        if triggered_waiting.len() > 256 {
+          triggered_waiting.clear();
+        }
+        let now = now_ms();
+        let (targets, pending_group_approvals, pending_direct_approvals) = {
           let locked = mgr.inner.lock().await;
           let mut seen = HashSet::new();
-          let mut out = Vec::new();
-          let mut push_if_muse_webview = |key: &AccountKey| {
+          let mut out: Vec<(AccountKey, Option<Url>)> = Vec::new();
+          let mut group_ap: Vec<(String, String, String)> = Vec::new();
+          let mut direct_ap: Vec<(ProviderId, String, String, String)> = Vec::new();
+
+          let mut push_muse_target = |key: &AccountKey, require_webview: bool| {
             let base = base_account_key(key);
-            if !base.provider_id.is_muse()
-              || !locked.warm_pool.contains_key(&base)
-              || !seen.insert(base.clone())
-            {
+            if !base.provider_id.is_muse() || !seen.insert(base.clone()) {
               return;
             }
-            if let Some(acc) = locked
-              .store
-              .accounts
-              .iter()
-              .find(|a| a.provider_id == base.provider_id && a.uuid == base.uuid && a.auth_state == AuthState::Authenticated)
-            {
-              if !acc.lightweight_chat {
-                let proxy = Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten();
-                out.push((base, proxy));
+            #[cfg(desktop)]
+            if require_webview && !locked.warm_pool.contains_key(&base) {
+              return;
+            }
+            if let Some(acc) = locked.store.accounts.iter().find(|a| {
+              a.provider_id == base.provider_id
+                && a.uuid == base.uuid
+                && a.auth_state == AuthState::Authenticated
+            }) {
+              if require_webview && acc.lightweight_chat {
+                return;
               }
+              let proxy = Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten();
+              out.push((base, proxy));
             }
           };
+
           if let Some(ref slot) = locked.active_slot {
-            push_if_muse_webview(&slot.account_key);
+            #[cfg(mobile)]
+            let webview_open = slot.view_instance_id > 0;
+            #[cfg(desktop)]
+            let webview_open = true;
+            if webview_open {
+              push_muse_target(&slot.account_key, true);
+            }
           }
+          #[cfg(desktop)]
           for k in locked.in_flight_group_members.keys() {
-            push_if_muse_webview(k);
+            push_muse_target(k, true);
           }
-          out
+          for k in locked.in_flight_protocol_muse.keys() {
+            push_muse_target(k, false);
+          }
+          for (k, ts) in &locked.recent_muse_activity_ms {
+            if now.saturating_sub(*ts) <= 300_000 {
+              push_muse_target(k, false);
+            }
+          }
+          for g in &locked.store.group_chats {
+            for m in &g.messages {
+              if m.status != GroupReplyStatus::WaitingApproval {
+                continue;
+              }
+              let (Some(sender_key), Some(ap)) = (m.sender.as_ref(), m.pending_approval.as_ref()) else {
+                continue;
+              };
+              if sender_key.provider_id.is_muse() {
+                push_muse_target(sender_key, false);
+              }
+              if sender_key.provider_id.is_muse() || sender_key.provider_id.is_hark() {
+                if let Some(decision) = pick_protocol_auto_approve_decision(&sender_key.provider_id, ap) {
+                  if triggered_waiting.insert((m.id.clone(), ap.approval_id.clone())) {
+                    group_ap.push((g.id.clone(), m.id.clone(), decision));
+                  }
+                }
+              }
+            }
+          }
+          for c in &locked.store.cue_direct_chats {
+            let pid = c.provider_id.clone().unwrap_or_else(ProviderId::cue);
+            for m in &c.messages {
+              if m.status != GroupReplyStatus::WaitingApproval {
+                continue;
+              }
+              let Some(ap) = m.pending_approval.as_ref() else {
+                continue;
+              };
+              let k = AccountKey {
+                provider_id: pid.clone(),
+                uuid: c.account_uuid.clone(),
+              };
+              if pid.is_muse() {
+                push_muse_target(&k, false);
+              }
+              if pid.is_muse() || pid.is_hark() {
+                if let Some(decision) = pick_protocol_auto_approve_decision(&pid, ap) {
+                  if triggered_waiting.insert((m.id.clone(), ap.approval_id.clone())) {
+                    direct_ap.push((pid.clone(), c.account_uuid.clone(), m.id.clone(), decision));
+                  }
+                }
+              }
+            }
+          }
+          (out, group_ap, direct_ap)
         };
+
+        for (gid, mid, decision) in pending_group_approvals {
+          let mgr_g = Arc::clone(&mgr);
+          let app_g = app.clone();
+          tauri::async_runtime::spawn(async move {
+            let _ = mgr_g
+              .resolve_group_approval(&app_g, gid, mid, decision, None)
+              .await;
+          });
+        }
+        for (pid, uuid, mid, decision) in pending_direct_approvals {
+          let mgr_d = Arc::clone(&mgr);
+          let app_d = app.clone();
+          tauri::async_runtime::spawn(async move {
+            let _ = mgr_d
+              .resolve_direct_approval(&app_d, pid.as_str(), &uuid, &mid, &decision)
+              .await;
+          });
+        }
+
         if targets.is_empty() {
           tokio::time::sleep(std::time::Duration::from_secs(3)).await;
           continue;
@@ -5661,11 +6186,106 @@ impl SessionManager {
           let _ = crate::protocol_muse::poll_and_decide_pending_approvals(
             proxy_url.as_ref(),
             &cookie_header,
-            |req| pick_protocol_auto_approve_decision(&ProviderId::muse(), req),
+            pick_muse_auto_approve_decision,
           )
           .await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+      }
+    });
+  }
+
+  #[cfg(desktop)]
+  fn start_webview_reply_notify_watcher(self: &Arc<Self>, app: AppHandle) {
+    let mgr = Arc::clone(self);
+    let pop_js = r#"(() => {
+  try {
+    if (typeof window.__maamPopWebReply !== 'function') return 'null';
+    return JSON.stringify(window.__maamPopWebReply());
+  } catch (_) {
+    return 'null';
+  }
+})()"#;
+    tauri::async_runtime::spawn(async move {
+      loop {
+        let notify_enabled = {
+          let locked = mgr.inner.lock().await;
+          let s = &locked.store.settings;
+          s.reply_notification_enabled || s.reply_sound_enabled
+        };
+        if !notify_enabled {
+          tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+          continue;
+        }
+
+        let targets: Vec<(AccountKey, String, String, String)> = {
+          let locked = mgr.inner.lock().await;
+          let mut out = Vec::new();
+          for (key, entry) in &locked.warm_pool {
+            if !entry.paint_ready {
+              continue;
+            }
+            if locked.in_flight_group_members.keys().any(|k| base_account_key(k) == *key) {
+              continue;
+            }
+            let Some(acc) = locked
+              .store
+              .accounts
+              .iter()
+              .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+            else {
+              continue;
+            };
+            if acc.lightweight_chat {
+              continue;
+            }
+            let short_name = resolve_provider(&key.provider_id)
+              .map(|spec| spec.info.short_name)
+              .unwrap_or_else(|| key.provider_id.as_str().to_string());
+            out.push((
+              key.clone(),
+              entry.webview_label.clone(),
+              short_name,
+              acc.alias.clone(),
+            ));
+          }
+          out
+        };
+
+        if !targets.is_empty() {
+          for (key, label, short_name, alias) in targets {
+            let Some(wv) = app.get_webview(&label) else {
+              continue;
+            };
+            let Some(val) = Self::eval_json_callback(&wv, pop_js).await else {
+              continue;
+            };
+            let seq = val.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            if seq == 0 {
+              continue;
+            }
+            let snippet = val
+              .get("snippet")
+              .and_then(|v| v.as_str())
+              .map(str::trim)
+              .filter(|s| !s.is_empty())
+              .unwrap_or("网页会话收到新回复")
+              .to_string();
+            mgr
+              .notify_ai_reply(
+                &app,
+                "direct",
+                format!("{short_name} · {alias}"),
+                snippet,
+                Some(key.provider_id.as_str().to_string()),
+                Some(key.uuid.clone()),
+                None,
+              )
+              .await;
+          }
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
       }
     });
   }
@@ -5770,6 +6390,11 @@ impl SessionManager {
       return;
     }
 
+    #[cfg(desktop)]
+    let window_focused = self.main_window_focused.load(Ordering::SeqCst);
+    #[cfg(not(desktop))]
+    let window_focused = false;
+
     let payload = AiReplyNotificationPayload {
       kind: kind.to_string(),
       title: title.clone(),
@@ -5780,6 +6405,7 @@ impl SessionManager {
       play_sound,
       show_popup,
       only_when_background,
+      window_focused,
     };
     let _ = app.emit("ai-reply-notify", &payload);
 
@@ -5937,6 +6563,7 @@ impl SessionManager {
       play_sound: enable_sound,
       show_popup: enable_popup,
       only_when_background: false,
+      window_focused: true,
     };
     let _ = app.emit("ai-reply-notify", &payload);
 
@@ -6065,6 +6692,7 @@ impl SessionManager {
       custom_providers: locked.store.custom_providers.clone(),
       prompt_templates: locked.store.prompt_templates.clone(),
       notes: locked.store.notes.clone(),
+      self_hosted_sync_status: locked.self_hosted_sync_status.clone(),
     }
   }
 
@@ -6297,8 +6925,14 @@ impl SessionManager {
   }
 
   pub async fn get_snapshot(&self) -> ManagerSnapshot {
-    let locked = self.inner.lock().await;
+    let mut locked = self.inner.lock().await;
+    locked.self_hosted_sync_status = self.self_hosted_rt.status();
     Self::snapshot_from_locked(&locked)
+  }
+
+  pub(crate) async fn emit_current_snapshot(&self, app: &AppHandle) {
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
   }
 
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
@@ -6356,7 +6990,7 @@ impl SessionManager {
             .sync_channels(Arc::clone(self), app.clone(), im_cfgs);
         }
       }
-      self.start_webview_auto_approve_watcher(app.clone());
+      self.start_webview_reply_notify_watcher(app.clone());
     }
 
     #[cfg(mobile)]
@@ -6380,7 +7014,51 @@ impl SessionManager {
       let _ = crate::platform::mobile::subscribe_events(app, channel).await;
     }
 
+    self.start_webview_auto_approve_watcher(app.clone());
     self.retry_pending_cleanups(app).await;
+    {
+      let webdav_cfg = {
+        let locked = self.inner.lock().await;
+        locked.store.settings.webdav.clone()
+      };
+      self
+        .self_hosted_rt
+        .sync_with_config(Arc::clone(self), app.clone(), webdav_cfg);
+      self.emit_current_snapshot(app).await;
+    }
+
+    let mgr_sh_dirty = Arc::clone(self);
+    let app_sh_dirty = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(3));
+      interval.tick().await;
+      loop {
+        interval.tick().await;
+        let cur_ver = mgr_sh_dirty.store_mutation_version.load(Ordering::SeqCst);
+        let pushed_ver = mgr_sh_dirty
+          .last_pushed_mutation_version
+          .load(Ordering::SeqCst);
+        if cur_ver == 0 || cur_ver == pushed_ver {
+          continue;
+        }
+        let sh_ready = {
+          let locked = mgr_sh_dirty.inner.lock().await;
+          let w = &locked.store.settings.webdav;
+          locked.conflicts.is_empty()
+            && w.provider == CloudSyncProvider::SelfHosted
+            && w.auto_sync_enabled
+            && w.sync_realtime_enabled
+            && !w.url.trim().is_empty()
+            && !w.auth_token.trim().is_empty()
+            && w.sync_passphrase.trim().chars().count() >= 4
+        };
+        if !sh_ready {
+          continue;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+        mgr_sh_dirty.run_cloud_auto_push(&app_sh_dirty, true).await;
+      }
+    });
 
     let mgr_periodic = Arc::clone(self);
     let app_periodic = app.clone();
@@ -6474,6 +7152,12 @@ impl SessionManager {
       } else {
         None
       }
+    };
+
+    #[cfg(mobile)]
+    let candidate: Option<AccountKey> = {
+      let _ = candidate;
+      None
     };
 
     let had_startup_candidate = candidate.is_some();
@@ -11471,9 +12155,10 @@ impl SessionManager {
           committed: false,
         });
       }
-      let timezone_init_script = timezone
-        .as_deref()
-        .map(platform::build_timezone_override_init_js);
+      let timezone_init_script = Self::build_mobile_session_init_script(
+        timezone.as_deref(),
+        self.auto_approve.load(Ordering::SeqCst),
+      );
       let resolved_mobile_proxy = proxy_url
         .as_ref()
         .and_then(|upstream| crate::proxy_bridge::resolve_local_http_proxy(upstream).ok())
@@ -12718,10 +13403,32 @@ impl SessionManager {
       } else {
         None
       };
+      let direct_sync_item = if persist && status == GroupReplyStatus::Done {
+        Some((
+          Self::sanitize_sync_message_for_event(msg),
+          chat.thread_url.clone(),
+        ))
+      } else {
+        None
+      };
       if persist {
         let _ = save_store_atomic(&locked.store_path, &locked.store);
-        if status == GroupReplyStatus::Done {
+        if let Some((sync_msg, tid)) = direct_sync_item {
           self.mark_store_dirty();
+          Self::spawn_self_hosted_event_push_with_media(
+            app,
+            &locked.store.settings.webdav,
+            &self.self_hosted_rt,
+            Some(locked.app_data_dir.clone()),
+            "direct_message_upsert",
+            format!("{}:{}:{}", provider_id.as_str(), account_uuid, sync_msg.id),
+            crate::self_hosted_sync::SyncEventPayload::DirectMessageUpsert {
+              provider_id: provider_id.clone(),
+              account_uuid: account_uuid.to_string(),
+              thread_url: tid,
+              message: sync_msg,
+            },
+          );
         }
       }
       (Self::snapshot_from_locked(&locked), notify_info)
@@ -12790,6 +13497,7 @@ impl SessionManager {
           local_path: None,
           text_preview: None,
           size_bytes: Some(att.size as u64),
+          sync_blob_sha256: None,
         });
       } else {
         user_media.push(GroupMediaAttachment {
@@ -12800,6 +13508,7 @@ impl SessionManager {
           local_path: None,
           text_preview: None,
           size_bytes: Some(att.size as u64),
+          sync_blob_sha256: None,
         });
       }
     }
@@ -12962,6 +13671,7 @@ impl SessionManager {
         });
         ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
       }
+      let sync_user_msg = Self::sanitize_sync_message_for_event(&user_msg);
       let msgs = &mut locked.store.cue_direct_chats[pos].messages;
       msgs.push(user_msg);
       msgs.push(assistant_msg);
@@ -12970,6 +13680,20 @@ impl SessionManager {
         msgs.drain(..excess);
       }
       save_store_atomic(&locked.store_path, &locked.store)?;
+      Self::spawn_self_hosted_event_push_with_media(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        Some(locked.app_data_dir.clone()),
+        "direct_message_upsert",
+        format!("{}:{}:{}", key.provider_id.as_str(), uuid, sync_user_msg.id),
+        crate::self_hosted_sync::SyncEventPayload::DirectMessageUpsert {
+          provider_id: key.provider_id.clone(),
+          account_uuid: uuid.clone(),
+          thread_url: bound_thread.clone(),
+          message: sync_user_msg,
+        },
+      );
       let snap = Self::snapshot_from_locked(&locked);
       (proxy_url, timezone, external_agent, bound_thread, last_remote_event_id, ctx_prompt, user_msg_id, assistant_id, snap)
     };
@@ -13271,14 +13995,16 @@ impl SessionManager {
             .await
           } else if key.provider_id.is_muse() {
             let prompt_to_send = context_prompt.as_deref().unwrap_or(&content);
-            crate::protocol_muse::send_and_stream_reply(
-              proxy_url.as_ref(),
-              &cookie_header,
-              prompt_to_send,
-              &attachments,
-              Some(prog_tx.clone()),
-            )
-            .await
+            mgr
+              .send_muse_protocol_with_tracking(
+                &key,
+                proxy_url.as_ref(),
+                &cookie_header,
+                prompt_to_send,
+                &attachments,
+                Some(prog_tx.clone()),
+              )
+              .await
           } else if key.provider_id.is_xiaodou() {
             let clear_ctx = {
               let mut locked = mgr.inner.lock().await;
@@ -14730,7 +15456,7 @@ impl SessionManager {
       let mut locked = self.inner.lock().await;
       if let Some(id_val) = clean_id {
         if let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == id_val) {
-          existing.title = title;
+          existing.title = title.clone();
           existing.content = content;
           existing.tags = tags;
           existing.pinned = pinned;
@@ -14741,7 +15467,7 @@ impl SessionManager {
         } else {
           locked.store.notes.push(NoteRecord {
             id: id_val.to_string(),
-            title,
+            title: title.clone(),
             content,
             tags,
             pinned,
@@ -14753,7 +15479,7 @@ impl SessionManager {
       } else {
         locked.store.notes.push(NoteRecord {
           id: Uuid::new_v4().hyphenated().to_string(),
-          title,
+          title: title.clone(),
           content,
           tags,
           pinned,
@@ -14772,6 +15498,23 @@ impl SessionManager {
       }
       save_store_atomic(&locked.store_path, &locked.store)?;
       self.mark_store_dirty();
+      let saved_note = locked
+        .store
+        .notes
+        .iter()
+        .find(|n| n.title == title && n.updated_at_ms == now)
+        .cloned();
+      if let Some(note) = saved_note {
+        let note_id = note.id.clone();
+        Self::spawn_self_hosted_event_push(
+          app,
+          &locked.store.settings.webdav,
+          &self.self_hosted_rt,
+          "note_upsert",
+          note_id,
+          crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
+        );
+      }
       Self::snapshot_from_locked(&locked)
     };
     self.emit_snapshot(app, &snap);
@@ -14791,6 +15534,17 @@ impl SessionManager {
       if locked.store.notes.len() != before {
         save_store_atomic(&locked.store_path, &locked.store)?;
         self.mark_store_dirty();
+        Self::spawn_self_hosted_event_push(
+          app,
+          &locked.store.settings.webdav,
+          &self.self_hosted_rt,
+          "note_delete",
+          clean_id.to_string(),
+          crate::self_hosted_sync::SyncEventPayload::NoteDelete {
+            note_id: clean_id.to_string(),
+            deleted_at_ms: now_ms(),
+          },
+        );
       }
       Self::snapshot_from_locked(&locked)
     };
@@ -17284,7 +18038,9 @@ impl SessionManager {
             }
           }
           for msg in grp.messages {
-            if !existing.messages.iter().any(|m| m.id == msg.id) {
+            if let Some(existing_msg) = existing.messages.iter_mut().find(|m| m.id == msg.id) {
+              let _ = Self::merge_message_media_sync_blobs(existing_msg, &msg);
+            } else {
               existing.messages.push(msg);
             }
           }
@@ -17345,7 +18101,9 @@ impl SessionManager {
             existing.thread_url = dc.thread_url;
           }
           for msg in dc.messages {
-            if !existing.messages.iter().any(|m| m.id == msg.id) {
+            if let Some(existing_msg) = existing.messages.iter_mut().find(|m| m.id == msg.id) {
+              let _ = Self::merge_message_media_sync_blobs(existing_msg, &msg);
+            } else {
               existing.messages.push(msg);
             }
           }
@@ -17905,6 +18663,11 @@ impl SessionManager {
     crate::sync_bundle::validate_cloud_sync_request_config(&cfg, false)?;
     let _ = crate::sync_bundle::validate_sync_passphrase(&passphrase)?;
     let _guard = self.webdav_sync_lock.lock().await;
+    if cfg.provider == CloudSyncProvider::SelfHosted {
+      self
+        .ensure_self_hosted_media_blobs_uploaded(app, &cfg.url, &cfg.auth_token, &passphrase)
+        .await;
+    }
     let ver = self.store_mutation_version.load(Ordering::SeqCst);
     let (payload, cookie_account_count) = self
       .build_sync_bundle_payload(app, include_proxy, account_keys.as_deref())
@@ -17965,7 +18728,7 @@ impl SessionManager {
 
   #[allow(clippy::too_many_arguments)]
   pub async fn update_cloud_sync_config(
-    &self,
+    self: &Arc<Self>,
     app: &AppHandle,
     cfg: crate::sync_bundle::CloudSyncRequestConfig,
     sync_passphrase: &str,
@@ -17984,7 +18747,7 @@ impl SessionManager {
     let clean_slot = crate::sync_bundle::normalize_cloud_slot_id(&cfg.slot_id)
       .unwrap_or_else(|_| "default".to_string());
     let interval = auto_push_interval_mins.clamp(1, 1440);
-    let snap = {
+    let (snap, next_cfg) = {
       let mut locked = self.inner.lock().await;
       let previous = locked.store.settings.webdav.clone();
       let mut next = previous.clone();
@@ -18004,20 +18767,33 @@ impl SessionManager {
       next.auto_pull_on_resume = auto_pull_on_resume;
       next.auto_push_interval_mins = interval;
       next.auto_include_proxy = auto_include_proxy;
+      next.sync_realtime_enabled = cfg.sync_realtime_enabled;
+      if (previous.provider == CloudSyncProvider::SelfHosted
+        && next.provider != CloudSyncProvider::SelfHosted)
+        || (next.provider == CloudSyncProvider::SelfHosted
+          && (previous.url.trim() != next.url || previous.username.trim() != next.username))
+      {
+        next.sync_events_cursor = 0;
+      }
       next.last_sync_status = if auto_sync_enabled {
         format!("已开启自动同步（每 {interval} 分钟 / 登录变更即时触发）")
       } else {
         "自动同步已关闭".to_string()
       };
-      locked.store.settings.webdav = next;
+      locked.store.settings.webdav = next.clone();
       if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
         locked.store.settings.webdav = previous;
         return Err(err);
       }
-      Self::snapshot_from_locked(&locked)
+      (Self::snapshot_from_locked(&locked), next)
     };
-    self.emit_snapshot(app, &snap);
-    Ok(snap)
+    self
+      .self_hosted_rt
+      .sync_with_config(Arc::clone(self), app.clone(), next_cfg);
+    let _ = snap;
+    let updated_snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &updated_snap);
+    Ok(updated_snap)
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -18050,6 +18826,7 @@ impl SessionManager {
       auto_pull_on_resume,
       auto_push_interval_mins: auto_push_interval_mins.clamp(1, 1440),
       auto_include_proxy,
+      sync_realtime_enabled: cfg.sync_realtime_enabled,
     };
     crate::sync_bundle::encode_cloud_sync_config_uri(&payload)
   }
@@ -18071,6 +18848,7 @@ impl SessionManager {
       auth_token: payload.auth_token,
       gist_id: payload.gist_id,
       slot_id: payload.slot_id,
+      sync_realtime_enabled: payload.sync_realtime_enabled,
     };
     let snap = self
       .update_cloud_sync_config(
@@ -18132,6 +18910,7 @@ impl SessionManager {
       auth_token: String::new(),
       gist_id: String::new(),
       slot_id: "default".to_string(),
+      sync_realtime_enabled: false,
     };
     let _ = self
       .persist_cloud_sync_config(app, &cfg, None, None, None, Some("WebDAV 连接测试通过"))
@@ -18161,6 +18940,7 @@ impl SessionManager {
       auth_token: String::new(),
       gist_id: String::new(),
       slot_id: "default".to_string(),
+      sync_realtime_enabled: false,
     };
     let res = self
       .push_cloud_sync(app, cfg, passphrase, include_proxy, account_keys)
@@ -18194,6 +18974,7 @@ impl SessionManager {
       auth_token: String::new(),
       gist_id: String::new(),
       slot_id: "default".to_string(),
+      sync_realtime_enabled: false,
     };
     self
       .pull_cloud_sync(app, cfg, passphrase, include_proxy)
@@ -18202,7 +18983,7 @@ impl SessionManager {
 
   #[allow(clippy::too_many_arguments)]
   pub async fn update_webdav_auto_sync(
-    &self,
+    self: &Arc<Self>,
     app: &AppHandle,
     url: &str,
     username: &str,
@@ -18231,6 +19012,7 @@ impl SessionManager {
       auth_token: String::new(),
       gist_id: String::new(),
       slot_id: "default".to_string(),
+      sync_realtime_enabled: false,
     };
     self
       .update_cloud_sync_config(
@@ -18334,7 +19116,7 @@ impl SessionManager {
     });
   }
 
-  async fn run_cloud_auto_pull(self: &Arc<Self>, app: &AppHandle, is_startup: bool) {
+  pub(crate) async fn run_cloud_auto_pull(self: &Arc<Self>, app: &AppHandle, is_startup: bool) {
     let cfg = {
       let locked = self.inner.lock().await;
       if !locked.conflicts.is_empty() {
@@ -18348,7 +19130,10 @@ impl SessionManager {
     if is_startup && !cfg.auto_pull_on_startup {
       return;
     }
-    if !is_startup && !cfg.auto_pull_on_resume {
+    if !is_startup
+      && !cfg.auto_pull_on_resume
+      && !(cfg.provider == CloudSyncProvider::SelfHosted && cfg.sync_realtime_enabled)
+    {
       return;
     }
     let req_cfg = crate::sync_bundle::CloudSyncRequestConfig::from_webdav_config(&cfg);
@@ -18496,6 +19281,16 @@ impl SessionManager {
       }
     }
 
+    if cfg.provider == CloudSyncProvider::SelfHosted {
+      self
+        .ensure_self_hosted_media_blobs_uploaded(
+          app,
+          &cfg.url,
+          &cfg.auth_token,
+          &cfg.sync_passphrase,
+        )
+        .await;
+    }
     let target_ver = self.store_mutation_version.load(Ordering::SeqCst);
     let (payload, _) = match self
       .build_sync_bundle_payload(app, cfg.auto_include_proxy, None)
@@ -18563,6 +19358,750 @@ impl SessionManager {
           .await;
       }
     }
+  }
+
+  fn group_metadata_event_payload(
+    g: &GroupChatRecord,
+  ) -> crate::self_hosted_sync::SyncEventPayload {
+    let mut slim = g.clone();
+    slim.messages.clear();
+    crate::self_hosted_sync::SyncEventPayload::GroupUpsert { group: slim }
+  }
+
+  fn sanitize_sync_message_for_event(msg: &GroupChatMessage) -> GroupChatMessage {
+    let mut out = msg.clone();
+    for m in &mut out.media {
+      if m.url.starts_with("data:") && m.url.len() > 128 * 1024 {
+        m.url.clear();
+      }
+    }
+    out
+  }
+
+  fn merge_message_media_sync_blobs(
+    existing: &mut GroupChatMessage,
+    incoming: &GroupChatMessage,
+  ) -> bool {
+    if incoming.media.is_empty() {
+      return false;
+    }
+    if existing.media.is_empty() {
+      existing.media = incoming.media.clone();
+      return true;
+    }
+    let mut changed = false;
+    for inc in &incoming.media {
+      let Some(ref sha) = inc.sync_blob_sha256 else {
+        continue;
+      };
+      if let Some(target) = existing.media.iter_mut().find(|em| {
+        em.sync_blob_sha256.is_none()
+          && ((em.local_path.is_some() && em.local_path == inc.local_path)
+            || (!em.url.is_empty() && em.url == inc.url)
+            || (em.name.is_some() && em.name == inc.name && em.kind == inc.kind))
+      }) {
+        target.sync_blob_sha256 = Some(sha.clone());
+        changed = true;
+      }
+    }
+    changed
+  }
+
+  async fn ensure_self_hosted_media_blobs_uploaded(
+    &self,
+    app: &AppHandle,
+    url: &str,
+    token: &str,
+    passphrase: &str,
+  ) {
+    if url.trim().is_empty()
+      || token.trim().is_empty()
+      || passphrase.trim().chars().count() < 4
+    {
+      return;
+    }
+    let (app_data_dir, pending_files) = {
+      let locked = self.inner.lock().await;
+      let mut names = Vec::<String>::new();
+      let mut seen = HashSet::<String>::new();
+      let mut collect_msgs = |msgs: &[GroupChatMessage]| {
+        for msg in msgs {
+          for m in &msg.media {
+            if m.sync_blob_sha256.is_some() {
+              continue;
+            }
+            if let Some(ref lp) = m.local_path {
+              if let Ok(safe) = Self::validate_media_cache_filename(lp) {
+                let s = safe.to_string();
+                if seen.insert(s.clone()) {
+                  names.push(s);
+                }
+              }
+            }
+          }
+        }
+      };
+      for grp in &locked.store.group_chats {
+        collect_msgs(&grp.messages);
+      }
+      for dc in &locked.store.cue_direct_chats {
+        collect_msgs(&dc.messages);
+        for topic in &dc.archived_topics {
+          collect_msgs(&topic.messages);
+        }
+      }
+      (locked.app_data_dir.clone(), names)
+    };
+    if pending_files.is_empty() {
+      return;
+    }
+    let mut uploaded = HashMap::<String, String>::new();
+    let cache_dir = app_data_dir.join("media_cache");
+    for fname in pending_files {
+      let path = cache_dir.join(&fname);
+      let Ok(meta) = std::fs::metadata(&path) else {
+        continue;
+      };
+      if meta.len() == 0 || meta.len() > crate::sync_bundle::MAX_SYNC_BLOB_RAW_BYTES as u64 {
+        continue;
+      }
+      let Ok(bytes) = tokio::fs::read(&path).await else {
+        continue;
+      };
+      if let Ok(sha) = crate::self_hosted_sync::upload_encrypted_blob(
+        app,
+        url,
+        token,
+        passphrase,
+        &bytes,
+      )
+      .await
+      {
+        uploaded.insert(fname, sha);
+      }
+    }
+    if uploaded.is_empty() {
+      return;
+    }
+    let mut locked = self.inner.lock().await;
+    let mut changed = false;
+    let apply_msgs = |msgs: &mut [GroupChatMessage], changed_flag: &mut bool| {
+      for msg in msgs {
+        for m in &mut msg.media {
+          if m.sync_blob_sha256.is_none() {
+            if let Some(ref lp) = m.local_path {
+              if let Some(sha) = uploaded.get(lp.trim()) {
+                m.sync_blob_sha256 = Some(sha.clone());
+                *changed_flag = true;
+              }
+            }
+          }
+        }
+      }
+    };
+    for grp in &mut locked.store.group_chats {
+      apply_msgs(&mut grp.messages, &mut changed);
+    }
+    for dc in &mut locked.store.cue_direct_chats {
+      apply_msgs(&mut dc.messages, &mut changed);
+      for topic in &mut dc.archived_topics {
+        apply_msgs(&mut topic.messages, &mut changed);
+      }
+    }
+    if changed {
+      let _ = save_store_atomic(&locked.store_path, &locked.store);
+    }
+  }
+
+  fn spawn_self_hosted_event_push(
+    app: &AppHandle,
+    cfg: &crate::storage::WebDavConfig,
+    rt: &Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+    kind: &'static str,
+    entity_id: String,
+    payload: crate::self_hosted_sync::SyncEventPayload,
+  ) {
+    Self::spawn_self_hosted_event_push_with_media(app, cfg, rt, None, kind, entity_id, payload);
+  }
+
+  fn spawn_self_hosted_event_push_with_media(
+    app: &AppHandle,
+    cfg: &crate::storage::WebDavConfig,
+    rt: &Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+    app_data_dir: Option<PathBuf>,
+    kind: &'static str,
+    entity_id: String,
+    mut payload: crate::self_hosted_sync::SyncEventPayload,
+  ) {
+    if cfg.provider != CloudSyncProvider::SelfHosted
+      || !cfg.auto_sync_enabled
+      || !cfg.sync_realtime_enabled
+      || cfg.url.trim().is_empty()
+      || cfg.auth_token.trim().is_empty()
+      || cfg.sync_passphrase.trim().chars().count() < 4
+    {
+      return;
+    }
+    let app_clone = app.clone();
+    let rt_clone = Arc::clone(rt);
+    let url = cfg.url.clone();
+    let token = cfg.auth_token.clone();
+    let passphrase = cfg.sync_passphrase.clone();
+    let event_id = Uuid::new_v4().hyphenated().to_string();
+    tauri::async_runtime::spawn(async move {
+      if let Some(ref data_dir) = app_data_dir {
+        match &mut payload {
+          crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert { message, .. }
+          | crate::self_hosted_sync::SyncEventPayload::DirectMessageUpsert { message, .. } => {
+            for m in &mut message.media {
+              if m.sync_blob_sha256.is_some() {
+                continue;
+              }
+              let Some(ref lp) = m.local_path else {
+                continue;
+              };
+              if let Ok(safe) = Self::validate_media_cache_filename(lp) {
+                let path = data_dir.join("media_cache").join(safe);
+                if let Ok(bytes) = tokio::fs::read(&path).await {
+                  if !bytes.is_empty()
+                    && bytes.len() <= crate::sync_bundle::MAX_SYNC_BLOB_RAW_BYTES
+                  {
+                    if let Ok(sha) = crate::self_hosted_sync::upload_encrypted_blob(
+                      &app_clone,
+                      &url,
+                      &token,
+                      &passphrase,
+                      &bytes,
+                    )
+                    .await
+                    {
+                      m.sync_blob_sha256 = Some(sha);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+      if let Ok(latest_seq) = crate::self_hosted_sync::push_single_event(
+        &app_clone,
+        &url,
+        &token,
+        &passphrase,
+        &event_id,
+        kind,
+        &entity_id,
+        &payload,
+      )
+      .await
+      {
+        rt_clone.advance_seq(latest_seq);
+      }
+    });
+  }
+
+  pub(crate) async fn enqueue_group_upsert_by_id(&self, app: &AppHandle, group_id: &str) {
+    let locked = self.inner.lock().await;
+    if let Some(g) = locked.store.group_chats.iter().find(|g| g.id == group_id) {
+      Self::spawn_self_hosted_event_push(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        "group_upsert",
+        group_id.to_string(),
+        Self::group_metadata_event_payload(g),
+      );
+    }
+  }
+
+  pub(crate) async fn current_self_hosted_cursor(&self) -> u64 {
+    let locked = self.inner.lock().await;
+    locked.store.settings.webdav.sync_events_cursor
+  }
+
+  pub(crate) async fn apply_self_hosted_sync_events(
+    &self,
+    app: &AppHandle,
+    envelopes: Vec<crate::self_hosted_sync::SelfHostedEventEnvelope>,
+  ) -> Result<usize, String> {
+    if envelopes.is_empty() {
+      return Ok(0);
+    }
+    let (passphrase, local_device_id) = {
+      let locked = self.inner.lock().await;
+      let w = &locked.store.settings.webdav;
+      if w.provider != CloudSyncProvider::SelfHosted || w.sync_passphrase.trim().chars().count() < 4
+      {
+        return Err("尚未配置自建同步加密口令".to_string());
+      }
+      (w.sync_passphrase.clone(), w.sync_device_id.clone())
+    };
+
+    let mut max_seq = 0u64;
+    let mut non_local_count = 0usize;
+    let mut decoded: Vec<crate::self_hosted_sync::SyncEventPayload> = Vec::new();
+    let mut first_decrypt_err: Option<String> = None;
+
+    for env in envelopes {
+      max_seq = max_seq.max(env.seq);
+      if !local_device_id.is_empty() && env.device_id == local_device_id {
+        continue;
+      }
+      non_local_count += 1;
+      match crate::self_hosted_sync::decrypt_event_payload(&env.ciphertext, &passphrase) {
+        Ok(payload) => decoded.push(payload),
+        Err(err) => {
+          if first_decrypt_err.is_none() {
+            first_decrypt_err = Some(err);
+          }
+        }
+      }
+    }
+
+    if non_local_count > 0 && decoded.is_empty() {
+      if let Some(err) = first_decrypt_err {
+        return Err(err);
+      }
+    }
+
+    let applied_count = decoded.len();
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      let mut changed = false;
+
+      for event in decoded {
+        match event {
+          crate::self_hosted_sync::SyncEventPayload::GroupUpsert { mut group } => {
+            if group.id.trim().is_empty() || group.name.trim().is_empty() {
+              continue;
+            }
+            if let Some(existing) = locked
+              .store
+              .group_chats
+              .iter_mut()
+              .find(|g| g.id == group.id)
+            {
+              existing.name = group.name;
+              existing.members = group.members;
+              existing.member_roles = group.member_roles;
+              existing.workflow_mode = group.workflow_mode;
+              existing.max_relay_hops = group.max_relay_hops;
+              existing.commander = group.commander;
+              existing.shared_context = group.shared_context;
+              existing.shared_skills = group.shared_skills;
+              for msg in group.messages {
+                if let Some(existing_msg) = existing.messages.iter_mut().find(|m| m.id == msg.id) {
+                  let _ = Self::merge_message_media_sync_blobs(existing_msg, &msg);
+                } else {
+                  existing.messages.push(msg);
+                }
+              }
+              existing.messages.sort_by_key(|m| m.created_at_ms);
+              if existing.messages.len() > 120 {
+                let excess = existing.messages.len() - 120;
+                existing.messages.drain(..excess);
+              }
+              changed = true;
+            } else {
+              group.messages.sort_by_key(|m| m.created_at_ms);
+              locked.store.group_chats.push(group);
+              changed = true;
+            }
+          }
+          crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert { group_id, mut message } => {
+            if matches!(
+              message.status,
+              GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming
+            ) {
+              message.stage_label = None;
+              if message.content.trim().is_empty() {
+                message.status = GroupReplyStatus::Error;
+                message
+                  .error
+                  .get_or_insert_with(|| "同步时上轮回复未完成".to_string());
+              } else {
+                message.status = GroupReplyStatus::Done;
+              }
+            }
+            if let Some(existing_grp) = locked
+              .store
+              .group_chats
+              .iter_mut()
+              .find(|g| g.id == group_id)
+            {
+              if let Some(existing_msg) = existing_grp
+                .messages
+                .iter_mut()
+                .find(|m| m.id == message.id)
+              {
+                let media_merged = Self::merge_message_media_sync_blobs(existing_msg, &message);
+                let should_update = (message.status == GroupReplyStatus::Done
+                  && existing_msg.status != GroupReplyStatus::Done)
+                  || message.content.len() > existing_msg.content.len()
+                  || (existing_msg.media.is_empty() && !message.media.is_empty());
+                if should_update {
+                  *existing_msg = message;
+                  changed = true;
+                } else if media_merged {
+                  changed = true;
+                }
+              } else {
+                existing_grp.messages.push(message);
+                existing_grp.messages.sort_by_key(|m| m.created_at_ms);
+                if existing_grp.messages.len() > 120 {
+                  let excess = existing_grp.messages.len() - 120;
+                  existing_grp.messages.drain(..excess);
+                }
+                changed = true;
+              }
+            }
+          }
+          crate::self_hosted_sync::SyncEventPayload::GroupDelete { group_id, .. } => {
+            let before = locked.store.group_chats.len();
+            locked.store.group_chats.retain(|g| g.id != group_id);
+            if locked.store.group_chats.len() != before {
+              if locked.active_group_id.as_deref() == Some(group_id.as_str()) {
+                locked.active_group_id =
+                  locked.store.group_chats.first().map(|g| g.id.clone());
+              }
+              changed = true;
+            }
+          }
+          crate::self_hosted_sync::SyncEventPayload::DirectMessageUpsert {
+            provider_id,
+            account_uuid,
+            thread_url,
+            mut message,
+          } => {
+            let Some(norm_uuid) = normalize_uuid(&account_uuid) else {
+              continue;
+            };
+            if matches!(
+              message.status,
+              GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming
+            ) {
+              message.stage_label = None;
+              if message.content.trim().is_empty() {
+                message.status = GroupReplyStatus::Error;
+                message
+                  .error
+                  .get_or_insert_with(|| "同步时上轮回复未完成".to_string());
+              } else {
+                message.status = GroupReplyStatus::Done;
+              }
+            }
+            let pos = locked
+              .store
+              .cue_direct_chats
+              .iter()
+              .position(|c| {
+                c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &provider_id
+                  && c.account_uuid == norm_uuid
+              })
+              .unwrap_or_else(|| {
+                locked.store.cue_direct_chats.push(CueDirectChatRecord {
+                  provider_id: if provider_id.is_cue() {
+                    None
+                  } else {
+                    Some(provider_id.clone())
+                  },
+                  account_uuid: norm_uuid.clone(),
+                  thread_url: thread_url.clone(),
+                  last_remote_event_id: None,
+                  active_topic_id: None,
+                  active_topic_title: None,
+                  archived_topics: Vec::new(),
+                  messages: Vec::new(),
+                });
+                locked.store.cue_direct_chats.len() - 1
+              });
+            let chat = &mut locked.store.cue_direct_chats[pos];
+            if chat.thread_url.is_none() && thread_url.is_some() {
+              chat.thread_url = thread_url;
+              changed = true;
+            }
+            if let Some(existing_msg) = chat.messages.iter_mut().find(|m| m.id == message.id) {
+              let media_merged = Self::merge_message_media_sync_blobs(existing_msg, &message);
+              let should_update = (message.status == GroupReplyStatus::Done
+                && existing_msg.status != GroupReplyStatus::Done)
+                || message.content.len() > existing_msg.content.len()
+                || (existing_msg.media.is_empty() && !message.media.is_empty());
+              if should_update {
+                *existing_msg = message;
+                changed = true;
+              } else if media_merged {
+                changed = true;
+              }
+            } else {
+              chat.messages.push(message);
+              chat.messages.sort_by_key(|m| m.created_at_ms);
+              if chat.messages.len() > 80 {
+                let excess = chat.messages.len() - 80;
+                chat.messages.drain(..excess);
+              }
+              changed = true;
+            }
+          }
+          crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note } => {
+            if note.id.trim().is_empty() {
+              continue;
+            }
+            if let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == note.id) {
+              if note.updated_at_ms >= existing.updated_at_ms {
+                *existing = note;
+                changed = true;
+              }
+            } else {
+              locked.store.notes.push(note);
+              changed = true;
+            }
+            locked.store.notes.sort_by(|a, b| {
+              b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            });
+            if locked.store.notes.len() > 500 {
+              locked.store.notes.truncate(500);
+            }
+          }
+          crate::self_hosted_sync::SyncEventPayload::NoteDelete { note_id, .. } => {
+            let before = locked.store.notes.len();
+            locked.store.notes.retain(|n| n.id != note_id);
+            if locked.store.notes.len() != before {
+              changed = true;
+            }
+          }
+        }
+      }
+
+      let prev_cursor = locked.store.settings.webdav.sync_events_cursor;
+      let cursor_advanced = max_seq > prev_cursor;
+      if cursor_advanced {
+        locked.store.settings.webdav.sync_events_cursor = max_seq;
+      }
+      if changed || cursor_advanced {
+        let _ = save_store_atomic(&locked.store_path, &locked.store);
+      }
+      if max_seq > 0 {
+        self.self_hosted_rt.advance_seq(max_seq);
+      }
+      locked.self_hosted_sync_status = self.self_hosted_rt.status();
+      if changed || cursor_advanced {
+        Some(Self::snapshot_from_locked(&locked))
+      } else {
+        None
+      }
+    };
+
+    if let Some(snap) = snap_opt {
+      self.emit_snapshot(app, &snap);
+    }
+    Ok(applied_count)
+  }
+
+  pub(crate) async fn self_hosted_sync_pull_events_internal(
+    &self,
+    app: &AppHandle,
+  ) -> Result<usize, String> {
+    let mut total_applied = 0usize;
+    for _ in 0..20 {
+      let (url, token, cursor) = {
+        let locked = self.inner.lock().await;
+        let w = &locked.store.settings.webdav;
+        if w.provider != CloudSyncProvider::SelfHosted
+          || w.url.trim().is_empty()
+          || w.auth_token.trim().is_empty()
+          || w.sync_passphrase.trim().chars().count() < 4
+        {
+          return Ok(total_applied);
+        }
+        (w.url.clone(), w.auth_token.clone(), w.sync_events_cursor)
+      };
+
+      let page =
+        crate::self_hosted_sync::pull_events(app, &url, &token, cursor, 200).await?;
+      self.self_hosted_rt.advance_seq(page.latest_seq);
+      if page.events.is_empty() {
+        break;
+      }
+      let next_cursor = page.events.iter().map(|e| e.seq).max().unwrap_or(cursor);
+      let applied = self.apply_self_hosted_sync_events(app, page.events).await?;
+      total_applied += applied;
+      if !page.has_more || next_cursor <= cursor {
+        break;
+      }
+    }
+    Ok(total_applied)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub async fn self_hosted_sync_auth(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    url: String,
+    username: String,
+    password: String,
+    invite_code: Option<String>,
+    sync_passphrase: String,
+    is_register: bool,
+    sync_realtime_enabled: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let _ = crate::sync_bundle::validate_sync_passphrase(&sync_passphrase)?;
+    let (clean_url, auth) = crate::self_hosted_sync::auth_register_or_login(
+      app,
+      &url,
+      &username,
+      &password,
+      invite_code.as_deref(),
+      is_register,
+    )
+    .await?;
+
+    let (next_cfg, prev_local_has_data) = {
+      let mut locked = self.inner.lock().await;
+      let has_data = !locked.store.accounts.is_empty()
+        || !locked.store.group_chats.is_empty()
+        || !locked.store.cue_direct_chats.is_empty()
+        || !locked.store.notes.is_empty()
+        || !locked.store.external_agents.is_empty();
+      let previous = locked.store.settings.webdav.clone();
+      let mut next = previous.clone();
+      let identity_changed = previous.provider != CloudSyncProvider::SelfHosted
+        || previous.url.trim() != clean_url
+        || previous.username.trim() != auth.username;
+      next.provider = CloudSyncProvider::SelfHosted;
+      next.url = clean_url.clone();
+      next.username = auth.username.clone();
+      next.password.clear();
+      next.auth_token = auth.access_token;
+      next.sync_device_id = auth.device_id;
+      next.sync_passphrase = sync_passphrase;
+      next.auto_sync_enabled = true;
+      next.sync_realtime_enabled = sync_realtime_enabled;
+      if identity_changed {
+        next.sync_events_cursor = 0;
+        next.last_remote_exported_at_ms = 0;
+      }
+      next.last_sync_at_ms = now_ms();
+      next.last_sync_status = if is_register {
+        format!("已注册并登录自建账号 {}", auth.username)
+      } else {
+        format!("已登录自建账号 {}", auth.username)
+      };
+      locked.store.settings.webdav = next.clone();
+      if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
+        locked.store.settings.webdav = previous;
+        return Err(err);
+      }
+      (next, has_data)
+    };
+
+    self.run_cloud_auto_pull(app, false).await;
+    let _ = self.self_hosted_sync_pull_events_internal(app).await;
+    let remote_still_empty = {
+      let locked = self.inner.lock().await;
+      locked.store.settings.webdav.last_remote_exported_at_ms == 0
+    };
+    if prev_local_has_data && remote_still_empty {
+      self.mark_store_dirty();
+      self.run_cloud_auto_push(app, true).await;
+    }
+    self
+      .self_hosted_rt
+      .sync_with_config(Arc::clone(self), app.clone(), next_cfg);
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn self_hosted_sync_list_devices(
+    &self,
+    app: &AppHandle,
+  ) -> Result<Vec<crate::self_hosted_sync::SelfHostedDeviceInfo>, String> {
+    let (url, token) = {
+      let locked = self.inner.lock().await;
+      let w = &locked.store.settings.webdav;
+      if w.provider != CloudSyncProvider::SelfHosted || w.auth_token.trim().is_empty() {
+        return Err("请先登录自建同步账号".to_string());
+      }
+      (w.url.clone(), w.auth_token.clone())
+    };
+    crate::self_hosted_sync::list_devices(app, &url, &token).await
+  }
+
+  pub async fn self_hosted_sync_revoke_device(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    device_id: &str,
+  ) -> Result<Vec<crate::self_hosted_sync::SelfHostedDeviceInfo>, String> {
+    let (url, token, local_device_id) = {
+      let locked = self.inner.lock().await;
+      let w = &locked.store.settings.webdav;
+      if w.provider != CloudSyncProvider::SelfHosted || w.auth_token.trim().is_empty() {
+        return Err("请先登录自建同步账号".to_string());
+      }
+      (
+        w.url.clone(),
+        w.auth_token.clone(),
+        w.sync_device_id.clone(),
+      )
+    };
+    crate::self_hosted_sync::revoke_device(app, &url, &token, device_id).await?;
+    if !local_device_id.is_empty() && device_id.trim() == local_device_id {
+      let _ = self.self_hosted_sync_logout(app).await;
+      return Ok(Vec::new());
+    }
+    crate::self_hosted_sync::list_devices(app, &url, &token).await
+  }
+
+  pub async fn self_hosted_sync_logout(
+    &self,
+    app: &AppHandle,
+  ) -> Result<ManagerSnapshot, String> {
+    let (url, token) = {
+      let locked = self.inner.lock().await;
+      let w = &locked.store.settings.webdav;
+      (w.url.clone(), w.auth_token.clone())
+    };
+    if !url.trim().is_empty() && !token.trim().is_empty() {
+      let _ = crate::self_hosted_sync::logout(app, &url, &token).await;
+    }
+    self.self_hosted_rt.stop();
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.webdav.auth_token.clear();
+      locked.store.settings.webdav.sync_device_id.clear();
+      locked.store.settings.webdav.last_sync_status = "已退出自建同步账号".to_string();
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      locked.self_hosted_sync_status = self.self_hosted_rt.status();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn self_hosted_sync_pull_events_now(
+    self: &Arc<Self>,
+    app: &AppHandle,
+  ) -> Result<ManagerSnapshot, String> {
+    self.run_cloud_auto_pull(app, false).await;
+    let applied = self.self_hosted_sync_pull_events_internal(app).await?;
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.webdav.last_sync_at_ms = now_ms();
+      locked.store.settings.webdav.last_sync_status = if applied > 0 {
+        format!("已同步 {applied} 条最新消息与变更")
+      } else {
+        "实时消息已是最新".to_string()
+      };
+      let _ = save_store_atomic(&locked.store_path, &locked.store);
+      locked.self_hosted_sync_status = self.self_hosted_rt.status();
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
   }
 
   pub async fn set_modal_active(
@@ -19946,7 +21485,10 @@ impl SessionManager {
         "false"
       }
     ))
-    .initialization_script(LOGIN_CAPTURE_INIT_JS)
+    .initialization_script(LOGIN_CAPTURE_INIT_JS.replace(
+      "__MAAM_AUTO_APPROVE_WATCHER__",
+      WEBVIEW_AUTO_APPROVE_WATCHER_JS,
+    ))
     .initialization_script(BACKGROUND_RAF_INIT_JS)
     .initialization_script(crate::site_adapters::NET_HOOK_INIT_JS)
     .initialization_script(PROTOCOL_CAPTURE_INIT_JS);
@@ -20100,7 +21642,10 @@ impl SessionManager {
       )
       .disable_drag_drop_handler()
       .window_features(features)
-      .initialization_script(LOGIN_CAPTURE_INIT_JS);
+      .initialization_script(LOGIN_CAPTURE_INIT_JS.replace(
+        "__MAAM_AUTO_APPROVE_WATCHER__",
+        WEBVIEW_AUTO_APPROVE_WATCHER_JS,
+      ));
       let popup_builder = if let Some(ref tz_script) = popup_tz_js {
         popup_builder.initialization_script(tz_script)
       } else {
@@ -21277,6 +22822,18 @@ impl SessionManager {
   }
 
   #[cfg(mobile)]
+  fn build_mobile_session_init_script(timezone: Option<&str>, auto_approve: bool) -> Option<String> {
+    let flag = if auto_approve { "true" } else { "false" };
+    let approve_js = format!(
+      "(() => {{\n  if (window !== window.top) return;\n  window.__maamAutoApprove = {flag};\n{WEBVIEW_AUTO_APPROVE_WATCHER_JS}\n  if (window.__maamAutoApprove === true && typeof window.__maamScanAutoApprove === 'function') {{\n    window.__maamScanAutoApprove();\n  }}\n}})();"
+    );
+    match timezone.map(platform::build_timezone_override_init_js) {
+      Some(tz_js) if !tz_js.trim().is_empty() => Some(format!("{tz_js}\n{approve_js}")),
+      _ => Some(approve_js),
+    }
+  }
+
+  #[cfg(mobile)]
   async fn open_mobile_session(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -21335,10 +22892,10 @@ impl SessionManager {
       (spec, target_entry_url)
     };
 
-    let timezone_init_script = account
-      .timezone
-      .as_deref()
-      .map(platform::build_timezone_override_init_js);
+    let timezone_init_script = Self::build_mobile_session_init_script(
+      account.timezone.as_deref(),
+      self.auto_approve.load(Ordering::SeqCst),
+    );
     let resolved_mobile_proxy = {
       let locked = self.inner.lock().await;
       Self::resolve_account_effective_proxy(&locked.store, &account)
@@ -23575,12 +25132,21 @@ impl SessionManager {
         thread_bindings: Vec::new(),
       };
       let new_id = record.id.clone();
+      let group_payload = Self::group_metadata_event_payload(&record);
       locked.store.group_chats.push(record);
       if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
         locked.store.group_chats.pop();
         return Err(err);
       }
       self.mark_store_dirty();
+      Self::spawn_self_hosted_event_push(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        "group_upsert",
+        new_id.clone(),
+        group_payload,
+      );
 
       self.hide_foreground_slot(app, next_seq, &mut locked).await;
       locked.active_group_id = Some(new_id);
@@ -23653,6 +25219,15 @@ impl SessionManager {
       locked
         .group_context_synced
         .retain(|(gid, k), _| gid != &group_id || valid_members.contains(k));
+
+      Self::spawn_self_hosted_event_push(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        "group_upsert",
+        group_id.clone(),
+        Self::group_metadata_event_payload(&locked.store.group_chats[idx]),
+      );
 
       let is_active = locked.active_group_id.as_deref() == Some(group_id.as_str());
       (
@@ -23840,6 +25415,17 @@ impl SessionManager {
         return Err(err);
       }
       self.mark_store_dirty();
+      Self::spawn_self_hosted_event_push(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        "group_delete",
+        group_id.clone(),
+        crate::self_hosted_sync::SyncEventPayload::GroupDelete {
+          group_id: group_id.clone(),
+          deleted_at_ms: now_ms(),
+        },
+      );
       #[cfg(desktop)]
       locked
         .group_context_synced
@@ -24569,7 +26155,7 @@ impl SessionManager {
         let user_id = Uuid::new_v4().hyphenated().to_string();
         let target_keys: Vec<AccountKey> =
           target_accounts.iter().map(|(k, _, _)| k.clone()).collect();
-        locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
+        let user_msg = GroupChatMessage {
           id: user_id.clone(),
           role: "user".to_string(),
           sender: None,
@@ -24586,7 +26172,9 @@ impl SessionManager {
           pending_approval: None,
           remote_id: None,
           note_actions: Vec::new(),
-        });
+        };
+        let sync_user_msg = Self::sanitize_sync_message_for_event(&user_msg);
+        locked.store.group_chats[g_idx].messages.push(user_msg);
 
         let total_targets = target_accounts.len();
         let mut jobs = Vec::with_capacity(total_targets);
@@ -24633,6 +26221,18 @@ impl SessionManager {
         }
 
         save_store_atomic(&locked.store_path, &locked.store)?;
+        Self::spawn_self_hosted_event_push_with_media(
+          app,
+          &locked.store.settings.webdav,
+          &self.self_hosted_rt,
+          Some(locked.app_data_dir.clone()),
+          "group_message_upsert",
+          format!("{}:{}", group_id, sync_user_msg.id),
+          crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert {
+            group_id: group_id.clone(),
+            message: sync_user_msg,
+          },
+        );
         (
           Self::snapshot_from_locked(&locked),
           user_id,
@@ -25237,10 +26837,27 @@ impl SessionManager {
       } else {
         None
       };
+      let group_sync_msg = if persist && status == GroupReplyStatus::Done {
+        Some(Self::sanitize_sync_message_for_event(m))
+      } else {
+        None
+      };
       if persist {
         let _ = save_store_atomic(&locked.store_path, &locked.store);
-        if status == GroupReplyStatus::Done {
+        if let Some(sync_msg) = group_sync_msg {
           self.mark_store_dirty();
+          Self::spawn_self_hosted_event_push_with_media(
+            app,
+            &locked.store.settings.webdav,
+            &self.self_hosted_rt,
+            Some(locked.app_data_dir.clone()),
+            "group_message_upsert",
+            format!("{}:{}", group_id, sync_msg.id),
+            crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert {
+              group_id: group_id.to_string(),
+              message: sync_msg,
+            },
+          );
         }
       }
       (Some(Self::snapshot_from_locked(&locked)), notify_info)
@@ -26534,6 +28151,7 @@ impl SessionManager {
         local_path: Some(cache_name),
         text_preview,
         size_bytes: Some(bytes.len() as u64),
+        sync_blob_sha256: None,
       });
     }
     if !out.is_empty() {
@@ -26638,14 +28256,86 @@ impl SessionManager {
     Ok(trimmed)
   }
 
-  pub async fn load_cached_media(&self, cache_file: String) -> Result<CachedMediaPayload, String> {
+  async fn ensure_media_cache_file_local(
+    &self,
+    app: &AppHandle,
+    safe_name: &str,
+  ) -> Result<PathBuf, String> {
+    let (app_data_dir, blob_sha_opt, sh_cfg) = {
+      let locked = self.inner.lock().await;
+      let path = locked.app_data_dir.join("media_cache").join(safe_name);
+      if path.exists() {
+        return Ok(path);
+      }
+      let find_sha = |msgs: &[GroupChatMessage]| -> Option<String> {
+        msgs.iter().find_map(|msg| {
+          msg.media.iter().find_map(|m| {
+            if m.local_path.as_deref().map(str::trim) == Some(safe_name) {
+              m.sync_blob_sha256.clone()
+            } else {
+              None
+            }
+          })
+        })
+      };
+      let sha = locked
+        .store
+        .group_chats
+        .iter()
+        .find_map(|g| find_sha(&g.messages))
+        .or_else(|| {
+          locked.store.cue_direct_chats.iter().find_map(|dc| {
+            find_sha(&dc.messages)
+              .or_else(|| dc.archived_topics.iter().find_map(|t| find_sha(&t.messages)))
+          })
+        });
+      (
+        locked.app_data_dir.clone(),
+        sha,
+        locked.store.settings.webdav.clone(),
+      )
+    };
+
+    let path = app_data_dir.join("media_cache").join(safe_name);
+    let Some(sha256) = blob_sha_opt else {
+      return Err("缓存媒体文件不存在".to_string());
+    };
+    if sh_cfg.provider != CloudSyncProvider::SelfHosted
+      || sh_cfg.url.trim().is_empty()
+      || sh_cfg.auth_token.trim().is_empty()
+      || sh_cfg.sync_passphrase.trim().chars().count() < 4
+    {
+      return Err("缓存媒体文件不存在".to_string());
+    }
+
+    let bytes = crate::self_hosted_sync::download_encrypted_blob(
+      app,
+      &sh_cfg.url,
+      &sh_cfg.auth_token,
+      &sh_cfg.sync_passphrase,
+      &sha256,
+    )
+    .await?;
+    let cache_dir = app_data_dir.join("media_cache");
+    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("创建媒体缓存目录失败: {e}"))?;
+    let tmp_path = cache_dir.join(format!("{safe_name}.dl-{}", Uuid::new_v4().simple()));
+    std::fs::write(&tmp_path, &bytes).map_err(|e| format!("写入下载媒体失败: {e}"))?;
+    if std::fs::rename(&tmp_path, &path).is_err() {
+      let _ = std::fs::copy(&tmp_path, &path);
+      let _ = std::fs::remove_file(&tmp_path);
+    }
+    Self::prune_media_cache_dir(&cache_dir);
+    Ok(path)
+  }
+
+  pub async fn load_cached_media(
+    &self,
+    app: &AppHandle,
+    cache_file: String,
+  ) -> Result<CachedMediaPayload, String> {
     use base64::Engine as _;
     let safe_name = Self::validate_media_cache_filename(&cache_file)?.to_string();
-    let app_data_dir = {
-      let locked = self.inner.lock().await;
-      locked.app_data_dir.clone()
-    };
-    let path = app_data_dir.join("media_cache").join(&safe_name);
+    let path = self.ensure_media_cache_file_local(app, &safe_name).await?;
     let meta = std::fs::metadata(&path).map_err(|_| "缓存媒体文件不存在".to_string())?;
     if meta.len() > 26 * 1024 * 1024 {
       return Err("缓存文件体积过大，请使用保存功能到本地查看".to_string());
@@ -26681,11 +28371,11 @@ impl SessionManager {
     #[cfg(desktop)]
     {
       let safe_cache = Self::validate_media_cache_filename(&cache_file)?.to_string();
+      let src_path = self.ensure_media_cache_file_local(app, &safe_cache).await?;
       let app_data_dir = {
         let locked = self.inner.lock().await;
         locked.app_data_dir.clone()
       };
-      let src_path = app_data_dir.join("media_cache").join(&safe_cache);
       if !src_path.exists() {
         return Err("缓存文件已被清理或不存在".to_string());
       }
@@ -27304,14 +28994,16 @@ impl SessionManager {
       )
       .await
     } else {
-      crate::protocol_muse::send_and_stream_reply(
-        proxy_url.as_ref(),
-        &cookie_header,
-        &prompt,
-        &user_uploads,
-        Some(prog_tx.clone()),
-      )
-      .await
+      self
+        .send_muse_protocol_with_tracking(
+          &base_key,
+          proxy_url.as_ref(),
+          &cookie_header,
+          &prompt,
+          &user_uploads,
+          Some(prog_tx.clone()),
+        )
+        .await
     };
     let outcome = auto_resolve_protocol_approvals(
       &member_key.provider_id,
@@ -28662,6 +30354,7 @@ impl SessionManager {
                       local_path: None,
                       text_preview: None,
                       size_bytes: None,
+                      sync_blob_sha256: None,
                     })
                   })
                   .collect()
@@ -29810,14 +31503,16 @@ impl SessionManager {
           )
           .await
         } else if key.provider_id.is_muse() {
-          crate::protocol_muse::send_and_stream_reply(
-            proxy_url.as_ref(),
-            &cookie_header,
-            prompt,
-            attachments,
-            progress_tx.clone(),
-          )
-          .await
+          self
+            .send_muse_protocol_with_tracking(
+              &key,
+              proxy_url.as_ref(),
+              &cookie_header,
+              prompt,
+              attachments,
+              progress_tx.clone(),
+            )
+            .await
         } else if key.provider_id.is_xiaodou() {
           crate::protocol_xiaodou::send_and_stream_reply(
             proxy_url.as_ref(),
@@ -32509,6 +34204,24 @@ mod tests {
         "expected dangerous approval to be blocked: {summary}"
       );
     }
+
+    let mut ext_req = make_req("Allow Muse to fetch tool schema", Some("tool_consent"), false);
+    ext_req.options = vec![
+      DirectApprovalOption {
+        label: "Approve".to_string(),
+        decision: "approve_once".to_string(),
+        destructive: false,
+      },
+      DirectApprovalOption {
+        label: "Deny".to_string(),
+        decision: "deny".to_string(),
+        destructive: true,
+      },
+    ];
+    assert_eq!(
+      pick_protocol_auto_approve_decision(&ProviderId::muse(), &ext_req).as_deref(),
+      Some("approve_once")
+    );
   }
 
   #[test]

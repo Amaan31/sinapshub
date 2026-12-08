@@ -1063,6 +1063,7 @@ async fn resolve_hark_media_items(
       local_path: None,
       text_preview: None,
       size_bytes: None,
+      sync_blob_sha256: None,
     });
   }
   media

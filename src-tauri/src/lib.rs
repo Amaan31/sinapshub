@@ -14,6 +14,7 @@ mod protocol_muse;
 mod protocol_xiaodou;
 mod providers;
 mod proxy_bridge;
+mod self_hosted_sync;
 mod session_manager;
 mod singbox_sidecar;
 mod site_adapters;
@@ -1775,6 +1776,86 @@ async fn pull_cloud_sync(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn self_hosted_sync_auth(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  url: String,
+  username: String,
+  password: String,
+  invite_code: Option<String>,
+  sync_passphrase: String,
+  is_register: bool,
+  sync_realtime_enabled: Option<bool>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以登录自建同步服务".to_string());
+  }
+  mgr
+    .self_hosted_sync_auth(
+      &app,
+      url,
+      username,
+      password,
+      invite_code,
+      sync_passphrase,
+      is_register,
+      sync_realtime_enabled.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn self_hosted_sync_list_devices(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<Vec<self_hosted_sync::SelfHostedDeviceInfo>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看已登录设备".to_string());
+  }
+  mgr.self_hosted_sync_list_devices(&app).await
+}
+
+#[tauri::command]
+async fn self_hosted_sync_revoke_device(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  device_id: String,
+) -> Result<Vec<self_hosted_sync::SelfHostedDeviceInfo>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以踢出同步设备".to_string());
+  }
+  mgr.self_hosted_sync_revoke_device(&app, &device_id).await
+}
+
+#[tauri::command]
+async fn self_hosted_sync_logout(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以退出自建同步登录".to_string());
+  }
+  mgr.self_hosted_sync_logout(&app).await
+}
+
+#[tauri::command]
+async fn self_hosted_sync_pull_events_now(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以拉取实时消息".to_string());
+  }
+  mgr.self_hosted_sync_pull_events_now(&app).await
+}
+
+#[tauri::command]
 async fn test_webdav_sync(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1958,6 +2039,7 @@ async fn resolve_group_approval(
 
 #[tauri::command]
 async fn load_cached_media(
+  app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   cache_file: String,
@@ -1965,7 +2047,7 @@ async fn load_cached_media(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以读取媒体缓存".to_string());
   }
-  mgr.load_cached_media(cache_file).await
+  mgr.load_cached_media(&app, cache_file).await
 }
 
 #[tauri::command]
@@ -2025,6 +2107,7 @@ async fn start_group_new_topic(
 
 #[tauri::command]
 async fn update_group_knowledge(
+  app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   group_id: String,
@@ -2035,13 +2118,16 @@ async fn update_group_knowledge(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以保存群聊知识配置".to_string());
   }
-  mgr
-    .update_group_knowledge(group_id, shared_context, shared_skills, member_roles)
-    .await
+  let snap = mgr
+    .update_group_knowledge(group_id.clone(), shared_context, shared_skills, member_roles)
+    .await?;
+  mgr.enqueue_group_upsert_by_id(&app, &group_id).await;
+  Ok(snap)
 }
 
 #[tauri::command]
 async fn append_group_shared_context(
+  app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   group_id: String,
@@ -2050,7 +2136,11 @@ async fn append_group_shared_context(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以沉淀群聊上下文".to_string());
   }
-  mgr.append_group_shared_context(group_id, snippet).await
+  let snap = mgr
+    .append_group_shared_context(group_id.clone(), snippet)
+    .await?;
+  mgr.enqueue_group_upsert_by_id(&app, &group_id).await;
+  Ok(snap)
 }
 
 #[tauri::command]
@@ -2599,6 +2689,11 @@ pub fn run() {
       test_cloud_sync,
       push_cloud_sync,
       pull_cloud_sync,
+      self_hosted_sync_auth,
+      self_hosted_sync_list_devices,
+      self_hosted_sync_revoke_device,
+      self_hosted_sync_logout,
+      self_hosted_sync_pull_events_now,
       get_browser_bridge_status,
       update_browser_bridge_config,
       open_browser_extension_dir,

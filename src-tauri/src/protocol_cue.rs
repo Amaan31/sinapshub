@@ -1265,6 +1265,7 @@ pub async fn convert_attachments_to_media(
       local_path: None,
       text_preview: None,
       size_bytes: None,
+      sync_blob_sha256: None,
     });
   }
   for item in extract_markdown_media(text) {

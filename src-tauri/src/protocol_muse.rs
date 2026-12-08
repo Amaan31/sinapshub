@@ -569,59 +569,80 @@ pub async fn fetch_gateway_creds(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<MuseGatewayCreds> {
-  let _ = client
-    .post(format!("{MUSE_ORIGIN}/api/hatch/vm/wake"))
-    .headers(muse_headers(cookie_header))
-    .timeout(Duration::from_secs(5))
-    .json(&serde_json::json!({ "retry_count": 0 }))
-    .send()
-    .await;
-
   let mut leased: Option<(String, String, String)> = None;
-  for vm_type in ["standard", "hatch_vm"] {
-    let lease_url = format!("{MUSE_ORIGIN}/api/hatch/lease-vm");
-    let lease_body = serde_json::json!({ "vmType": vm_type });
-    let resp = match post_muse_json_with_retry(
-      client,
-      proxy_url,
-      &lease_url,
-      cookie_header,
-      &lease_body,
-      30,
-    )
-    .await
-    {
-      Ok(r) => r,
-      Err(e) => return ProtocolOutcome::FallbackWebView(format!("Muse lease-vm 失败: {e}")),
-    };
-    if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
-      return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
+  let mut fatal_status: Option<String> = None;
+
+  'wake_loop: for round in 0..8usize {
+    if round == 0 || round == 3 || round == 6 {
+      let _ = client
+        .post(format!("{MUSE_ORIGIN}/api/hatch/vm/wake"))
+        .headers(muse_headers(cookie_header))
+        .timeout(Duration::from_secs(5))
+        .json(&serde_json::json!({ "retry_count": round }))
+        .send()
+        .await;
     }
-    if !resp.status().is_success() {
-      continue;
-    }
-    if let Ok(v) = resp.json::<Value>().await {
-      let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-      let gw = v.get("gatewayUrl").and_then(|s| s.as_str()).unwrap_or("");
-      let vm_name = v.get("vmName").and_then(|s| s.as_str()).unwrap_or("");
-      let vm_id = v
-        .get("vmId")
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(vm_name);
-      if status == "assigned" && !gw.is_empty() && !vm_id.is_empty() {
-        leased = Some((
-          vm_id.to_string(),
-          if vm_name.is_empty() { vm_id.to_string() } else { vm_name.to_string() },
-          gw.to_string(),
-        ));
-        break;
+
+    for vm_type in ["standard", "hatch_vm"] {
+      let lease_url = format!("{MUSE_ORIGIN}/api/hatch/lease-vm");
+      let lease_body = serde_json::json!({ "vmType": vm_type });
+      let resp = match post_muse_json_with_retry(
+        client,
+        proxy_url,
+        &lease_url,
+        cookie_header,
+        &lease_body,
+        30,
+      )
+      .await
+      {
+        Ok(r) => r,
+        Err(e) => return ProtocolOutcome::FallbackWebView(format!("Muse lease-vm 失败: {e}")),
+      };
+      if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+        return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
       }
+      if !resp.status().is_success() {
+        continue;
+      }
+      if let Ok(v) = resp.json::<Value>().await {
+        let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
+        let gw = v.get("gatewayUrl").and_then(|s| s.as_str()).unwrap_or("");
+        let vm_name = v.get("vmName").and_then(|s| s.as_str()).unwrap_or("");
+        let vm_id = v
+          .get("vmId")
+          .and_then(|s| s.as_str())
+          .filter(|s| !s.is_empty())
+          .unwrap_or(vm_name);
+        if status == "assigned" && !gw.is_empty() && !vm_id.is_empty() {
+          leased = Some((
+            vm_id.to_string(),
+            if vm_name.is_empty() { vm_id.to_string() } else { vm_name.to_string() },
+            gw.to_string(),
+          ));
+          break 'wake_loop;
+        }
+        let status_l = status.trim().to_ascii_lowercase();
+        if matches!(
+          status_l.as_str(),
+          "error" | "failed" | "disconnected" | "suspended" | "banned" | "denied" | "disabled"
+        ) {
+          fatal_status = Some(status.trim().to_string());
+          break 'wake_loop;
+        }
+      }
+    }
+
+    if round < 7 {
+      tokio::time::sleep(Duration::from_millis(1800)).await;
     }
   }
 
   let Some((vm_id, vm_name, gateway_url)) = leased else {
-    return ProtocolOutcome::FallbackWebView("Muse VM 暂未分配，回退 WebView".to_string());
+    let msg = fatal_status
+      .map(|s| format!("Muse VM 状态异常 ({s})，回退 WebView"))
+      .unwrap_or_else(|| "Muse VM 暂未分配，回退 WebView".to_string());
+    return ProtocolOutcome::FallbackWebView(msg);
   };
 
   let token_url = format!("{MUSE_ORIGIN}/api/hatch/token");
@@ -1383,12 +1404,18 @@ impl MuseNoiseConn {
         .get("status")
         .and_then(|v| v.as_str())
         .unwrap_or("pending")
+        .trim()
         .to_ascii_lowercase();
-      if st != "pending" {
+      if !matches!(
+        st.as_str(),
+        "" | "pending" | "waiting" | "awaiting_decision" | "open"
+      ) {
         continue;
       }
       let aid = item
         .get("approval_id")
+        .or_else(|| item.get("approvalId"))
+        .or_else(|| item.get("id"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("")
@@ -1410,6 +1437,71 @@ impl MuseNoiseConn {
       .await
       .into_iter()
       .find(|req| !ignored_ids.contains(&req.approval_id))
+  }
+
+  async fn fetch_pending_approval_with_retry(
+    &mut self,
+    ignored_ids: &HashSet<String>,
+    retry_delay: Duration,
+  ) -> Option<DirectApprovalRequest> {
+    if let Some(ap) = self.fetch_pending_approval(ignored_ids).await {
+      return Some(ap);
+    }
+    tokio::time::sleep(retry_delay).await;
+    self.fetch_pending_approval(ignored_ids).await
+  }
+
+  async fn decide_approval(
+    &mut self,
+    approval_id: &str,
+    raw_decision: &str,
+    expected_message_revision: Option<i64>,
+    allow_always_scope: Option<&str>,
+    timeout: Duration,
+  ) -> Result<(u64, Value), String> {
+    let clean_aid = approval_id.trim();
+    if clean_aid.is_empty()
+      || clean_aid.contains('/')
+      || clean_aid.contains('?')
+      || clean_aid.contains('#')
+      || clean_aid.contains('\\')
+      || clean_aid.contains("..")
+    {
+      return Err("Muse 审批 ID 格式无效".to_string());
+    }
+    let clean_decision = match raw_decision.trim().to_ascii_lowercase().as_str() {
+      "allow" | "approve" | "approve_once" | "allow_this_time" => "allow_once".to_string(),
+      "allow_always_scoped" => "allow_always".to_string(),
+      other => other.to_string(),
+    };
+    let mut decide_body = serde_json::json!({
+      "approval_id": clean_aid,
+      "decision": clean_decision,
+      "notification_channel": "ui",
+    });
+    if clean_decision == "allow_always" || clean_decision == "deny_always" {
+      let scope = allow_always_scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("destination_domain");
+      decide_body["always_scope"] = Value::from(scope);
+      if clean_decision == "allow_always" {
+        decide_body["allow_always_scope"] = Value::from(scope);
+      }
+    }
+    if let Some(rev) = expected_message_revision {
+      decide_body["expected_message_revision"] = Value::from(rev);
+    }
+    let decide_path = format!("/approvals/{clean_aid}/decide");
+    self
+      .unary_json(
+        SERVICE_SENTINEL,
+        "POST",
+        &decide_path,
+        decide_body.to_string().as_bytes(),
+        timeout,
+      )
+      .await
   }
 }
 
@@ -1481,7 +1573,14 @@ fn build_muse_approval_request(item: &Value, approval_id: String) -> DirectAppro
       }
       if let Some(kind) = opt
         .as_str()
-        .or_else(|| opt.get("kind").and_then(|k| k.as_str()))
+        .or_else(|| {
+          opt
+            .get("kind")
+            .or_else(|| opt.get("decision"))
+            .or_else(|| opt.get("value"))
+            .or_else(|| opt.get("id"))
+            .and_then(|k| k.as_str())
+        })
         .map(str::trim)
         .filter(|s| !s.is_empty())
       {
@@ -2928,6 +3027,7 @@ async fn resolve_muse_media_candidates(
             local_path: None,
             text_preview: None,
             size_bytes: None,
+            sync_blob_sha256: None,
           });
         }
       }
@@ -2971,6 +3071,7 @@ async fn resolve_muse_media_candidates(
               local_path: None,
               text_preview: None,
               size_bytes: Some(bytes.len() as u64),
+              sync_blob_sha256: None,
             });
           }
         } else if let Some(ref fallback_url) = cand.fallback_http_url {
@@ -2996,6 +3097,7 @@ async fn resolve_muse_media_candidates(
               local_path: None,
               text_preview: None,
               size_bytes: None,
+              sync_blob_sha256: None,
             });
           }
         }
@@ -3018,6 +3120,7 @@ async fn resolve_muse_media_candidates(
             local_path: None,
             text_preview: None,
             size_bytes: None,
+            sync_blob_sha256: None,
           });
         }
       }
@@ -3306,6 +3409,74 @@ fn muse_turn_still_working(payload: &Value, state: &MuseStreamState) -> bool {
     || is_muse_waiting_activity(&state.last_activity_code)
 }
 
+pub struct MuseInlineAutoApprove<'a> {
+  pub enabled: &'a std::sync::atomic::AtomicBool,
+  pub max_rounds: usize,
+  pub pick_decision: &'a (dyn Fn(&DirectApprovalRequest) -> Option<String> + Send + Sync),
+}
+
+async fn try_handle_muse_approval(
+  conn: &mut MuseNoiseConn,
+  state: &mut MuseStreamState,
+  ignored_approval_ids: &mut HashSet<String>,
+  auto_approve: Option<&MuseInlineAutoApprove<'_>>,
+  auto_rounds: &mut usize,
+  idle_deadline: &mut tokio::time::Instant,
+  hard_deadline: tokio::time::Instant,
+  approval: DirectApprovalRequest,
+) -> Option<ProtocolOutcome<ProtocolReply>> {
+  if let Some(aa) = auto_approve {
+    if aa.enabled.load(std::sync::atomic::Ordering::SeqCst) && *auto_rounds < aa.max_rounds {
+      if let Some(decision) = (aa.pick_decision)(&approval) {
+        let aid = approval.approval_id.trim().to_string();
+        if !aid.is_empty() {
+          match conn
+            .decide_approval(
+              &aid,
+              &decision,
+              approval.message_revision,
+              approval.allow_always_scope.as_deref(),
+              Duration::from_secs(12),
+            )
+            .await
+          {
+            Ok((status, resp_val)) => {
+              if (200..300).contains(&status) || matches!(status, 404 | 409 | 410) {
+                ignored_approval_ids.insert(aid.clone());
+                *auto_rounds += 1;
+                state.settle_deadline = None;
+                state.last_meaningful_event_at = Instant::now();
+                *idle_deadline =
+                  (tokio::time::Instant::now() + Duration::from_secs(75)).min(hard_deadline);
+                eprintln!(
+                  "[muse-auto-approve] inline resolved round={} aid={} decision={} status={}",
+                  *auto_rounds, aid, decision, status
+                );
+                return None;
+              }
+              if status == 401 || status == 403 {
+                return Some(ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string()));
+              }
+              eprintln!(
+                "[muse-auto-approve] inline decide HTTP {} aid={}: {}",
+                status, aid, resp_val
+              );
+            }
+            Err(err) => {
+              eprintln!("[muse-auto-approve] inline decide err aid={}: {}", aid, err);
+            }
+          }
+        }
+      }
+    }
+  }
+  Some(ProtocolOutcome::NeedsApproval {
+    partial_text: state.reply_text.clone(),
+    thread_url: None,
+    approval,
+  })
+}
+
 async fn process_muse_event_line(
   conn: &mut MuseNoiseConn,
   client: &reqwest::Client,
@@ -3313,7 +3484,11 @@ async fn process_muse_event_line(
   line: &str,
   state: &mut MuseStreamState,
   progress_tx: &Option<tokio::sync::mpsc::UnboundedSender<String>>,
-  ignored_approval_ids: &HashSet<String>,
+  ignored_approval_ids: &mut HashSet<String>,
+  auto_approve: Option<&MuseInlineAutoApprove<'_>>,
+  auto_rounds: &mut usize,
+  idle_deadline: &mut tokio::time::Instant,
+  hard_deadline: tokio::time::Instant,
 ) -> Option<ProtocolOutcome<ProtocolReply>> {
   let Ok(ev) = serde_json::from_str::<Value>(line) else {
     return None;
@@ -3449,7 +3624,28 @@ async fn process_muse_event_line(
           .and_then(|v| v.as_str())
           .map(|s| s.trim().to_ascii_lowercase())
           .unwrap_or_default();
-        if is_muse_active_activity(&sub_code) {
+        if is_muse_approval_activity(&sub_code) {
+          state.settle_deadline = None;
+          if let Some(approval) = conn
+            .fetch_pending_approval_with_retry(ignored_approval_ids, Duration::from_millis(350))
+            .await
+          {
+            if let Some(res) = try_handle_muse_approval(
+              conn,
+              state,
+              ignored_approval_ids,
+              auto_approve,
+              auto_rounds,
+              idle_deadline,
+              hard_deadline,
+              approval,
+            )
+            .await
+            {
+              return Some(res);
+            }
+          }
+        } else if is_muse_active_activity(&sub_code) {
           state.settle_deadline = None;
         }
         return None;
@@ -3462,12 +3658,24 @@ async fn process_muse_event_line(
         );
       }
       if is_muse_approval_activity(&code) {
-        if let Some(approval) = conn.fetch_pending_approval(ignored_approval_ids).await {
-          return Some(ProtocolOutcome::NeedsApproval {
-            partial_text: state.reply_text.clone(),
-            thread_url: None,
+        if let Some(approval) = conn
+          .fetch_pending_approval_with_retry(ignored_approval_ids, Duration::from_millis(350))
+          .await
+        {
+          if let Some(res) = try_handle_muse_approval(
+            conn,
+            state,
+            ignored_approval_ids,
+            auto_approve,
+            auto_rounds,
+            idle_deadline,
+            hard_deadline,
             approval,
-          });
+          )
+          .await
+          {
+            return Some(res);
+          }
         }
       }
       if is_muse_active_activity(&code) || state.active_subagent_count > 0 {
@@ -3480,11 +3688,21 @@ async fn process_muse_event_line(
         && (!state.reply_text.trim().is_empty() || !state.media.is_empty())
       {
         if let Some(approval) = conn.fetch_pending_approval(ignored_approval_ids).await {
-          return Some(ProtocolOutcome::NeedsApproval {
-            partial_text: state.reply_text.clone(),
-            thread_url: None,
+          if let Some(res) = try_handle_muse_approval(
+            conn,
+            state,
+            ignored_approval_ids,
+            auto_approve,
+            auto_rounds,
+            idle_deadline,
+            hard_deadline,
             approval,
-          });
+          )
+          .await
+          {
+            return Some(res);
+          }
+          return None;
         }
         state.settle_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(2500));
       }
@@ -3648,11 +3866,20 @@ async fn process_muse_event_line(
       state.need_paragraph_sep = !state.reply_text.trim().is_empty();
 
       if let Some(approval) = conn.fetch_pending_approval(ignored_approval_ids).await {
-        return Some(ProtocolOutcome::NeedsApproval {
-          partial_text: state.reply_text.clone(),
-          thread_url: None,
+        if let Some(res) = try_handle_muse_approval(
+          conn,
+          state,
+          ignored_approval_ids,
+          auto_approve,
+          auto_rounds,
+          idle_deadline,
+          hard_deadline,
           approval,
-        });
+        )
+        .await
+        {
+          return Some(res);
+        }
       }
 
       if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
@@ -3822,23 +4049,46 @@ async fn process_muse_event_line(
           || ev_low.contains("egress")
           || payload_hint.is_some())
       {
-        if let Some(approval) = conn.fetch_pending_approval(ignored_approval_ids).await {
-          return Some(ProtocolOutcome::NeedsApproval {
-            partial_text: state.reply_text.clone(),
-            thread_url: None,
+        if let Some(approval) = conn
+          .fetch_pending_approval_with_retry(ignored_approval_ids, Duration::from_millis(350))
+          .await
+        {
+          if let Some(res) = try_handle_muse_approval(
+            conn,
+            state,
+            ignored_approval_ids,
+            auto_approve,
+            auto_rounds,
+            idle_deadline,
+            hard_deadline,
             approval,
-          });
+          )
+          .await
+          {
+            return Some(res);
+          }
+          return None;
         }
         if let Some(aid) = payload_hint {
           if !ignored_approval_ids.contains(aid)
             && (payload_status.is_empty() || payload_status == "pending")
           {
             let approval = build_muse_approval_request(payload, aid.to_string());
-            return Some(ProtocolOutcome::NeedsApproval {
-              partial_text: state.reply_text.clone(),
-              thread_url: None,
+            if let Some(res) = try_handle_muse_approval(
+              conn,
+              state,
+              ignored_approval_ids,
+              auto_approve,
+              auto_rounds,
+              idle_deadline,
+              hard_deadline,
               approval,
-            });
+            )
+            .await
+            {
+              return Some(res);
+            }
+            return None;
           }
         }
         eprintln!("[muse-event] ignored non-pending event: {}", ev_name);
@@ -3854,7 +4104,11 @@ async fn drain_muse_queued_sub_lines(
   cookie_header: &str,
   state: &mut MuseStreamState,
   progress_tx: &Option<tokio::sync::mpsc::UnboundedSender<String>>,
-  ignored_approval_ids: &HashSet<String>,
+  ignored_approval_ids: &mut HashSet<String>,
+  auto_approve: Option<&MuseInlineAutoApprove<'_>>,
+  auto_rounds: &mut usize,
+  idle_deadline: &mut tokio::time::Instant,
+  hard_deadline: tokio::time::Instant,
   chat_stream_id: Option<u64>,
 ) -> Option<ProtocolOutcome<ProtocolReply>> {
   while let Some(line) = conn.queued_sub_lines.pop_front() {
@@ -3866,6 +4120,10 @@ async fn drain_muse_queued_sub_lines(
       state,
       progress_tx,
       ignored_approval_ids,
+      auto_approve,
+      auto_rounds,
+      idle_deadline,
+      hard_deadline,
     )
     .await
     {
@@ -3892,13 +4150,15 @@ async fn stream_muse_reply(
   cookie_header: &str,
   sent_node_id: String,
   progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
-  ignored_approval_ids: HashSet<String>,
+  mut ignored_approval_ids: HashSet<String>,
   chat_stream_id: Option<u64>,
+  auto_approve: Option<&MuseInlineAutoApprove<'_>>,
 ) -> ProtocolOutcome<ProtocolReply> {
   let started_at = tokio::time::Instant::now();
   let hard_deadline = started_at + Duration::from_secs(360);
   let mut idle_deadline = started_at + Duration::from_secs(90);
   let mut last_probe_at = Instant::now();
+  let mut auto_rounds = 0usize;
   let mut state = MuseStreamState {
     reply_text: String::new(),
     media: Vec::new(),
@@ -3930,7 +4190,11 @@ async fn stream_muse_reply(
       cookie_header,
       &mut state,
       &progress_tx,
-      &ignored_approval_ids,
+      &mut ignored_approval_ids,
+      auto_approve,
+      &mut auto_rounds,
+      &mut idle_deadline,
+      hard_deadline,
       chat_stream_id,
     )
     .await
@@ -3946,11 +4210,21 @@ async fn stream_muse_reply(
     if let Some(sd) = state.settle_deadline {
       if now >= sd {
         if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-          return ProtocolOutcome::NeedsApproval {
-            partial_text: state.reply_text,
-            thread_url: None,
+          if let Some(res) = try_handle_muse_approval(
+            conn,
+            &mut state,
+            &mut ignored_approval_ids,
+            auto_approve,
+            &mut auto_rounds,
+            &mut idle_deadline,
+            hard_deadline,
             approval,
-          };
+          )
+          .await
+          {
+            return res;
+          }
+          continue;
         }
         if let Some(res) = drain_muse_queued_sub_lines(
           conn,
@@ -3958,7 +4232,11 @@ async fn stream_muse_reply(
           cookie_header,
           &mut state,
           &progress_tx,
-          &ignored_approval_ids,
+          &mut ignored_approval_ids,
+          auto_approve,
+          &mut auto_rounds,
+          &mut idle_deadline,
+          hard_deadline,
           chat_stream_id,
         )
         .await
@@ -3983,16 +4261,26 @@ async fn stream_muse_reply(
       }
     }
 
-    if state.last_text_at.elapsed() >= Duration::from_secs(2)
-      && last_probe_at.elapsed() >= Duration::from_millis(2500)
+    if state.last_text_at.elapsed() >= Duration::from_secs(1)
+      && last_probe_at.elapsed() >= Duration::from_millis(2000)
     {
       last_probe_at = Instant::now();
       if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-        return ProtocolOutcome::NeedsApproval {
-          partial_text: state.reply_text,
-          thread_url: None,
+        if let Some(res) = try_handle_muse_approval(
+          conn,
+          &mut state,
+          &mut ignored_approval_ids,
+          auto_approve,
+          &mut auto_rounds,
+          &mut idle_deadline,
+          hard_deadline,
           approval,
-        };
+        )
+        .await
+        {
+          return res;
+        }
+        continue;
       }
       if let Some(res) = drain_muse_queued_sub_lines(
         conn,
@@ -4000,7 +4288,11 @@ async fn stream_muse_reply(
         cookie_header,
         &mut state,
         &progress_tx,
-        &ignored_approval_ids,
+        &mut ignored_approval_ids,
+        auto_approve,
+        &mut auto_rounds,
+        &mut idle_deadline,
+        hard_deadline,
         chat_stream_id,
       )
       .await
@@ -4034,11 +4326,21 @@ async fn stream_muse_reply(
             || state.last_meaningful_event_at.elapsed() >= Duration::from_secs(60));
         if quiet_ready {
           if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-            return ProtocolOutcome::NeedsApproval {
-              partial_text: state.reply_text,
-              thread_url: None,
+            if let Some(res) = try_handle_muse_approval(
+              conn,
+              &mut state,
+              &mut ignored_approval_ids,
+              auto_approve,
+              &mut auto_rounds,
+              &mut idle_deadline,
+              hard_deadline,
               approval,
-            };
+            )
+            .await
+            {
+              return res;
+            }
+            continue;
           }
           finalize_muse_reply_media(conn, client, cookie_header, &mut state).await;
           eprintln!(
@@ -4057,11 +4359,21 @@ async fn stream_muse_reply(
         if let Some(sd) = state.settle_deadline {
           if tokio::time::Instant::now() >= sd {
             if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-              return ProtocolOutcome::NeedsApproval {
-                partial_text: state.reply_text,
-                thread_url: None,
+              if let Some(res) = try_handle_muse_approval(
+                conn,
+                &mut state,
+                &mut ignored_approval_ids,
+                auto_approve,
+                &mut auto_rounds,
+                &mut idle_deadline,
+                hard_deadline,
                 approval,
-              };
+              )
+              .await
+              {
+                return res;
+              }
+              continue;
             }
             if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
               finalize_muse_reply_media(conn, client, cookie_header, &mut state).await;
@@ -4080,16 +4392,26 @@ async fn stream_muse_reply(
             state.settle_deadline = None;
           }
         }
-        if state.last_text_at.elapsed() >= Duration::from_secs(2)
-          && last_probe_at.elapsed() >= Duration::from_millis(2500)
+        if state.last_text_at.elapsed() >= Duration::from_secs(1)
+          && last_probe_at.elapsed() >= Duration::from_millis(2000)
         {
           last_probe_at = Instant::now();
           if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-            return ProtocolOutcome::NeedsApproval {
-              partial_text: state.reply_text,
-              thread_url: None,
+            if let Some(res) = try_handle_muse_approval(
+              conn,
+              &mut state,
+              &mut ignored_approval_ids,
+              auto_approve,
+              &mut auto_rounds,
+              &mut idle_deadline,
+              hard_deadline,
               approval,
-            };
+            )
+            .await
+            {
+              return res;
+            }
+            continue;
           }
         }
         continue;
@@ -4156,7 +4478,11 @@ async fn stream_muse_reply(
       cookie_header,
       &mut state,
       &progress_tx,
-      &ignored_approval_ids,
+      &mut ignored_approval_ids,
+      auto_approve,
+      &mut auto_rounds,
+      &mut idle_deadline,
+      hard_deadline,
       chat_stream_id,
     )
     .await
@@ -4170,11 +4496,20 @@ async fn stream_muse_reply(
   }
 
   if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-    return ProtocolOutcome::NeedsApproval {
-      partial_text: state.reply_text,
-      thread_url: None,
+    if let Some(res) = try_handle_muse_approval(
+      conn,
+      &mut state,
+      &mut ignored_approval_ids,
+      auto_approve,
+      &mut auto_rounds,
+      &mut idle_deadline,
+      hard_deadline,
       approval,
-    };
+    )
+    .await
+    {
+      return res;
+    }
   }
 
   if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
@@ -4200,12 +4535,32 @@ async fn stream_muse_reply(
   }
 }
 
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub async fn send_and_stream_reply(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
   prompt: &str,
   attachments: &[DirectUploadAttachment],
   progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+) -> ProtocolOutcome<ProtocolReply> {
+  send_and_stream_reply_with_auto_approve(
+    proxy_url,
+    cookie_header,
+    prompt,
+    attachments,
+    progress_tx,
+    None,
+  )
+  .await
+}
+
+pub async fn send_and_stream_reply_with_auto_approve(
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  prompt: &str,
+  attachments: &[DirectUploadAttachment],
+  progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+  auto_approve: Option<&MuseInlineAutoApprove<'_>>,
 ) -> ProtocolOutcome<ProtocolReply> {
   if cookie_header.trim().is_empty() {
     return ProtocolOutcome::NeedsAuth("缺少 Muse 登录 Cookie".to_string());
@@ -4265,6 +4620,7 @@ pub async fn send_and_stream_reply(
     progress_tx,
     HashSet::new(),
     Some(stream_sid),
+    auto_approve,
   )
   .await
 }
@@ -4314,36 +4670,12 @@ pub async fn resolve_approval_and_resume(
   }
   conn.await_subscribe_ack(Duration::from_secs(2)).await;
 
-  let clean_decision = match decision.trim().to_ascii_lowercase().as_str() {
-    "allow" => "allow_once".to_string(),
-    "allow_always_scoped" => "allow_always".to_string(),
-    other => other.to_string(),
-  };
-  let mut decide_body = serde_json::json!({
-    "approval_id": clean_aid,
-    "decision": clean_decision,
-    "notification_channel": "ui",
-  });
-  if clean_decision == "allow_always" || clean_decision == "deny_always" {
-    let scope = allow_always_scope
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .unwrap_or("destination_domain");
-    decide_body["always_scope"] = Value::from(scope);
-    if clean_decision == "allow_always" {
-      decide_body["allow_always_scope"] = Value::from(scope);
-    }
-  }
-  if let Some(rev) = expected_message_revision {
-    decide_body["expected_message_revision"] = Value::from(rev);
-  }
-  let decide_path = format!("/approvals/{clean_aid}/decide");
   let (status, resp_val) = match conn
-    .unary_json(
-      SERVICE_SENTINEL,
-      "POST",
-      &decide_path,
-      decide_body.to_string().as_bytes(),
+    .decide_approval(
+      clean_aid,
+      decision,
+      expected_message_revision,
+      allow_always_scope,
       Duration::from_secs(15),
     )
     .await
@@ -4354,7 +4686,7 @@ pub async fn resolve_approval_and_resume(
   if status == 401 || status == 403 {
     return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
   }
-  if !(200..300).contains(&status) {
+  if !(200..300).contains(&status) && !matches!(status, 404 | 409 | 410) {
     return ProtocolOutcome::FallbackWebView(format!("Muse 审批提交返回 HTTP {status}: {resp_val}"));
   }
 
@@ -4368,11 +4700,11 @@ pub async fn resolve_approval_and_resume(
     progress_tx,
     ignored_ids,
     None,
+    None,
   )
   .await
 }
 
-#[cfg(desktop)]
 pub async fn poll_and_decide_pending_approvals<F>(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
@@ -4399,48 +4731,12 @@ where
     let Some(raw_decision) = pick_decision(&req) else {
       continue;
     };
-    let clean_aid = req.approval_id.trim();
-    if clean_aid.is_empty()
-      || clean_aid.contains('/')
-      || clean_aid.contains('?')
-      || clean_aid.contains('#')
-      || clean_aid.contains('\\')
-      || clean_aid.contains("..")
-    {
-      continue;
-    }
-    let clean_decision = match raw_decision.trim().to_ascii_lowercase().as_str() {
-      "allow" => "allow_once".to_string(),
-      "allow_always_scoped" => "allow_always".to_string(),
-      other => other.to_string(),
-    };
-    let mut decide_body = serde_json::json!({
-      "approval_id": clean_aid,
-      "decision": clean_decision,
-      "notification_channel": "ui",
-    });
-    if clean_decision == "allow_always" || clean_decision == "deny_always" {
-      let scope = req
-        .allow_always_scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("destination_domain");
-      decide_body["always_scope"] = Value::from(scope);
-      if clean_decision == "allow_always" {
-        decide_body["allow_always_scope"] = Value::from(scope);
-      }
-    }
-    if let Some(rev) = req.message_revision {
-      decide_body["expected_message_revision"] = Value::from(rev);
-    }
-    let decide_path = format!("/approvals/{clean_aid}/decide");
     if let Ok((status, _)) = conn
-      .unary_json(
-        SERVICE_SENTINEL,
-        "POST",
-        &decide_path,
-        decide_body.to_string().as_bytes(),
+      .decide_approval(
+        &req.approval_id,
+        &raw_decision,
+        req.message_revision,
+        req.allow_always_scope.as_deref(),
         Duration::from_secs(10),
       )
       .await

@@ -339,6 +339,7 @@ pub fn extract_markdown_media(text: &str) -> Vec<GroupMediaAttachment> {
               local_path: None,
               text_preview: None,
               size_bytes: None,
+              sync_blob_sha256: None,
             });
           }
           i = url_start + close_paren + 1;

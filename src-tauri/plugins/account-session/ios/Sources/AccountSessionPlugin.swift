@@ -979,7 +979,7 @@ public class AccountSessionPlugin: Plugin {
           return
         }
         let payload = data ?? Data()
-        if payload.count > 16 * 1024 * 1024 {
+        if payload.count > 24 * 1024 * 1024 {
           invoke.reject(AccountSessionLanguage.text("响应内容过大", "Response body too large"))
           return
         }

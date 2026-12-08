@@ -231,6 +231,25 @@ const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
   "当前平台暂不支持保存到下载目录": "Saving to Downloads is not supported on this platform",
   "缓存文件已被清理或不存在": "Cached file was cleared or does not exist",
   "仅账号管理页可以刷新代理会话": "Only Account Manager can rotate proxy sessions",
+  "仅账号管理页可以登录自建同步服务": "Only Account Manager can sign in to self-hosted sync",
+  "仅账号管理页可以查看已登录设备": "Only Account Manager can list signed-in devices",
+  "仅账号管理页可以踢出同步设备": "Only Account Manager can revoke sync devices",
+  "仅账号管理页可以退出自建同步登录": "Only Account Manager can sign out of self-hosted sync",
+  "仅账号管理页可以拉取实时消息": "Only Account Manager can pull realtime messages",
+  "请先登录或注册自建同步账号": "Please sign in or register a self-hosted sync account first",
+  "请先登录自建同步账号": "Please sign in to self-hosted sync first",
+  "自建同步地址格式无效": "Invalid self-hosted sync server URL",
+  "自建同步协议无效": "Invalid self-hosted sync protocol",
+  "自建同步连接成功，已检测到远端加密快照": "Self-hosted sync connected; remote encrypted snapshot found",
+  "自建同步连通（远端尚无快照，可点击上传或发送消息创建）": "Self-hosted sync reachable (no remote snapshot yet)",
+  "自建同步服务账号连接成功": "Self-hosted sync account connected",
+  "自建同步登录已失效，请重新登录": "Self-hosted sync session expired. Please sign in again",
+  "自建同步服务未保存云端快照（404）": "No snapshot saved on self-hosted sync server (404)",
+  "自建同步快照内容为空": "Self-hosted sync snapshot is empty",
+  "自建同步快照体积超出限制": "Self-hosted sync snapshot exceeds size limit",
+  "实时消息已是最新": "Realtime messages are up to date",
+  "已退出自建同步账号": "Signed out of self-hosted sync",
+  "尚未配置自建同步加密口令": "Self-hosted sync passphrase is not configured",
 };
 
 const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[]) => string]> = [
@@ -268,6 +287,9 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
     (_, phase, a, u, c) =>
       `${phase === "启动" ? "Startup" : "Resume"} auto-merged (+${a} added, ${u} updated${c ? `, ${c} sessions` : ""})`,
   ],
+  [/^已注册并登录自建账号\s+(.+)$/, (_, u) => `Registered and signed in as ${u}`],
+  [/^已登录自建账号\s+(.+)$/, (_, u) => `Signed in as ${u}`],
+  [/^已同步\s*(\d+)\s*条最新消息与变更$/, (_, n) => `Synced ${n} new message(s) and update(s)`],
   [/^(启动|恢复)自动拉取跳过：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-pull skipped: ${tBackend(reason)}`],
   [/^(启动|恢复)自动合并失败：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-merge failed: ${tBackend(reason)}`],
   [

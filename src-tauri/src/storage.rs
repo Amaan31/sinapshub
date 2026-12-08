@@ -38,6 +38,7 @@ pub enum CloudSyncProvider {
   Http,
   Cloudflare,
   GithubGist,
+  SelfHosted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +62,12 @@ pub struct WebDavConfig {
   pub gist_id: String,
   #[serde(default)]
   pub slot_id: String,
+  #[serde(default)]
+  pub sync_device_id: String,
+  #[serde(default)]
+  pub sync_events_cursor: u64,
+  #[serde(default = "default_true")]
+  pub sync_realtime_enabled: bool,
   #[serde(default)]
   pub auto_sync_enabled: bool,
   #[serde(default = "default_true")]
@@ -95,6 +102,9 @@ impl Default for WebDavConfig {
       auth_token: String::new(),
       gist_id: String::new(),
       slot_id: "default".to_string(),
+      sync_device_id: String::new(),
+      sync_events_cursor: 0,
+      sync_realtime_enabled: true,
       auto_sync_enabled: false,
       auto_pull_on_startup: true,
       auto_push_on_auth: true,
@@ -687,6 +697,8 @@ pub struct GroupMediaAttachment {
   pub text_preview: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub size_bytes: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sync_blob_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1607,6 +1619,27 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         .and_then(|v| v.as_str())
       {
         settings.webdav.slot_id = s.trim().to_string();
+      }
+      if let Some(v) = webdav_obj
+        .get("syncDeviceId")
+        .or_else(|| webdav_obj.get("sync_device_id"))
+        .and_then(|v| v.as_str())
+      {
+        settings.webdav.sync_device_id = v.trim().to_string();
+      }
+      if let Some(v) = webdav_obj
+        .get("syncEventsCursor")
+        .or_else(|| webdav_obj.get("sync_events_cursor"))
+        .and_then(|v| v.as_u64())
+      {
+        settings.webdav.sync_events_cursor = v;
+      }
+      if let Some(v) = webdav_obj
+        .get("syncRealtimeEnabled")
+        .or_else(|| webdav_obj.get("sync_realtime_enabled"))
+        .and_then(|v| v.as_bool())
+      {
+        settings.webdav.sync_realtime_enabled = v;
       }
       if let Some(f) = webdav_obj
         .get("filename")
@@ -3138,6 +3171,7 @@ mod tests {
         local_path: Some("abc.png".to_string()),
         text_preview: None,
         size_bytes: Some(5529730),
+        sync_blob_sha256: None,
       },
       GroupMediaAttachment {
         kind: "document".to_string(),
@@ -3147,6 +3181,7 @@ mod tests {
         local_path: Some("def.pdf".to_string()),
         text_preview: None,
         size_bytes: Some(134867),
+        sync_blob_sha256: None,
       },
     ];
     let val = json!({
