@@ -227,7 +227,14 @@ fn make_node(protocol: &str, name: String, server: String, port: u16, outbound: 
 
 fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
   let raw_type = obj.get("type").and_then(val_as_str)?.to_ascii_lowercase();
-  let server = obj.get("server").and_then(val_as_str)?;
+  let server = obj
+    .get("server")
+    .and_then(val_as_str)?
+    .trim_matches(['[', ']'])
+    .to_string();
+  if server.is_empty() {
+    return None;
+  }
   let port = obj.get("port").and_then(val_as_u16).filter(|p| *p > 0)?;
   let name = obj
     .get("name")
@@ -479,7 +486,14 @@ fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
   if let Some(rest) = line.strip_prefix("vmess://") {
     let decoded = decode_base64_flexible(rest)?;
     let v: Value = serde_json::from_str(&decoded).ok()?;
-    let server = v.get("add").and_then(val_as_str)?;
+    let server = v
+      .get("add")
+      .and_then(val_as_str)?
+      .trim_matches(['[', ']'])
+      .to_string();
+    if server.is_empty() {
+      return None;
+    }
     let port = v.get("port").and_then(val_as_u16).filter(|p| *p > 0)?;
     let uuid = v.get("id").and_then(val_as_str)?;
     let name = v
@@ -831,24 +845,31 @@ async fn send_subscription_get(
   accept_invalid_certs: bool,
   no_proxy: bool,
 ) -> Result<reqwest::Response, reqwest::Error> {
-  let mut builder = reqwest::Client::builder()
-    .timeout(Duration::from_secs(30))
-    .http1_only()
-    .no_gzip()
-    .no_deflate()
-    .danger_accept_invalid_certs(accept_invalid_certs)
-    .user_agent("clash-verge/v2.0.0");
+  let mut builder = if accept_invalid_certs {
+    reqwest::Client::builder()
+      .danger_accept_invalid_certs(true)
+      .http1_only()
+      .no_gzip()
+      .no_deflate()
+  } else {
+    crate::platform::new_reqwest_client_builder()
+  }
+  .connect_timeout(Duration::from_secs(6))
+  .timeout(Duration::from_secs(12))
+  .user_agent("clash-verge/v2.0.0");
   if no_proxy {
     builder = builder.no_proxy();
   }
   let client = builder.build()?;
-  client
+  let mut req = client
     .get(url)
-    .header(reqwest::header::ACCEPT, "*/*")
-    .header(reqwest::header::ACCEPT_ENCODING, "identity")
-    .header(reqwest::header::CONNECTION, "close")
-    .send()
-    .await
+    .header(reqwest::header::ACCEPT, "*/*");
+  if accept_invalid_certs {
+    req = req
+      .header(reqwest::header::ACCEPT_ENCODING, "identity")
+      .header(reqwest::header::CONNECTION, "close");
+  }
+  req.send().await
 }
 
 async fn fetch_via_reqwest(
@@ -938,29 +959,56 @@ async fn fetch_via_system_curl(url: &str) -> Result<Vec<SubscriptionNode>, Strin
   parse_subscription_content(clean_body)
 }
 
+async fn race_subscription_fetch(
+  url: &str,
+  accept_invalid_certs: bool,
+) -> Result<Vec<SubscriptionNode>, String> {
+  let f_proxy = fetch_via_reqwest(url, accept_invalid_certs, false);
+  let f_direct = fetch_via_reqwest(url, accept_invalid_certs, true);
+  tokio::pin!(f_proxy);
+  tokio::pin!(f_direct);
+  tokio::select! {
+    res_proxy = &mut f_proxy => match res_proxy {
+      Ok(nodes) => Ok(nodes),
+      Err(err) => match f_direct.await {
+        Ok(nodes) => Ok(nodes),
+        Err(_) => Err(err),
+      },
+    },
+    res_direct = &mut f_direct => match res_direct {
+      Ok(nodes) => Ok(nodes),
+      Err(_) => match f_proxy.await {
+        Ok(nodes) => Ok(nodes),
+        Err(err) => Err(err),
+      },
+    },
+  }
+}
+
 pub async fn fetch_subscription_nodes(source: &str) -> Result<Vec<SubscriptionNode>, String> {
   let trimmed = source.trim();
   if trimmed.is_empty() {
     return Err("请输入订阅链接或节点分享内容".to_string());
   }
   if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-    let first_err = match fetch_via_reqwest(trimmed, false, false).await {
-      Ok(nodes) => return Ok(nodes),
-      Err(err) => err,
-    };
-    if let Ok(nodes) = fetch_via_reqwest(trimmed, true, false).await {
-      return Ok(nodes);
-    }
-    if let Ok(nodes) = fetch_via_reqwest(trimmed, true, true).await {
-      return Ok(nodes);
-    }
-    #[cfg(desktop)]
-    {
-      if let Ok(nodes) = fetch_via_system_curl(trimmed).await {
+    return tokio::time::timeout(Duration::from_secs(25), async {
+      let first_err = match race_subscription_fetch(trimmed, false).await {
+        Ok(nodes) => return Ok(nodes),
+        Err(err) => err,
+      };
+      if let Ok(nodes) = race_subscription_fetch(trimmed, true).await {
         return Ok(nodes);
       }
-    }
-    return Err(first_err);
+      #[cfg(desktop)]
+      {
+        if let Ok(nodes) = fetch_via_system_curl(trimmed).await {
+          return Ok(nodes);
+        }
+      }
+      Err(first_err)
+    })
+    .await
+    .unwrap_or_else(|_| Err("拉取订阅超时，请检查网络连接或代理设置".to_string()));
   }
   parse_subscription_content(trimmed)
 }
@@ -1011,21 +1059,37 @@ fn is_virtual_tun_iface(name: &str) -> bool {
 #[cfg(any(all(desktop, target_os = "macos"), test))]
 pub fn parse_macos_bypass_interface(netstat_output: &str) -> Option<String> {
   let mut default_routes: Vec<(&str, &str)> = Vec::new();
+  let mut has_split_tun_route = false;
   for line in netstat_output.lines() {
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() >= 4 && cols[0] == "default" {
-      default_routes.push((cols[1], cols[3]));
+    let columns: Vec<&str> = line.split_whitespace().collect();
+    let [destination, gateway, flags, iface, ..] = columns.as_slice() else {
+      continue;
+    };
+    if !flags.contains('U') || flags.contains(['R', 'B']) {
+      continue;
+    }
+    if *destination == "default" {
+      default_routes.push((*gateway, *iface));
+    } else if iface.starts_with("utun") {
+      if let Some((network, prefix)) = destination.split_once('/') {
+        if let Some(first_octet) = network.split('.').next() {
+          has_split_tun_route |= matches!(
+            (first_octet, prefix),
+            ("0" | "128", "1") | ("0" | "64" | "128" | "192", "2")
+          );
+        }
+      }
     }
   }
   let (_, primary_if) = *default_routes.first()?;
-  if !is_virtual_tun_iface(primary_if) {
+  if !has_split_tun_route && !is_virtual_tun_iface(primary_if) {
     return None;
   }
-  for (gw, iface) in default_routes.into_iter().skip(1) {
+  for (gw, iface) in default_routes {
     if is_virtual_tun_iface(iface) {
       continue;
     }
-    if let Ok(ip) = gw.parse::<std::net::Ipv4Addr>() {
+    if let Ok(ip) = gw.split('%').next().unwrap_or(gw).parse::<std::net::IpAddr>() {
       if !ip.is_unspecified() {
         return Some(iface.to_string());
       }
@@ -1065,7 +1129,7 @@ pub fn parse_windows_bypass_interface(json_output: &str) -> Option<String> {
     if name.is_empty() {
       continue;
     }
-    if let Ok(ip) = gw.parse::<std::net::Ipv4Addr>() {
+    if let Ok(ip) = gw.split('%').next().unwrap_or(gw).parse::<std::net::IpAddr>() {
       if !ip.is_unspecified() {
         return Some(name.to_string());
       }
@@ -1074,16 +1138,49 @@ pub fn parse_windows_bypass_interface(json_output: &str) -> Option<String> {
   None
 }
 
-#[cfg(any(desktop, test))]
-fn build_bypass_dns_block() -> Value {
+#[cfg(any(desktop, mobile, test))]
+pub(crate) fn has_ipv4_route() -> bool {
+  std::net::UdpSocket::bind("0.0.0.0:0")
+    .and_then(|sock| sock.connect("223.5.5.5:53"))
+    .is_ok()
+}
+
+#[cfg(any(desktop, mobile, test))]
+fn resolve_domain_strategy(enable_ipv6: bool, ipv4_route: bool) -> &'static str {
+  if !ipv4_route {
+    "ipv6_only"
+  } else if enable_ipv6 {
+    "prefer_ipv4"
+  } else {
+    "ipv4_only"
+  }
+}
+
+#[cfg(any(desktop, mobile, test))]
+fn build_dns_block(detour: &str, enable_ipv6: bool, ipv4_route: bool) -> Value {
+  let strategy = resolve_domain_strategy(enable_ipv6, ipv4_route);
+  let (tag, address) = if ipv4_route {
+    ("direct_dns", "223.5.5.5")
+  } else {
+    ("direct_dns_v6", "2400:3200::1")
+  };
   json!({
     "servers": [
-      { "tag": "direct_dns", "address": "223.5.5.5", "detour": "direct_bypass" },
-      { "tag": "direct_dns_2", "address": "119.29.29.29", "detour": "direct_bypass" }
+      { "tag": tag, "address": address, "detour": detour }
     ],
-    "final": "direct_dns",
-    "strategy": "ipv4_only"
+    "final": tag,
+    "strategy": strategy
   })
+}
+
+#[cfg(any(desktop, mobile, test))]
+fn build_bypass_dns_block(enable_ipv6: bool, ipv4_route: bool) -> Value {
+  build_dns_block("direct_bypass", enable_ipv6, ipv4_route)
+}
+
+#[cfg(any(desktop, mobile, test))]
+fn build_direct_dns_block(enable_ipv6: bool, ipv4_route: bool) -> Value {
+  build_dns_block("direct", enable_ipv6, ipv4_route)
 }
 
 #[derive(Debug, Clone)]
@@ -1229,17 +1326,26 @@ pub fn build_singbox_config(
   entries: &[(u16, &SubscriptionNode, bool)],
   bypass_iface: Option<&str>,
 ) -> Value {
-  build_singbox_config_full(entries, None, None, &[], bypass_iface)
+  build_singbox_config_full(entries, None, None, &[], bypass_iface, false)
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(any(desktop, mobile, test))]
+fn apply_outbound_domain_strategy(ob: &mut serde_json::Map<String, Value>, strategy: &str) {
+  ob.entry("domain_strategy".to_string())
+    .or_insert_with(|| json!(strategy));
+}
+
+#[cfg(any(desktop, mobile, test))]
 pub fn build_singbox_config_full(
   entries: &[(u16, &SubscriptionNode, bool)],
   relay: Option<&RelayOutboundSpec>,
   relay_port: Option<u16>,
   chained: &[(u16, &ChainedAccountSpec)],
   bypass_iface: Option<&str>,
+  enable_ipv6: bool,
 ) -> Value {
+  let ipv4_route = has_ipv4_route();
+  let domain_strategy = resolve_domain_strategy(enable_ipv6, ipv4_route);
   let mut inbounds = Vec::with_capacity(entries.len() + chained.len() + 1);
   let mut outbounds = Vec::with_capacity(entries.len() + chained.len() + 3);
   let mut rules = Vec::with_capacity(entries.len() + chained.len() + 1);
@@ -1259,6 +1365,7 @@ pub fn build_singbox_config_full(
       _ => serde_json::Map::new(),
     };
     ob.insert("tag".to_string(), json!(out_tag));
+    apply_outbound_domain_strategy(&mut ob, domain_strategy);
     if *bypass_tun {
       if let Some(iface) = bypass_iface {
         ob.insert("bind_interface".to_string(), json!(iface));
@@ -1279,6 +1386,7 @@ pub fn build_singbox_config_full(
     };
     ob.insert("tag".to_string(), json!("out_relay"));
     ob.remove("detour");
+    apply_outbound_domain_strategy(&mut ob, domain_strategy);
     if relay_spec.bypass_tun {
       if let Some(iface) = bypass_iface {
         ob.insert("bind_interface".to_string(), json!(iface));
@@ -1303,7 +1411,12 @@ pub fn build_singbox_config_full(
     for (idx, (port, spec)) in chained.iter().enumerate() {
       let in_tag = format!("in_chain_{idx}");
       let out_tag = format!("out_chain_{idx}");
-      if let Ok(ob_val) = build_manual_proxy_outbound(&spec.landing_url, &out_tag, Some("out_relay"), None) {
+      if let Ok(mut ob_val) =
+        build_manual_proxy_outbound(&spec.landing_url, &out_tag, Some("out_relay"), None)
+      {
+        if let Some(map) = ob_val.as_object_mut() {
+          apply_outbound_domain_strategy(map, domain_strategy);
+        }
         inbounds.push(json!({
           "type": "mixed",
           "tag": in_tag,
@@ -1322,6 +1435,7 @@ pub fn build_singbox_config_full(
   outbounds.push(json!({
     "type": "direct",
     "tag": "direct",
+    "domain_strategy": domain_strategy,
   }));
   if any_bypass {
     if let Some(iface) = bypass_iface {
@@ -1329,6 +1443,7 @@ pub fn build_singbox_config_full(
         "type": "direct",
         "tag": "direct_bypass",
         "bind_interface": iface,
+        "domain_strategy": domain_strategy,
       }));
     }
   }
@@ -1342,9 +1457,11 @@ pub fn build_singbox_config_full(
       "final": "direct",
     }
   });
-  if any_bypass && bypass_iface.is_some() {
-    if let Some(obj) = root.as_object_mut() {
-      obj.insert("dns".to_string(), build_bypass_dns_block());
+  if let Some(obj) = root.as_object_mut() {
+    if any_bypass && bypass_iface.is_some() {
+      obj.insert("dns".to_string(), build_bypass_dns_block(enable_ipv6, ipv4_route));
+    } else if cfg!(mobile) || enable_ipv6 || !ipv4_route {
+      obj.insert("dns".to_string(), build_direct_dns_block(enable_ipv6, ipv4_route));
     }
   }
   root
@@ -1355,7 +1472,10 @@ pub fn build_singbox_test_config(
   nodes: &[&SubscriptionNode],
   clash_api_port: u16,
   bypass_iface: Option<&str>,
+  enable_ipv6: bool,
 ) -> Value {
+  let ipv4_route = has_ipv4_route();
+  let domain_strategy = resolve_domain_strategy(enable_ipv6, ipv4_route);
   let mut outbounds = Vec::with_capacity(nodes.len() + 2);
   for (idx, node) in nodes.iter().enumerate() {
     let out_tag = format!("out_{idx}");
@@ -1364,6 +1484,7 @@ pub fn build_singbox_test_config(
       _ => serde_json::Map::new(),
     };
     ob.insert("tag".to_string(), json!(out_tag));
+    apply_outbound_domain_strategy(&mut ob, domain_strategy);
     if let Some(iface) = bypass_iface {
       ob.insert("bind_interface".to_string(), json!(iface));
     }
@@ -1372,12 +1493,14 @@ pub fn build_singbox_test_config(
   outbounds.push(json!({
     "type": "direct",
     "tag": "direct",
+    "domain_strategy": domain_strategy,
   }));
   if let Some(iface) = bypass_iface {
     outbounds.push(json!({
       "type": "direct",
       "tag": "direct_bypass",
       "bind_interface": iface,
+      "domain_strategy": domain_strategy,
     }));
   }
 
@@ -1402,9 +1525,11 @@ pub fn build_singbox_test_config(
       }
     }
   });
-  if bypass_iface.is_some() {
-    if let Some(obj) = root.as_object_mut() {
-      obj.insert("dns".to_string(), build_bypass_dns_block());
+  if let Some(obj) = root.as_object_mut() {
+    if bypass_iface.is_some() {
+      obj.insert("dns".to_string(), build_bypass_dns_block(enable_ipv6, ipv4_route));
+    } else if cfg!(mobile) || enable_ipv6 || !ipv4_route {
+      obj.insert("dns".to_string(), build_direct_dns_block(enable_ipv6, ipv4_route));
     }
   }
   root
@@ -1631,16 +1756,22 @@ mod desktop_runtime {
   fn detect_physical_bypass_interface() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-      let out = Command::new("netstat")
-        .args(["-rn", "-f", "inet"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-      if !out.status.success() {
-        return None;
+      for family in ["inet", "inet6"] {
+        let Ok(out) = Command::new("netstat")
+          .args(["-rn", "-f", family])
+          .stdin(Stdio::null())
+          .output()
+        else {
+          continue;
+        };
+        if out.status.success() {
+          let stdout = String::from_utf8_lossy(&out.stdout);
+          if let Some(iface) = parse_macos_bypass_interface(&stdout) {
+            return Some(iface);
+          }
+        }
       }
-      let stdout = String::from_utf8_lossy(&out.stdout);
-      return parse_macos_bypass_interface(&stdout);
+      return None;
     }
     #[cfg(target_os = "windows")]
     {
@@ -1749,6 +1880,8 @@ mod desktop_runtime {
     };
 
     let mut hasher = Sha256::new();
+    hasher.update(if relay.enable_ipv6 { b"v6:1\n" } else { b"v6:0\n" });
+    hasher.update(if has_ipv4_route() { b"v4:1\n" } else { b"v4:0\n" });
     hasher.update(bypass_iface.as_deref().unwrap_or("").as_bytes());
     hasher.update(b"\n");
     for (pid, node, bypass) in &flat_items {
@@ -1824,6 +1957,7 @@ mod desktop_runtime {
       relay_port,
       &chained_entries,
       bypass_iface.as_deref(),
+      relay.enable_ipv6,
     );
     let cfg_path = runtime_dir(app)?.join("sing-box-runtime.json");
     let cfg_bytes =
@@ -1886,6 +2020,7 @@ mod desktop_runtime {
     relay_spec: &RelayOutboundSpec,
     landing_url: &str,
     entry_url: &str,
+    enable_ipv6: bool,
   ) -> Result<crate::platform::ProxyTestResult, String> {
     let _ = build_manual_proxy_outbound(landing_url, "out_chain_0", Some("out_relay"), None)?;
     let bin = resolve_singbox_binary()?;
@@ -1908,6 +2043,7 @@ mod desktop_runtime {
       None,
       &chained,
       bypass_iface.as_deref(),
+      enable_ipv6,
     );
     let cfg_path = runtime_dir(app)?.join("sing-box-chain-test.json");
     let cfg_bytes =
@@ -1960,6 +2096,7 @@ mod desktop_runtime {
     app: &AppHandle,
     nodes: &[SubscriptionNode],
     bypass_tun: bool,
+    enable_ipv6: bool,
   ) -> Result<Vec<(String, String, Result<(u64, String), String>)>, String> {
     let active: Vec<&SubscriptionNode> = nodes
       .iter()
@@ -1978,7 +2115,12 @@ mod desktop_runtime {
     } else {
       None
     };
-    let cfg_json = build_singbox_test_config(&active, clash_api_port, bypass_iface.as_deref());
+    let cfg_json = build_singbox_test_config(
+      &active,
+      clash_api_port,
+      bypass_iface.as_deref(),
+      enable_ipv6,
+    );
     let cfg_path = runtime_dir(app)?.join("sing-box-test.json");
     let cfg_bytes =
       serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化测速配置失败: {e}"))?;
@@ -2069,15 +2211,15 @@ pub use desktop_runtime::{
   probe_chained_proxy_temp, shutdown_all, sync_pools, sync_runtime, test_subscription_nodes_temp,
 };
 
-#[cfg(not(desktop))]
-pub fn get_pool_local_nodes(_pool_id: &str) -> Vec<PoolLocalNode> {
-  Vec::new()
-}
+#[cfg(mobile)]
+#[path = "singbox_mobile.rs"]
+mod mobile_runtime;
 
-#[cfg(not(desktop))]
-pub fn get_pool_local_proxies(_pool_id: &str) -> Vec<Url> {
-  Vec::new()
-}
+#[cfg(mobile)]
+pub use mobile_runtime::{
+  get_pool_local_nodes, get_pool_local_proxies, shutdown_all, sync_runtime,
+  test_subscription_nodes_temp, validate_subscription_nodes,
+};
 
 #[cfg(not(desktop))]
 pub fn get_chained_account_proxy(_account_uuid: &str) -> Option<Url> {
@@ -2096,12 +2238,10 @@ pub async fn probe_chained_proxy_temp(
   _relay_spec: &RelayOutboundSpec,
   _landing_url: &str,
   _entry_url: &str,
+  _enable_ipv6: bool,
 ) -> Result<crate::platform::ProxyTestResult, String> {
   Err("当前平台不支持内置 sing-box 二级链式代理测试".to_string())
 }
-
-#[cfg(not(desktop))]
-pub fn shutdown_all() {}
 
 #[cfg(all(test, desktop))]
 mod tests {
@@ -2246,6 +2386,17 @@ Destination        Gateway            Flags               Netif Expire
 default            192.168.1.1        UGScIg                en0
 ";
     assert_eq!(parse_macos_bypass_interface(without_tun), None);
+
+    let with_ipv6_zone = "\
+Internet6:
+Destination                             Gateway                         Flags         Netif Expire
+default                                 fe80::1%utun4                   UGcIg         utun4
+default                                 fe80::1%en0                     UGcIg           en0
+";
+    assert_eq!(
+      parse_macos_bypass_interface(with_ipv6_zone),
+      Some("en0".to_string())
+    );
   }
 
   #[test]
@@ -2267,10 +2418,12 @@ default            192.168.1.1        UGScIg                en0
   fn build_singbox_test_config_injects_bypass_interface_dns_and_clash_api() {
     let nodes = parse_subscription_content("ss://YWVzLTEyOC1nY206cGFzcw@hk.example.com:8388#HK").unwrap();
     let refs: Vec<&SubscriptionNode> = nodes.iter().collect();
-    let cfg = build_singbox_test_config(&refs, 19879, Some("en7"));
+    let cfg = build_singbox_test_config(&refs, 19879, Some("en7"), false);
     assert_eq!(cfg["route"]["default_interface"], json!("en7"));
     assert_eq!(cfg["dns"]["final"], json!("direct_dns"));
+    assert_eq!(cfg["dns"]["strategy"], json!("ipv4_only"));
     assert_eq!(cfg["outbounds"][0]["bind_interface"], json!("en7"));
+    assert_eq!(cfg["outbounds"][0]["domain_strategy"], json!("ipv4_only"));
     assert_eq!(cfg["outbounds"][2]["tag"], json!("direct_bypass"));
     assert_eq!(
       cfg["experimental"]["clash_api"]["external_controller"],
@@ -2287,6 +2440,32 @@ default            192.168.1.1        UGScIg                en0
         .unwrap();
       let _ = std::fs::remove_file(&tmp);
       assert!(status.success(), "sing-box check failed for test bypass config");
+    }
+
+    let cfg_v6 = build_singbox_test_config(&refs, 19880, Some("en7"), true);
+    let expected_v6_strategy = if has_ipv4_route() { "prefer_ipv4" } else { "ipv6_only" };
+    assert_eq!(cfg_v6["dns"]["strategy"], json!(expected_v6_strategy));
+    assert_eq!(cfg_v6["outbounds"][0]["domain_strategy"], json!(expected_v6_strategy));
+
+    let dns_v6_only = build_direct_dns_block(false, false);
+    assert_eq!(dns_v6_only["final"], json!("direct_dns_v6"));
+    assert_eq!(dns_v6_only["strategy"], json!("ipv6_only"));
+    assert_eq!(dns_v6_only["servers"][0]["address"], json!("2400:3200::1"));
+
+    let cfg_direct_v6 = build_singbox_test_config(&refs, 19881, None, true);
+    assert_eq!(cfg_direct_v6["dns"]["strategy"], json!(expected_v6_strategy));
+    assert_eq!(cfg_direct_v6["dns"]["servers"][0]["detour"], json!("direct"));
+    if let Ok(bin) = desktop_runtime::resolve_singbox_binary() {
+      let tmp = std::env::temp_dir().join(format!("singbox-direct-v6-{}.json", uuid::Uuid::new_v4()));
+      std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg_direct_v6).unwrap()).unwrap();
+      let status = std::process::Command::new(&bin)
+        .arg("check")
+        .arg("-c")
+        .arg(&tmp)
+        .status()
+        .unwrap();
+      let _ = std::fs::remove_file(&tmp);
+      assert!(status.success(), "sing-box check failed for direct ipv6 config");
     }
   }
 
@@ -2315,6 +2494,7 @@ default            192.168.1.1        UGScIg                en0
       node_id: Some(nodes[0].id.clone()),
       manual_url: None,
       bypass_tun: true,
+      enable_ipv6: false,
     };
     let relay_spec = resolve_relay_outbound(&relay_cfg, &[pool]).expect("relay spec");
     let chain = ChainedAccountSpec {
@@ -2327,6 +2507,7 @@ default            192.168.1.1        UGScIg                en0
       Some(28100),
       &[(28101, &chain)],
       Some("en0"),
+      false,
     );
     assert_eq!(cfg["outbounds"][0]["tag"], json!("out_relay"));
     assert_eq!(cfg["outbounds"][0]["bind_interface"], json!("en0"));

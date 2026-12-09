@@ -128,6 +128,7 @@ const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
   "已在应用内打开 Google 授权弹窗，完成授权后将自动返回…": "Google sign-in popup opened. Returns automatically after completion…",
   "已在系统浏览器打开 Google 授权页；完成授权后本页连接器状态会自动同步（如回调页提示登录，请在系统浏览器登录同一 Muse 账号）": "Google sign-in opened in system browser. Sign in to the same Muse account to sync automatically.",
   "Google OAuth 按政策禁止内嵌 WebView，请使用邮箱、手机号登录，或点击账号设置使用「导入 Cookie」载入系统浏览器登录态": "Google OAuth blocks embedded WebViews. Sign in with email/phone or import cookies in Account Settings.",
+  "已在系统浏览器打开站点，登录后可在账号设置导入 Cookie": "Opened the site in your browser. Sign in there, then import cookies in Account Settings.",
   "Google OAuth 按政策需使用系统浏览器，请使用邮箱/手机号登录，或在账号设置中通过「导入 Cookie」载入登录态": "Google OAuth requires the system browser. Sign in with email/phone or import cookies in Account Settings.",
   "OpenAI 浏览器授权等待超时（10 分钟），可重新点击登录": "OpenAI browser sign-in timed out (10 min). Try signing in again.",
   "该账号正在清理本地资料，请稍后重试或重新创建": "Account local data is still cleaning up. Retry shortly or recreate.",
@@ -350,6 +351,28 @@ const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
   "同步附件加密参数长度无效": "Invalid sync attachment cipher parameter length",
   "初始化附件解密器失败": "Failed to initialize attachment decryptor",
   "同步口令不匹配或附件密文已损坏": "Passphrase mismatch or corrupted attachment ciphertext",
+  "绑定的代理池或指定节点不可用": "Bound proxy pool or selected node is unavailable",
+  "无法打开目录选择器": "Unable to open folder picker",
+  "下载目录路径包含不支持的字符": "Download folder path contains unsupported characters",
+  "仅账号管理页可以选择下载目录": "Only Account Manager can pick a download folder",
+  "当前平台不支持选择下载目录": "Selecting a download folder is not supported on this platform",
+  "订阅节点缺少本地端口": "Subscription node is missing a local port",
+  "无法获取下载目录": "Unable to resolve downloads directory",
+  "等待页面预热连接后自动发送…": "Waiting for page warm-up before sending…",
+  "等待页面就绪，正在重试发送…": "Waiting for page to become ready, retrying send…",
+  "Dot 网页模式仅支持桌面端": "Dot web mode is only supported on desktop",
+  "已在等待当前 Cue 账号的浏览器授权": "Already waiting for browser authorization for this Cue account",
+  "等待浏览器授权超过 10 分钟，请重新登录": "Browser authorization timed out after 10 minutes, please sign in again",
+  "Hark 授权已失效，请返回登录页重试": "Hark authorization expired, please return to the sign-in page and retry",
+  "Hark 授权回调缺少有效凭据": "Hark authorization callback is missing valid credentials",
+  "Hark 登录回调校验失败，请重新登录": "Hark sign-in callback verification failed, please sign in again",
+  "写入账号 Cookie 中断": "Interrupted while writing account cookies",
+  "写入账号 Cookie 超时": "Timed out while writing account cookies",
+  "读取账号 Cookie 失败": "Failed to read account cookies",
+  "读取账号 Cookie 中断": "Interrupted while reading account cookies",
+  "读取账号 Cookie 超时": "Timed out while reading account cookies",
+  "请至少开启「系统弹窗通知」或「提示音」中的一项": "Enable at least one of Desktop Popup Notification or Sound Alert",
+  "拉取订阅超时，请检查网络连接或代理设置": "Subscription fetch timed out. Check your network connection or proxy settings.",
 };
 
 const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[]) => string]> = [
@@ -395,9 +418,9 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
   [/^(启动|恢复)自动拉取跳过：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-pull skipped: ${tBackend(reason)}`],
   [/^(启动|恢复)自动合并失败：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-merge failed: ${tBackend(reason)}`],
   [
-    /^同步完成：新增\s*(\d+)\s*个账号，更新\s*(\d+)\s*个账号，写入\s*(\d+)\s*个账号登录态(?:，合并\s*(\d+)\s*个代理池)?(?:，(\d+)\s*个账号登录态写入失败（(.*)）)?$/,
-    (_, a, u, c, pools, failCnt, failErr) =>
-      `Synced: +${a} added, ${u} updated, ${c} sessions written${pools ? `, ${pools} proxy pools merged` : ""}${failCnt ? `, ${failCnt} failed (${tBackend(failErr || "")})` : ""}`,
+    /^同步完成：新增\s*(\d+)\s*个账号，更新\s*(\d+)\s*个账号，写入\s*(\d+)\s*个账号登录态(?:，合并\s*(\d+)\s*个代理池)?(?:，代理池启动失败（(.*?)）)?(?:，(\d+)\s*个账号登录态写入失败（(.*)）)?$/,
+    (_, a, u, c, pools, proxyErr, failCnt, failErr) =>
+      `Synced: +${a} added, ${u} updated, ${c} sessions written${pools ? `, ${pools} proxy pools merged` : ""}${proxyErr ? `, proxy pool start failed (${tBackend(proxyErr)})` : ""}${failCnt ? `, ${failCnt} failed (${tBackend(failErr || "")})` : ""}`,
   ],
   [/^自动(上传|加密|解密|同步打包)失败：(.*)$/, (_, kind, reason) => {
     const map: Record<string, string> = { "上传": "upload", "加密": "encryption", "解密": "decryption", "同步打包": "packaging" };
@@ -419,13 +442,18 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
   [/^GitHub Gist 连接成功，已检测到文件\s*(.+)$/, (_, file) => `Connected to GitHub Gist; found file ${file}`],
   [/^GitHub Gist 连接成功（尚未包含\s*(.+?)，上传后将写入）$/, (_, file) => `Connected to GitHub Gist (${file} not found yet; will create on upload)`],
   [/^GitHub Token 验证通过（(.+?)），首次上传将自动创建私有 Gist$/, (_, login) => `GitHub Token verified (${login}); first upload will create a private Gist`],
-  [/^(打开独立会话页面失败|连接云同步服务失败|页面加载失败|OpenAI 授权失败|拉起系统浏览器完成 Google 授权失败|提交账号记录写盘失败|下载更新包失败|网络请求失败|拉取交流群配置失败|加密上传失败|上传到 Cloudflare 槽位失败|上传到 GitHub Gist 失败|上传到 HTTP 端点失败|从 GitHub Gist 拉取失败|从 Cloudflare 槽位拉取失败|从 HTTP 端点拉取失败|构造 WS 请求失败|连接实时同步通道失败|创建媒体缓存目录失败|写入下载媒体失败|序列化增量事件失败|编码增量事件失败|编码加密附件失败|Muse lease-vm 失败)[:：]?\s*(.*)$/, (_, prefix, rest) => {
+  [/^(打开独立会话页面失败|连接云同步服务失败|页面加载失败|OpenAI 授权失败|拉起系统浏览器完成 Google 授权失败|拉起系统浏览器失败|Hark 授权失败|写入 Cookie 失败|读取账号 Cookie 失败|访问 Windows WebView2 失败|提交账号记录写盘失败|下载更新包失败|网络请求失败|拉取交流群配置失败|加密上传失败|上传到 Cloudflare 槽位失败|上传到 GitHub Gist 失败|上传到 HTTP 端点失败|从 GitHub Gist 拉取失败|从 Cloudflare 槽位拉取失败|从 HTTP 端点拉取失败|构造 WS 请求失败|连接实时同步通道失败|创建媒体缓存目录失败|写入下载媒体失败|序列化增量事件失败|编码增量事件失败|编码加密附件失败|Muse lease-vm 失败|无法创建临时下载目录|代理配置未就绪)[:：]?\s*(.*)$/, (_, prefix, rest) => {
     const labelMap: Record<string, string> = {
       "打开独立会话页面失败": "Failed to open session",
       "连接云同步服务失败": "Cloud sync connection failed",
       "页面加载失败": "Page load failed",
       "OpenAI 授权失败": "OpenAI auth failed",
       "拉起系统浏览器完成 Google 授权失败": "Failed to open system browser for Google sign-in",
+      "拉起系统浏览器失败": "Failed to open system browser",
+      "Hark 授权失败": "Hark authorization failed",
+      "写入 Cookie 失败": "Failed to write cookies",
+      "读取账号 Cookie 失败": "Failed to read account cookies",
+      "访问 Windows WebView2 失败": "Failed to access Windows WebView2",
       "提交账号记录写盘失败": "Failed to save account record",
       "下载更新包失败": "Failed to download update",
       "网络请求失败": "Network request failed",
@@ -445,6 +473,8 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
       "编码增量事件失败": "Failed to encode incremental event",
       "编码加密附件失败": "Failed to encode encrypted attachment",
       "Muse lease-vm 失败": "Muse lease-vm failed",
+      "无法创建临时下载目录": "Failed to create temporary download directory",
+      "代理配置未就绪": "Proxy configuration is not ready",
     };
     const head = labelMap[prefix] ?? "Operation failed";
     return rest ? `${head}: ${tBackend(rest)}` : head;
