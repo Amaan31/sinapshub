@@ -7,8 +7,6 @@
 ## Join the Community
 
 <p>
-  <img src="public/community-qr.jpg" alt="QQ Group QR Code" width="220" />
-  <img src="public/community-wechat-qr.jpg" alt="WeChat Group QR Code" width="220" />
 </p>
 
 > Bug reports, feature requests, and multi-account workflows | QQ Group: **`1134249277`** | WeChat QR above | [Telegram Group](https://t.me/+MvesIGdQFGxiODk9)
@@ -215,9 +213,6 @@ cd relay-worker && npx wrangler deploy
 If Diehao saves you time, feel free to sponsor a few AI tokens ☕ (free & open source, completely optional!).
 
 <p>
-  <img src="public/sponsor-wechat.jpg" alt="WeChat Pay QR Code" width="200" />
-  <img src="public/sponsor-alipay.jpg" alt="Alipay QR Code" width="200" />
-  <img src="public/sponsor-binance.png" alt="Binance Pay QR Code" width="200" />
 </p>
 
 ---

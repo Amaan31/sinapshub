@@ -5828,8 +5828,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   }
   if (modal.kind === "community") {
     const info = modal.data;
-    const qqQrSrc = info?.qrDataUrl || "/community-qr.jpg";
-    const wechatQrSrc = info?.wechatQrDataUrl || "/community-wechat-qr.jpg";
+    const qqQrSrc = info?.qrDataUrl || "";
+    const wechatQrSrc = info?.wechatQrDataUrl || "";
     const groupNumber = info?.wechatId || "";
     const telegramUrl = info?.telegramUrl || "";
     const qrBody = modal.loading
@@ -5882,15 +5882,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="sponsor-qr-grid">
             <div class="community-qr-item">
               <div class="community-qr-label">${tHtml("微信支付")}</div>
-              <div class="community-qr-frame"><img src="/sponsor-wechat.jpg" alt="${tHtml("微信支付二维码")}" class="sponsor-qr-img" /></div>
+              <div class="community-qr-frame"><img src="" alt="${tHtml("微信支付二维码")}" class="sponsor-qr-img" /></div>
             </div>
             <div class="community-qr-item">
               <div class="community-qr-label">${tHtml("支付宝")}</div>
-              <div class="community-qr-frame"><img src="/sponsor-alipay.jpg" alt="${tHtml("支付宝二维码")}" class="sponsor-qr-img" /></div>
+              <div class="community-qr-frame"><img src="" alt="${tHtml("支付宝二维码")}" class="sponsor-qr-img" /></div>
             </div>
             <div class="community-qr-item">
               <div class="community-qr-label">${tHtml("币安支付")}</div>
-              <div class="community-qr-frame"><img src="/sponsor-binance.png" alt="${tHtml("币安支付二维码")}" class="sponsor-qr-img" /></div>
+              <div class="community-qr-frame"><img src="" alt="${tHtml("币安支付二维码")}" class="sponsor-qr-img" /></div>
             </div>
           </div>
           <div class="community-tip-box">${tHtml("开源免费、纯属自愿，感谢每一份支持！")}</div>

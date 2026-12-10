@@ -27,8 +27,6 @@ Dokumentasi asli di bawah ini dari proyek 叠号 (bahasa Mandarin), dipertahanka
 ## 加入「叠号」AI 交流群
 
 <p>
-  <img src="public/community-qr.jpg" alt="叠号 QQ 交流群二维码" width="220" />
-  <img src="public/community-wechat-qr.jpg" alt="叠号微信交流群二维码" width="220" />
 </p>
 
 > 问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法｜QQ 群号 **`1134249277`** · 微信扫码入群 · [Telegram 交流群](https://t.me/+MvesIGdQFGxiODk9)
@@ -421,9 +419,6 @@ cd relay-worker && npx wrangler deploy
 如果「叠号」帮你省下了时间，欢迎赞助一点 AI Token 续命 ☕（开源免费、纯属自愿，感谢每一份支持！）
 
 <p>
-  <img src="public/sponsor-wechat.jpg" alt="微信支付二维码" width="200" />
-  <img src="public/sponsor-alipay.jpg" alt="支付宝二维码" width="200" />
-  <img src="public/sponsor-binance.png" alt="币安支付二维码" width="200" />
 </p>
 
 ---
