@@ -989,8 +989,10 @@ async fn set_app_language(
   if webview.label() != "manager" {
     return Err("Only the account manager can change the app language".to_string());
   }
+  // Sinaps Hub: "id" (Bahasa Indonesia) memakai teks native Inggris,
+  // kecuali menu tray desktop yang punya teks Indonesia sendiri.
   let english = match language.as_str() {
-    "en" => true,
+    "en" | "id" => true,
     "zh-CN" => false,
     _ => return Err("Unsupported app language".to_string()),
   };
@@ -998,7 +1000,10 @@ async fn set_app_language(
 
   #[cfg(desktop)]
   {
-    let (toggle, quit, tooltip) = if english {
+    let indonesian = language == "id";
+    let (toggle, quit, tooltip) = if indonesian {
+      ("Tampilkan / Sembunyikan Jendela", "Keluar dari Sinaps Hub", "Sinaps Hub · Pengelola Akun AI")
+    } else if english {
       ("Show / Hide Window", "Quit Sinaps Hub", "Sinaps Hub · AI Account Manager")
     } else {
       ("显示 / 隐藏窗口", "退出Sinaps Hub", "Sinaps Hub · AI 助手账号切换器")
