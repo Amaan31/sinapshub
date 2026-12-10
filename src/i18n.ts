@@ -16,7 +16,7 @@ function loadLanguage(): AppLanguage {
 
 let language = loadLanguage();
 document.documentElement.lang = language;
-document.title = language === "en" ? "MultiMuse · AI Account Manager" : "MultiMuse";
+document.title = language === "en" ? "Sinaps Hub · AI Account Manager" : "Sinaps Hub";
 
 export function getLanguage(): AppLanguage {
   return language;
@@ -25,7 +25,7 @@ export function getLanguage(): AppLanguage {
 export function setLanguage(next: AppLanguage): void {
   language = next;
   document.documentElement.lang = next;
-  document.title = next === "en" ? "MultiMuse · AI Account Manager" : "MultiMuse";
+  document.title = next === "en" ? "Sinaps Hub · AI Account Manager" : "Sinaps Hub";
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
   } catch {

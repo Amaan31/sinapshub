@@ -209,11 +209,11 @@ fn parse_error_message(body: &str, fallback: String) -> String {
 
 pub fn default_device_name() -> String {
   match crate::platform::current_platform_name() {
-    "macos" => "MultiMuse macOS".to_string(),
-    "windows" => "MultiMuse Windows".to_string(),
-    "android" => "MultiMuse Android".to_string(),
-    "ios" => "MultiMuse iOS".to_string(),
-    _ => "MultiMuse Desktop".to_string(),
+    "macos" => "Sinaps Hub macOS".to_string(),
+    "windows" => "Sinaps Hub Windows".to_string(),
+    "android" => "Sinaps Hub Android".to_string(),
+    "ios" => "Sinaps Hub iOS".to_string(),
+    _ => "Sinaps Hub Desktop".to_string(),
   }
 }
 
@@ -978,7 +978,7 @@ mod tests {
     let variants = vec![
       SyncEventPayload::RemoteHostPresence {
         device_id: "dev-mac-1".to_string(),
-        device_name: "MultiMuse macOS".to_string(),
+        device_name: "Sinaps Hub macOS".to_string(),
         platform: "macos".to_string(),
         remote_control_enabled: true,
         hosted_agent_ids: vec!["agent-1".to_string()],

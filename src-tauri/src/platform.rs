@@ -2965,7 +2965,7 @@ fn ensure_cue_callback_scheme_registered(app_data_dir: &Path) -> Result<(), Stri
 
   let relay_dir = app_data_dir.join("cue-relay");
   let _ = std::fs::create_dir_all(&relay_dir);
-  let relay_app = relay_dir.join("MultiMuse.app");
+  let relay_app = relay_dir.join("SinapsHub.app");
   let plist_path = relay_app.join("Contents/Info.plist");
   let marker_path = relay_app.join("Contents/Resources/relay-version");
   if relay_app.exists()
@@ -3008,9 +3008,9 @@ fn ensure_cue_callback_scheme_registered(app_data_dir: &Path) -> Result<(), Stri
   let url_types_json =
     r#"[{"CFBundleURLName":"Cue Auth Callback","CFBundleURLSchemes":["cuedev"]}]"#;
   let plutil_args: [&[&str]; 5] = [
-    &["-replace", "CFBundleIdentifier", "-string", "id.amaan.multimuse.cue-relay"],
-    &["-replace", "CFBundleName", "-string", "MultiMuse"],
-    &["-replace", "CFBundleDisplayName", "-string", "MultiMuse"],
+    &["-replace", "CFBundleIdentifier", "-string", "id.amaan.sinapshub.cue-relay"],
+    &["-replace", "CFBundleName", "-string", "Sinaps Hub"],
+    &["-replace", "CFBundleDisplayName", "-string", "Sinaps Hub"],
     &["-replace", "LSUIElement", "-bool", "true"],
     &["-replace", "CFBundleURLTypes", "-json", url_types_json],
   ];
@@ -3329,9 +3329,9 @@ where
               return;
             }
             #[cfg(target_os = "android")]
-            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>MultiMuse</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666;margin-bottom:20px\">正在自动返回「MultiMuse」…</p><a href=\"hark-desktop://oauth-done\" style=\"display:inline-block;padding:10px 22px;background:#07c160;color:#fff;border-radius:8px;text-decoration:none;font-weight:600\">点击返回「MultiMuse」</a><script>try{window.location.replace('hark-desktop://oauth-done');}catch(e){}setTimeout(function(){window.close()},500);</script></body></html>";
+            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Sinaps Hub</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666;margin-bottom:20px\">正在自动返回「Sinaps Hub」…</p><a href=\"hark-desktop://oauth-done\" style=\"display:inline-block;padding:10px 22px;background:#07c160;color:#fff;border-radius:8px;text-decoration:none;font-weight:600\">点击返回「Sinaps Hub」</a><script>try{window.location.replace('hark-desktop://oauth-done');}catch(e){}setTimeout(function(){window.close()},500);</script></body></html>";
             #[cfg(not(target_os = "android"))]
-            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>MultiMuse</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666\">正在返回「MultiMuse」，您可以关闭此页面。</p><script>setTimeout(function(){window.close()},500)</script></body></html>";
+            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sinaps Hub</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666\">正在返回「Sinaps Hub」，您可以关闭此页面。</p><script>setTimeout(function(){window.close()},500)</script></body></html>";
             let resp = format!(
               "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
               body_html.len(),

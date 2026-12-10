@@ -63,14 +63,14 @@ const pendingNoteRpc = new Map();
 function callNoteRpc(payload, timeoutMs = 12000) {
   if (connectionStatus !== "connected") {
     return Promise.reject(
-      new Error(trBg("尚未连接到本地MultiMuse桌面端", "Not connected to MultiMuse Desktop"))
+      new Error(trBg("尚未连接到本地Sinaps Hub桌面端", "Not connected to Sinaps Hub Desktop"))
     );
   }
   const requestId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingNoteRpc.delete(requestId);
-      reject(new Error(trBg("请求MultiMuse笔记本超时", "Notebook request timed out")));
+      reject(new Error(trBg("请求Sinaps Hub笔记本超时", "Notebook request timed out")));
     }, timeoutMs);
     pendingNoteRpc.set(requestId, { resolve, reject, timer });
     if (!sendWs({ ...payload, requestId })) {
@@ -442,7 +442,7 @@ async function connectWs(force = false) {
     for (const entry of pendingNoteRpc.values()) {
       clearTimeout(entry.timer);
       entry.reject(
-        new Error(trBg("与MultiMuse桌面端的连接已断开", "Disconnected from MultiMuse Desktop"))
+        new Error(trBg("与Sinaps Hub桌面端的连接已断开", "Disconnected from Sinaps Hub Desktop"))
       );
     }
     pendingNoteRpc.clear();
@@ -459,7 +459,7 @@ async function connectWs(force = false) {
         pendingUserPrompt: null,
         error:
           ev?.reason ||
-          trBg("与MultiMuse桌面端的连接已断开", "Disconnected from MultiMuse Desktop"),
+          trBg("与Sinaps Hub桌面端的连接已断开", "Disconnected from Sinaps Hub Desktop"),
       };
     }
     void cleanupAutomationSession();
@@ -472,7 +472,7 @@ async function connectWs(force = false) {
   socket.addEventListener("error", () => {
     if (ws !== socket) return;
     if (connectionStatus === "connecting") {
-      lastError = trBg("无法连接到本地MultiMuse桌面端", "Unable to connect to MultiMuse Desktop");
+      lastError = trBg("无法连接到本地Sinaps Hub桌面端", "Unable to connect to Sinaps Hub Desktop");
     }
   });
 }
@@ -603,8 +603,8 @@ function currentOverlayLabel(actionDetail) {
   const who = acc ? acc.alias : "AI";
   const engineTag = activeEngine === "cdp" ? "CDP" : "DOM";
   return actionDetail
-    ? trBg(`MultiMuse (${engineTag}) · ${who}：${actionDetail}`, `MultiMuse (${engineTag}) · ${who}: ${actionDetail}`)
-    : trBg(`MultiMuse (${engineTag}) · ${who} 正在操控页面…`, `MultiMuse (${engineTag}) · ${who} controlling page…`);
+    ? trBg(`Sinaps Hub (${engineTag}) · ${who}：${actionDetail}`, `Sinaps Hub (${engineTag}) · ${who}: ${actionDetail}`)
+    : trBg(`Sinaps Hub (${engineTag}) · ${who} 正在操控页面…`, `Sinaps Hub (${engineTag}) · ${who} controlling page…`);
 }
 
 chrome.webNavigation?.onCommitted?.addListener((details) => {
@@ -1272,7 +1272,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (connectionStatus !== "connected") {
       sendResponse({
         ok: false,
-        error: trBg("尚未连接到本地MultiMuse桌面端", "Not connected to MultiMuse Desktop"),
+        error: trBg("尚未连接到本地Sinaps Hub桌面端", "Not connected to Sinaps Hub Desktop"),
       });
       return false;
     }

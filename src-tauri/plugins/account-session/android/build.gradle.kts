@@ -30,7 +30,7 @@ abstract class BuildSingBox @Inject constructor(
 }
 
 android {
-    namespace = "id.amaan.multimuse.session"
+    namespace = "id.amaan.sinapshub.session"
     compileSdk = 36
 
     defaultConfig {

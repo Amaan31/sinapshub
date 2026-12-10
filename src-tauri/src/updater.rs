@@ -974,13 +974,13 @@ struct RemoteCommunityConfig {
 
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
-    title: "加入「MultiMuse」AI交流群".to_string(),
+    title: "加入「Sinaps Hub」AI交流群".to_string(),
     subtitle: "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法".to_string(),
     qr_data_url: None,
     wechat_qr_data_url: None,
     wechat_id: String::new(),
     telegram_url: COMMUNITY_TELEGRAM_URL.to_string(),
-    group_tip: "MultiMuse belum punya grup komunitas. Laporan masalah lewat GitHub Issues Amaan31/multimuse.".to_string(),
+    group_tip: "Sinaps Hub belum punya grup komunitas. Laporan masalah lewat GitHub Issues Amaan31/multimuse.".to_string(),
     github_url: COMMUNITY_DISCUSSIONS_URL.to_string(),
     updated_at: None,
     source: "fallback".to_string(),

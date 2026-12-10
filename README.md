@@ -1,15 +1,16 @@
-# MultiMuse
+# Sinaps Hub
 
-MultiMuse adalah aplikasi multi-akun AI (Muse, ChatGPT, Cue, Hark, dan lainnya) untuk Android dan desktop, dengan sesi terisolasi per akun dan proxy per akun. Fork pribadi milik **Amaan31**.
+Sinaps Hub adalah aplikasi multi-akun AI (Muse, ChatGPT, Cue, Hark, dan lainnya) untuk Android dan desktop, dengan sesi terisolasi per akun dan proxy per akun. Fork pribadi milik **Amaan31**.
 
 ## Atribusi dan lisensi
 
 - Berdasarkan **叠号 (multi-agent-account-manager)** buatan **[ldjx7](https://github.com/ldjx7/multi-agent-account-manager)**, lisensi **Apache License 2.0**. File `LICENSE` asli tetap dipertahankan; perubahan dicatat di `NOTICE`.
-- Nama "叠号" milik pembuat aslinya; aplikasi ini memakai nama MultiMuse.
+- Nama "叠号" milik pembuat aslinya; aplikasi ini memakai nama Sinaps Hub.
 
 ## Perubahan dari versi asli (fase 1)
 
-- Nama aplikasi **MultiMuse**, identifier `id.amaan.multimuse` (bisa dipasang berdampingan dengan versi asli).
+- Nama aplikasi **Sinaps Hub**, identifier `id.amaan.sinapshub` (bisa dipasang berdampingan dengan versi asli).
+- Nama kerja awal fork ini "MultiMuse"; nama repo GitHub masih `Amaan31/multimuse`.
 - Updater mengecek rilis di **Amaan31/multimuse**, bukan repo pembuat asli.
 - Relay sinkron bawaan pembuat asli dihapus. Sinkron jarak jauh mati sampai server sendiri diatur; sinkron QR lewat jaringan lokal tetap jalan.
 - Tombol grup komunitas dan sponsor pembuat asli disembunyikan.

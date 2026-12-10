@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MultiMuse",
+  "productName": "Sinaps Hub",
   "version": "0.7.0",
-  "identifier": "id.amaan.multimuse",
+  "identifier": "id.amaan.sinapshub",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",

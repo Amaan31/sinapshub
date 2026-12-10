@@ -12,26 +12,26 @@
 
     <application android:networkSecurityConfig="@xml/maam_network_security_config">
         <provider
-            android:name="id.amaan.multimuse.AccountDownloadFileProvider"
+            android:name="id.amaan.sinapshub.AccountDownloadFileProvider"
             android:authorities="${applicationId}.downloadprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/maam_download_paths" />
         </provider>
         <activity
-            android:name="id.amaan.multimuse.AccountWebActivity"
+            android:name="id.amaan.sinapshub.AccountWebActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
         <activity
-            android:name="id.amaan.multimuse.QrScannerActivity"
+            android:name="id.amaan.sinapshub.QrScannerActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"
             android:exported="false"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
         <activity
-            android:name="id.amaan.multimuse.OAuthCallbackActivity"
+            android:name="id.amaan.sinapshub.OAuthCallbackActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:noHistory="true"

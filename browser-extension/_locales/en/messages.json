@@ -1,11 +1,11 @@
 {
   "extName": {
-    "message": "MultiMuse Browser Companion"
+    "message": "Sinaps Hub Browser Companion"
   },
   "extDesc": {
-    "message": "Connect to local MultiMuse Desktop so Muse, Hark, Cue, Dot, Xiaodou and custom models can safely read pages and automate Chrome."
+    "message": "Connect to local Sinaps Hub Desktop so Muse, Hark, Cue, Dot, Xiaodou and custom models can safely read pages and automate Chrome."
   },
   "actionTitle": {
-    "message": "Open MultiMuse Side Panel"
+    "message": "Open Sinaps Hub Side Panel"
   }
 }
