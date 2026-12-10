@@ -12126,3 +12126,115 @@ body.wx-col-resizing * {
   color: var(--danger);
   word-break: break-word;
 }
+
+/* ===================================================================
+   Sinaps Hub — tema "Gelap futuristis" (data-skin="future").
+   Ditambahkan oleh Sinaps Hub; dibangun di atas tema gelap bawaan.
+   Navy/hitam, aksen cyan + ungu, garis tipis menyala.
+   =================================================================== */
+:root[data-skin="future"] {
+  color-scheme: dark;
+  --rail-bg: #070b17;
+  --rail-hover: #0f1730;
+  --rail-active: #12214a;
+  --list-bg: #0a0f1f;
+  --stage-bg: #05070f;
+  --card-hover: #0f1833;
+  --card-active: #0f1d3d;
+  --card-active-border: #36e2f2;
+  --border: #1a2647;
+  --border-strong: #26365f;
+  --text-main: #e7eeff;
+  --text-sub: #93a3c8;
+  --text-muted: #5c6a8c;
+  --primary: #36e2f2;
+  --primary-hover: #5eeaf6;
+  --primary-soft: rgba(54, 226, 242, 0.14);
+  --online: #3df0a2;
+  --danger: #ff5c7a;
+  --danger-hover: #ff7891;
+  --danger-soft: rgba(255, 92, 122, 0.14);
+  --warn-bg: rgba(242, 201, 76, 0.12);
+  --warn-border: rgba(242, 201, 76, 0.35);
+  --warn-text: #f2c94c;
+  --sinaps-violet: #9b7bff;
+  --sinaps-glow: 0 0 10px rgba(54, 226, 242, 0.45);
+  --sinaps-glow-soft: 0 0 0 1px rgba(54, 226, 242, 0.08), 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-skin="future"] body,
+:root[data-skin="future"] #app {
+  background: radial-gradient(1200px 600px at 10% -10%, rgba(155, 123, 255, 0.10), transparent 60%),
+    radial-gradient(900px 500px at 110% 0%, rgba(54, 226, 242, 0.08), transparent 55%),
+    var(--stage-bg);
+}
+
+:root[data-skin="future"] .btn.primary,
+:root[data-skin="future"] .icon-btn.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #03121a;
+  box-shadow: var(--sinaps-glow);
+}
+
+:root[data-skin="future"] .btn.primary:hover,
+:root[data-skin="future"] .icon-btn.primary:hover {
+  background: var(--primary-hover);
+}
+
+:root[data-skin="future"] .account-row.active,
+:root[data-skin="future"] .wx-chat-row.active,
+:root[data-skin="future"] .wx-contact-row.active {
+  border-color: var(--primary);
+  box-shadow: var(--sinaps-glow);
+}
+
+:root[data-skin="future"] .me-section,
+:root[data-skin="future"] .modal-card {
+  border: 1px solid var(--border);
+  box-shadow: var(--sinaps-glow-soft);
+}
+
+:root[data-skin="future"] .me-section-title {
+  color: var(--primary);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+:root[data-skin="future"] .mobile-tabs {
+  border-top: 1px solid rgba(54, 226, 242, 0.3);
+  background: linear-gradient(180deg, #0b1226, #070b17);
+}
+
+:root[data-skin="future"] .mobile-tab.active {
+  color: var(--primary);
+  text-shadow: var(--sinaps-glow);
+}
+
+:root[data-skin="future"] .status-dot {
+  box-shadow: 0 0 8px currentColor;
+}
+
+:root[data-skin="future"] .modal-input,
+:root[data-skin="future"] .modal-textarea {
+  background: #070b17;
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+:root[data-skin="future"] .modal-input:focus,
+:root[data-skin="future"] .modal-textarea:focus {
+  border-color: var(--primary);
+  box-shadow: var(--sinaps-glow);
+  outline: none;
+}
+
+:root[data-skin="future"] .avatar.has-photo {
+  box-shadow: 0 0 0 1px rgba(155, 123, 255, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin="future"] * {
+    transition: none !important;
+  }
+}

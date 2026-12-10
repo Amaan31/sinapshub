@@ -2209,45 +2209,54 @@ function syncNativeLanguage(): Promise<void> {
 function loadSavedThemeMode(): ThemeMode {
   try {
     const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === "light" || raw === "dark" || raw === "system") {
+    if (raw === "light" || raw === "dark" || raw === "system" || raw === "future") {
       return raw;
     }
   } catch {
     // ignore storage errors
   }
-  return "system";
+  // Sinaps Hub: tema bawaan instalasi baru = Gelap futuristis.
+  return "future";
 }
 
 function effectiveTheme(): "light" | "dark" {
   if (themeMode === "system") {
     return systemDarkQuery.matches ? "dark" : "light";
   }
+  if (themeMode === "future") return "dark";
   return themeMode;
 }
 
 function applyTheme(): void {
   const effective = effectiveTheme();
   document.documentElement.dataset.theme = effective;
+  if (themeMode === "future") {
+    document.documentElement.dataset.skin = "future";
+  } else {
+    delete document.documentElement.dataset.skin;
+  }
   void invoke("set_app_theme", {
-    mode: themeMode,
+    mode: themeMode === "future" ? "dark" : themeMode,
     effectiveDark: effective === "dark",
   }).catch(() => {});
 }
 
 function themeLabel(mode: ThemeMode): string {
+  if (mode === "future") return t("未来暗色");
   if (mode === "dark") return t("深色");
   if (mode === "light") return t("浅色");
   return t("跟随");
 }
 
 function themeIcon(mode: ThemeMode): string {
-  if (mode === "dark") return ICON_THEME_DARK;
+  if (mode === "dark" || mode === "future") return ICON_THEME_DARK;
   if (mode === "light") return ICON_THEME_LIGHT;
   return ICON_THEME_SYSTEM;
 }
 
 function cycleThemeMode(): void {
-  themeMode = themeMode === "system" ? "light" : themeMode === "light" ? "dark" : "system";
+  themeMode =
+    themeMode === "future" ? "system" : themeMode === "system" ? "light" : themeMode === "light" ? "dark" : "future";
   try {
     localStorage.setItem(THEME_STORAGE_KEY, themeMode);
   } catch {
