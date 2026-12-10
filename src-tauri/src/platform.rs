@@ -610,6 +610,8 @@ pub fn with_windows_account_proxy(
   proxy: Option<&url::Url>,
   app_id: &str,
 ) -> Result<tauri::webview::WebviewBuilder<tauri::Wry>, String> {
+  // Sinaps Hub: ekstensi Chrome (WebView2) dipasang di sini karena semua WebView akun lewat fungsi ini.
+  let builder = crate::sinaps_extensions::apply_to_webview_builder(builder);
   let Some(proxy) = proxy else {
     return Ok(builder);
   };

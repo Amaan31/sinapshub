@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sinaps-extensions-status"
+description = "Enables the sinaps_extensions_status command without any pre-configured scope."
+commands.allow = ["sinaps_extensions_status"]
+
+[[permission]]
+identifier = "deny-sinaps-extensions-status"
+description = "Denies the sinaps_extensions_status command without any pre-configured scope."
+commands.deny = ["sinaps_extensions_status"]

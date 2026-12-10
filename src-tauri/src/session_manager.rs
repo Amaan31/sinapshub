@@ -12683,6 +12683,10 @@ impl SessionManager {
       }
 
       #[cfg(windows)]
+      {
+        builder = crate::sinaps_extensions::apply_to_window_builder(builder);
+      }
+      #[cfg(windows)]
       if let Some(ref upstream) = proxy_url {
         let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
         builder = if effective.port().is_some() {

@@ -163,16 +163,56 @@ pub async fn subscribe_events(
 }
 
 #[cfg(mobile)]
-pub async fn set_ui_language(app: &AppHandle, english: bool) -> Result<(), String> {
+pub async fn set_ui_language(app: &AppHandle, english: bool, indonesian: bool) -> Result<(), String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
   bridge
     .0
     .run_mobile_plugin_async::<serde_json::Value>(
       "setUiLanguage",
-      serde_json::json!({ "english": english }),
+      serde_json::json!({ "english": english, "indonesian": indonesian }),
     )
     .await
     .map(|_| ())
+    .map_err(|err| err.to_string())
+}
+
+/// Sinaps Hub: mode desktop. `uuid` = None -> bawaan situs; `mode` = "on" | "off" | "default".
+#[cfg(mobile)]
+pub async fn set_desktop_mode(
+  app: &AppHandle,
+  provider_id: &str,
+  uuid: Option<&str>,
+  mode: &str,
+) -> Result<serde_json::Value, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "setDesktopMode",
+      serde_json::json!({ "providerId": provider_id, "uuid": uuid, "mode": mode }),
+    )
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Sinaps Hub: gelembung mengambang + ambil alih HP (lihat AccountSessionPlugin.phoneControl).
+#[cfg(mobile)]
+pub async fn phone_control(app: &AppHandle, args: serde_json::Value) -> Result<serde_json::Value, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("phoneControl", args)
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[cfg(mobile)]
+pub async fn get_desktop_modes(app: &AppHandle) -> Result<serde_json::Value, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("getDesktopModes", serde_json::json!({}))
+    .await
     .map_err(|err| err.to_string())
 }
 

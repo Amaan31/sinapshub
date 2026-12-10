@@ -20,6 +20,8 @@ mod providers;
 mod proxy_bridge;
 mod self_hosted_sync;
 mod session_manager;
+mod sinaps_env;
+mod sinaps_extensions;
 mod sinaps_secrets;
 mod sinaps_tools;
 mod singbox_sidecar;
@@ -992,8 +994,9 @@ async fn set_app_language(
   if webview.label() != "manager" {
     return Err("Only the account manager can change the app language".to_string());
   }
-  // Sinaps Hub: "id" (Bahasa Indonesia) memakai teks native Inggris,
-  // kecuali menu tray desktop yang punya teks Indonesia sendiri.
+  // Sinaps Hub: "id" (Bahasa Indonesia) punya mode native ketiga di Android
+  // (AccountSessionLanguage) dan teks tray desktop sendiri; notifikasi Rust
+  // memakai teks Inggris.
   let english = match language.as_str() {
     "en" | "id" => true,
     "zh-CN" => false,
@@ -1020,7 +1023,7 @@ async fn set_app_language(
   }
 
   #[cfg(mobile)]
-  platform::mobile::set_ui_language(&app, english).await?;
+  platform::mobile::set_ui_language(&app, english, language == "id").await?;
 
   Ok(())
 }
@@ -1178,6 +1181,214 @@ async fn sinaps_http_request(
     return Err("Only the manager window can call this".to_string());
   }
   sinaps_tools::http_request(request).await
+}
+
+/// Sinaps Hub: ekstensi Chrome (Windows/WebView2 saja).
+#[tauri::command]
+fn sinaps_extensions_status(webview: tauri::Webview) -> Result<sinaps_extensions::ExtensionsStatus, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  sinaps_extensions::status()
+}
+
+#[tauri::command]
+fn sinaps_extensions_set_enabled(
+  webview: tauri::Webview,
+  enabled: bool,
+) -> Result<sinaps_extensions::ExtensionsStatus, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  sinaps_extensions::set_enabled(enabled)
+}
+
+#[tauri::command]
+fn sinaps_extensions_remove(
+  webview: tauri::Webview,
+  folder: String,
+) -> Result<sinaps_extensions::ExtensionsStatus, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  sinaps_extensions::remove(&folder)
+}
+
+/// Pilih folder ekstensi yang sudah dibongkar lewat dialog, lalu salin. None = dibatalkan.
+#[tauri::command]
+async fn sinaps_extensions_install(
+  app: AppHandle,
+  webview: tauri::Webview,
+) -> Result<Option<sinaps_extensions::ExtensionsStatus>, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  #[cfg(windows)]
+  {
+    use tauri_plugin_dialog::DialogExt;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_parent(&webview.window()).pick_folder(move |path| {
+      let _ = sender.send(path);
+    });
+    let picked = receiver.await.map_err(|_| "Could not open the folder picker".to_string())?;
+    let Some(picked) = picked else {
+      return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    let result = tokio::task::spawn_blocking(move || sinaps_extensions::install_from_folder(&path))
+      .await
+      .map_err(|e| e.to_string())??;
+    Ok(Some(result))
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = app;
+    Err("Chrome extensions are only available in the Windows (PC) version".to_string())
+  }
+}
+
+/// Sinaps Hub: kode pairing MCP 6 digit (desktop). `start` membuat kode 5 menit sekali pakai,
+/// `cancel` membatalkannya. Klien MCP lokal menukar kode lewat POST /pair.
+#[tauri::command]
+async fn sinaps_mcp_pairing(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  op: String,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    match op.as_str() {
+      "start" => {
+        let status = mgr.get_local_mcp_status();
+        if !status.running {
+          return Err("Turn on the local MCP server first".to_string());
+        }
+        let (code, expires_at_ms) = mcp_bridge::start_mcp_pairing();
+        Ok(serde_json::json!({
+          "code": code,
+          "expiresAtMs": expires_at_ms,
+          "pairUrl": format!("http://127.0.0.1:{}/pair", status.port),
+          "endpoint": status.endpoint,
+        }))
+      }
+      "cancel" => {
+        mcp_bridge::cancel_mcp_pairing();
+        Ok(serde_json::json!({ "cancelled": true }))
+      }
+      _ => Err("Unknown pairing operation".to_string()),
+    }
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, op);
+    Err("MCP pairing is only available on the desktop app".to_string())
+  }
+}
+
+/// Sinaps Hub: gelembung mengambang & ambil alih HP (Android). `phoneAction` hanya boleh
+/// dipanggil Hub setelah kartu persetujuan disetujui; di sini dibatasi ke operasi yang dikenal.
+#[tauri::command]
+async fn sinaps_phone_control(
+  app: AppHandle,
+  webview: tauri::Webview,
+  op: String,
+  badge: Option<i32>,
+  action: Option<String>,
+  x: Option<f64>,
+  y: Option<f64>,
+  text: Option<String>,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  const OPS: &[&str] = &[
+    "bubbleStatus",
+    "bubbleStart",
+    "bubbleStop",
+    "bubbleBadge",
+    "openOverlaySettings",
+    "accessibilityStatus",
+    "openAccessibilitySettings",
+    "phoneAction",
+  ];
+  if !OPS.contains(&op.as_str()) {
+    return Err("Unknown phone operation".to_string());
+  }
+  const ACTIONS: &[&str] = &["back", "home", "recents", "notifications", "tap", "type", "read"];
+  if op == "phoneAction" && !action.as_deref().is_some_and(|a| ACTIONS.contains(&a)) {
+    return Err("Unknown phone action".to_string());
+  }
+  #[cfg(mobile)]
+  {
+    let args = serde_json::json!({
+      "op": op,
+      "badge": badge.unwrap_or(0).max(0),
+      "action": action.unwrap_or_default(),
+      "x": x.unwrap_or(0.0),
+      "y": y.unwrap_or(0.0),
+      "text": text,
+    });
+    return platform::mobile::phone_control(&app, args).await;
+  }
+  #[cfg(not(mobile))]
+  {
+    let _ = (app, badge, action, x, y, text);
+    Err("Floating bubble and phone control are only available on Android".to_string())
+  }
+}
+
+/// Sinaps Hub: apakah app berjalan di emulator / mesin cloud (proxy publik diblokir).
+#[tauri::command]
+fn sinaps_environment(webview: tauri::Webview) -> Result<sinaps_env::SinapsEnvironment, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  Ok(sinaps_env::environment())
+}
+
+/// Sinaps Hub: mode desktop per akun/situs (hanya Android; di PC halaman sudah versi desktop).
+#[tauri::command]
+async fn sinaps_set_desktop_mode(
+  app: AppHandle,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: Option<String>,
+  mode: String,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  if !matches!(mode.as_str(), "on" | "off" | "default") {
+    return Err("Invalid desktop mode".to_string());
+  }
+  #[cfg(mobile)]
+  {
+    return platform::mobile::set_desktop_mode(&app, &provider_id, uuid.as_deref(), &mode).await;
+  }
+  #[cfg(not(mobile))]
+  {
+    let _ = (app, provider_id, uuid);
+    Err("Desktop mode is only needed on Android".to_string())
+  }
+}
+
+#[tauri::command]
+async fn sinaps_get_desktop_modes(app: AppHandle, webview: tauri::Webview) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  #[cfg(mobile)]
+  {
+    return platform::mobile::get_desktop_modes(&app).await;
+  }
+  #[cfg(not(mobile))]
+  {
+    let _ = app;
+    Ok(serde_json::json!({ "modes": {} }))
+  }
 }
 
 #[tauri::command]
@@ -2965,6 +3176,7 @@ pub fn run() {
   builder
     .setup(|app| {
       let app_data_dir = app.path().app_data_dir()?;
+      sinaps_extensions::init(&app_data_dir);
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
 
@@ -3168,6 +3380,15 @@ pub fn run() {
       fetch_webshare_proxies,
       sinaps_http_request,
       sinaps_resource_usage,
+      sinaps_set_desktop_mode,
+      sinaps_environment,
+      sinaps_phone_control,
+      sinaps_mcp_pairing,
+      sinaps_extensions_status,
+      sinaps_extensions_set_enabled,
+      sinaps_extensions_remove,
+      sinaps_extensions_install,
+      sinaps_get_desktop_modes,
       rotate_account_proxy_session,
       delete_proxy_pool,
       test_proxy_pool,

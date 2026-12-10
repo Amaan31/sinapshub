@@ -59,6 +59,12 @@ object AccountSessionCoordinator {
         }
     }
 
+    fun currentActivity(): AccountWebActivity? {
+        synchronized(lock) {
+            return activityRef?.get()
+        }
+    }
+
     fun detachActivity(activity: AccountWebActivity) {
         synchronized(lock) {
             if (activityRef?.get() === activity) {

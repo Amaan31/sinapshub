@@ -660,6 +660,7 @@ pub async fn fetch_free_proxies(
   raw_protocols: &[String],
   limit: Option<usize>,
 ) -> Result<FreeProxyFetchResult, String> {
+  crate::sinaps_env::ensure_public_proxy_allowed()?;
   let country = normalize_country(raw_country)?;
   let protocols = normalize_protocols(raw_protocols);
   let keep = limit.unwrap_or(20).clamp(1, HARD_LIMIT);
@@ -803,6 +804,10 @@ const HEAL_MIN_ALIVE: usize = 8;
 /// ketat, 2x), buang yang mati/pindah negara, isi ulang dari sumber publik bila tersisa < 8.
 /// `None` = tidak ada perubahan yang aman dibuat (mis. jaringan sedang putus total).
 pub async fn heal_pool(raw_country: &str, current: &[String]) -> Option<Vec<String>> {
+  // Emulator / mesin cloud: jangan sentuh proxy publik sama sekali (lihat sinaps_env.rs).
+  if crate::sinaps_env::ensure_public_proxy_allowed().is_err() {
+    return None;
+  }
   let country = normalize_country(raw_country).ok()?;
   let all_protocols = ["http", "socks5"];
   let candidates: Vec<Candidate> = current

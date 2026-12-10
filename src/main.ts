@@ -13,6 +13,60 @@ function localizeProviderShortName(prov: Pick<ProviderInfo, "shortName"> | null 
   return raw ? t(raw) : "";
 }
 
+// Sinaps Hub: pengaman proxy publik. Di emulator/mesin cloud diblokir (cek juga di Rust,
+// sinaps_env.rs); di perangkat asli, peringatan daftar hitam ditampilkan sekali sebelum dipakai.
+const PUBLIC_PROXY_ACK_KEY = "sinaps.publicProxyRiskAck.v1";
+let sinapsEnvCache: { restricted: boolean; reasons: string[] } | null = null;
+
+async function publicProxyGuard(): Promise<string | null> {
+  if (!sinapsEnvCache) {
+    try {
+      sinapsEnvCache = await invoke<{ restricted: boolean; reasons: string[] }>("sinaps_environment");
+    } catch {
+      sinapsEnvCache = { restricted: false, reasons: [] };
+    }
+  }
+  if (sinapsEnvCache.restricted) {
+    return t(
+      "公共代理已禁用：检测到应用运行在模拟器或云服务器上（{0}）。部分公共代理 IP 在滥用黑名单中，可能导致服务器或网络被封。请使用自己的代理，或在真实手机/电脑上运行。",
+      sinapsEnvCache.reasons.join(", "),
+    );
+  }
+  let acked = false;
+  try {
+    acked = localStorage.getItem(PUBLIC_PROXY_ACK_KEY) === "1";
+  } catch {
+    acked = false;
+  }
+  if (!acked) {
+    const ok = window.confirm(
+      t("警告：部分公共代理 IP 已被列入服务商或网络的滥用黑名单。测试或使用它们可能导致你的网络、账号或服务器被标记甚至封禁。不要在云服务器或公司网络上使用。确定继续吗？"),
+    );
+    if (!ok) return "";
+    try {
+      localStorage.setItem(PUBLIC_PROXY_ACK_KEY, "1");
+    } catch {
+      /* abaikan: peringatan akan muncul lagi lain kali */
+    }
+  }
+  return null;
+}
+
+function proxyPoolCandidateAccounts(state: ManagerSnapshot): AccountRecord[] {
+  const rumahProviderIds = new Set(
+    (state.customProviders ?? []).filter((c) => isRumahAmaanUrl(c.entryUrl)).map((c) => c.id),
+  );
+  return state.accounts.filter((a) => !rumahProviderIds.has(a.providerId));
+}
+
+function isRumahAmaanUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname === "rumah-amaan.youngsfarhan.workers.dev";
+  } catch {
+    return false;
+  }
+}
+
 function localizeAccountAlias(alias: string | null | undefined): string {
   const clean = (alias ?? "").trim();
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
@@ -8313,7 +8367,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const busyPool = saving || testing || subFetching || freeFetching;
     const editing = Boolean(ppModal.poolId);
     const countryDraft = (ppModal.countryDraft ?? "").toUpperCase();
-    const poolAccounts = state.accounts;
+    // Sinaps Hub: Rumah Amaan bukan akun AI, jadi tidak ditawarkan untuk ditautkan ke pool proxy.
+    const poolAccounts = proxyPoolCandidateAccounts(state);
     const providerMap = new Map(state.providers.map((p) => [p.id, localizeProviderShortName(p)]));
     const isDesktop = !isMobilePlatform(platform);
     const activeTab = ppModal.sourceTab;
@@ -17086,7 +17141,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     document.querySelector("#pool-select-all-btn")?.addEventListener("click", () => {
       if (modal.kind !== "proxy-pool") return;
       const poolIdForSelect = modal.poolId;
-      modal.selectedAccounts = state.accounts
+      modal.selectedAccounts = proxyPoolCandidateAccounts(state)
         .filter((a) => !a.proxyCountryLock || a.proxyPoolId === poolIdForSelect)
         .map((a) => ({
           providerId: a.providerId,
@@ -17097,7 +17152,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     document.querySelector("#pool-select-unassigned-btn")?.addEventListener("click", () => {
       if (modal.kind !== "proxy-pool") return;
       const poolIdForUnassigned = modal.poolId;
-      modal.selectedAccounts = state.accounts
+      modal.selectedAccounts = proxyPoolCandidateAccounts(state)
         .filter(
           (a) =>
             (!a.proxyPoolId && !a.proxyUrl && !a.proxyCountryLock) ||
@@ -17168,7 +17223,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         input?.focus();
       })
     );
-    document.querySelectorAll<HTMLElement>("#pool-community-nodes-btn, [data-community-nodes]").forEach((communityBtn) => communityBtn.addEventListener("click", () => {
+    document.querySelectorAll<HTMLElement>("#pool-community-nodes-btn, [data-community-nodes]").forEach((communityBtn) => communityBtn.addEventListener("click", async () => {
       if (modal.kind !== "proxy-pool" || modal.saving) return;
       const country = (modal.countryDraft ?? "").trim().toUpperCase();
       if (!country) {
@@ -17177,6 +17232,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return;
       }
       // Opt-in: node relawan komunitas (Au1rxx/free-vpn-subscriptions, MIT), per negara.
+      const blocked = await publicProxyGuard();
+      if (blocked !== null) {
+        if (blocked && modal.kind === "proxy-pool") {
+          modal.freeError = blocked;
+          render();
+        }
+        return;
+      }
+      if (modal.kind !== "proxy-pool") return;
       if (!window.confirm(t("社区节点由不明志愿者运营，可能记录或篡改流量，不要用于重要账号。仍要使用吗？"))) return;
       modal.sourceTab = "sub";
       modal.subUrlDraft = `https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-${country}.yaml`;
@@ -17198,6 +17262,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         render();
         return;
       }
+      const blocked = await publicProxyGuard();
+      if (blocked !== null) {
+        if (blocked && modal === cur) {
+          cur.freeError = blocked;
+          cur.freeStatus = undefined;
+          render();
+        }
+        return;
+      }
+      if (modal !== cur) return;
       const proto = cur.freeProtoDraft ?? "all";
       const protocols = proto === "http" ? ["http"] : proto === "socks5" ? ["socks5"] : ["http", "socks5"];
       cur.freeFetching = true;

@@ -752,12 +752,82 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
   Ok((req_line, headers, body))
 }
 
+// ======================= Sinaps Hub: pairing MCP 6 digit =======================
+// Pengguna menekan "Buat kode pairing" di Hub → kode 6 digit berlaku 5 menit, sekali pakai,
+// maksimal 5 percobaan salah. Klien MCP lokal mengirim POST /pair {"code":"123456"} ke
+// 127.0.0.1:<port> dan menerima token Bearer tanpa harus menyalin token panjang.
+struct McpPairing {
+  code: String,
+  expires_at_ms: u64,
+  attempts_left: u32,
+}
+
+static MCP_PAIRING: StdMutex<Option<McpPairing>> = StdMutex::new(None);
+const MCP_PAIRING_TTL_MS: u64 = 5 * 60 * 1000;
+
+/// Buat kode pairing baru (menggantikan kode lama). Mengembalikan (kode, berlaku_sampai_ms).
+pub fn start_mcp_pairing() -> (String, u64) {
+  let code = crate::sync_bundle::generate_lan_pin();
+  let expires_at_ms = crate::storage::now_ms().saturating_add(MCP_PAIRING_TTL_MS);
+  if let Ok(mut g) = MCP_PAIRING.lock() {
+    *g = Some(McpPairing { code: code.clone(), expires_at_ms, attempts_left: 5 });
+  }
+  (code, expires_at_ms)
+}
+
+pub fn cancel_mcp_pairing() {
+  if let Ok(mut g) = MCP_PAIRING.lock() {
+    *g = None;
+  }
+}
+
+/// Cek kode pairing. Benar → kode dihapus (sekali pakai). Salah → sisa percobaan berkurang.
+fn redeem_mcp_pairing(presented: &str, now_ms: u64) -> Result<(), &'static str> {
+  let mut g = MCP_PAIRING.lock().map_err(|_| "pairing_unavailable")?;
+  let Some(p) = g.as_mut() else { return Err("no_active_pairing") };
+  if now_ms > p.expires_at_ms {
+    *g = None;
+    return Err("pairing_expired");
+  }
+  if constant_time_eq(presented.trim(), &p.code) {
+    *g = None;
+    return Ok(());
+  }
+  p.attempts_left = p.attempts_left.saturating_sub(1);
+  if p.attempts_left == 0 {
+    *g = None;
+  }
+  Err("wrong_code")
+}
+
 async fn handle_local_mcp_http(
   mut stream: TcpStream,
   mgr: Arc<SessionManager>,
   expected_token: &str,
 ) -> Result<(), String> {
   let (req_line, headers, body) = read_http_request(&mut stream).await?;
+  if req_line.starts_with("POST /pair ") || req_line.starts_with("POST /pair?") {
+    // Tolak permintaan dari halaman web (ada Origin) dan Host selain loopback, supaya situs lain
+    // tidak bisa menebak kode lewat browser (CSRF / DNS rebinding).
+    let host = headers.get("host").map(String::as_str).unwrap_or("");
+    let host_name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    let loopback_host = matches!(host_name, "127.0.0.1" | "localhost" | "[::1]");
+    if headers.contains_key("origin") || !loopback_host {
+      let _ = write_http_response(&mut stream, "403 Forbidden", r#"{"ok":false,"error":"browser_or_remote_request"}"#).await;
+      return Ok(());
+    }
+    let code = serde_json::from_slice::<Value>(&body)
+      .ok()
+      .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_string))
+      .unwrap_or_default();
+    let (status, payload) = match redeem_mcp_pairing(&code, crate::storage::now_ms()) {
+      Ok(()) if !expected_token.is_empty() => ("200 OK", json!({ "ok": true, "token": expected_token })),
+      Ok(()) => ("503 Service Unavailable", json!({ "ok": false, "error": "no_token" })),
+      Err(reason) => ("403 Forbidden", json!({ "ok": false, "error": reason })),
+    };
+    let _ = write_http_response(&mut stream, status, &payload.to_string()).await;
+    return Ok(());
+  }
   let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
   let presented_token = auth_header
     .strip_prefix("Bearer ")
@@ -926,5 +996,26 @@ mod tests {
     let list = desktop_tools_to_mcp_list();
     assert!(list.iter().any(|t| t["name"] == "desktop_browser"));
     assert!(list.iter().any(|t| t["inputSchema"]["type"] == "object"));
+  }
+}
+
+#[cfg(test)]
+mod sinaps_pairing_tests {
+  use super::*;
+
+  #[test]
+  fn pairing_is_single_use_and_limited() {
+    let (code, exp) = start_mcp_pairing();
+    assert_eq!(code.len(), 6);
+    assert!(redeem_mcp_pairing("000000x", exp - 1).is_err());
+    assert!(redeem_mcp_pairing(&code, exp - 1).is_ok());
+    assert_eq!(redeem_mcp_pairing(&code, exp - 1), Err("no_active_pairing"));
+    let (code2, exp2) = start_mcp_pairing();
+    assert_eq!(redeem_mcp_pairing(&code2, exp2 + 1), Err("pairing_expired"));
+    let (code3, exp3) = start_mcp_pairing();
+    for _ in 0..5 {
+      let _ = redeem_mcp_pairing("bad", exp3 - 1);
+    }
+    assert_eq!(redeem_mcp_pairing(&code3, exp3 - 1), Err("no_active_pairing"));
   }
 }

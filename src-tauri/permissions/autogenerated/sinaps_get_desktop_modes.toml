@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sinaps-get-desktop-modes"
+description = "Enables the sinaps_get_desktop_modes command without any pre-configured scope."
+commands.allow = ["sinaps_get_desktop_modes"]
+
+[[permission]]
+identifier = "deny-sinaps-get-desktop-modes"
+description = "Denies the sinaps_get_desktop_modes command without any pre-configured scope."
+commands.deny = ["sinaps_get_desktop_modes"]

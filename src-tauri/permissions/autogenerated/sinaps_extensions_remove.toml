@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sinaps-extensions-remove"
+description = "Enables the sinaps_extensions_remove command without any pre-configured scope."
+commands.allow = ["sinaps_extensions_remove"]
+
+[[permission]]
+identifier = "deny-sinaps-extensions-remove"
+description = "Denies the sinaps_extensions_remove command without any pre-configured scope."
+commands.deny = ["sinaps_extensions_remove"]

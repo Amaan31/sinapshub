@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sinaps_accessibility_label">Sinaps Hub – ambil alih HP</string>
+    <string name="sinaps_accessibility_description">Mengizinkan Sinaps Hub mengetuk, mengetik, kembali/beranda, dan membaca teks layar HP ini. Setiap aksi dari agen AI harus kamu setujui dulu lewat kartu persetujuan di Hub. Layanan tidak memantau layar di latar belakang dan tidak membaca kolom kata sandi. Matikan kapan saja di Pengaturan › Aksesibilitas.</string>
+</resources>

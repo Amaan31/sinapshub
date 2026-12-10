@@ -7,10 +7,20 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- Sinaps Hub: gelembung mengambang (overlay + layanan latar depan). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <application android:networkSecurityConfig="@xml/maam_network_security_config">
+    <!-- Sinaps Hub: allowBackup=false + aturan ekstraksi data supaya cookie/sesi akun tidak keluar lewat backup. -->
+    <application
+        android:networkSecurityConfig="@xml/maam_network_security_config"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/sinaps_backup_rules"
+        android:dataExtractionRules="@xml/sinaps_data_extraction_rules">
         <provider
             android:name="id.amaan.sinapshub.AccountDownloadFileProvider"
             android:authorities="${applicationId}.downloadprovider"
@@ -25,6 +35,26 @@
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
+        <service
+            android:name="id.amaan.sinapshub.SinapsBubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating bubble that opens Sinaps Hub and shows pending approvals" />
+        </service>
+        <service
+            android:name="id.amaan.sinapshub.SinapsAccessibilityService"
+            android:exported="false"
+            android:label="@string/sinaps_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/sinaps_accessibility_service" />
+        </service>
         <activity
             android:name="id.amaan.sinapshub.QrScannerActivity"
             android:configChanges="orientation|keyboardHidden|screenSize"

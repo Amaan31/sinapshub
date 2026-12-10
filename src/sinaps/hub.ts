@@ -11,6 +11,7 @@ import type {
   AiReplyNotificationPayload,
   DirectApprovalRequest,
   GroupChatMessage,
+  GroupChatRecord,
   LocalMcpStatus,
   ManagerSnapshot,
 } from "../types";
@@ -198,6 +199,20 @@ const officeServer: OfficeServer = Object.assign(
 );
 const roomSummaries: Record<string, RoomSummary> = loadJson("roomSummaries", {});
 let decisions: Decision[] = loadJson("decisions", []);
+// Kantor lengkap: reaksi (disimpan di perangkat ini), Pustaka, akun pembangun agen untuk bel.
+const REACTIONS = ["👍", "✅", "❗", "❓"] as const;
+const reactions: Record<string, string[]> = loadJson("reactions", {});
+interface LibraryItem {
+  id: string;
+  title: string;
+  body: string;
+  tags: string;
+  at: number;
+}
+let library: LibraryItem[] = loadJson("library", []);
+const officePrefs: { builder: string } = Object.assign({ builder: "" }, loadJson<Partial<{ builder: string }>>("officePrefs", {}));
+const roomSearch: Record<string, string> = {};
+let librarySearch = "";
 let devices: SavedDevice[] = loadJson("devices", []);
 const lastActive: Record<string, number> = loadJson("lastActive", {});
 const tokenRefreshAt: Record<string, number> = loadJson("tokenRefreshAt", {});
@@ -224,7 +239,7 @@ let page: Page = "home";
 let open = false;
 let flash = "";
 let busy = "";
-let officeTab: "rooms" | "tasks" | "review" | "server" = "rooms";
+let officeTab: "rooms" | "tasks" | "review" | "library" | "server" = "rooms";
 let broadcastStatus: Record<string, string> = {};
 let broadcastRunning = false;
 let wakeStatus = "";
@@ -441,8 +456,9 @@ function unreadCount(): number {
 }
 
 function updateBadge(): void {
+  syncBubbleBadge(unreadCount() + pendingApprovals().length + phoneRequests.length);
   document.querySelectorAll<HTMLElement>("[data-sinaps-badge]").forEach((el) => {
-    const n = unreadCount() + pendingApprovals().length;
+    const n = unreadCount() + pendingApprovals().length + phoneRequests.length;
     const text = n > 0 ? String(Math.min(n, 99)) : "";
     if (el.textContent !== text) el.textContent = text;
     if (el.hidden !== (n === 0)) el.hidden = n === 0;
@@ -540,7 +556,9 @@ type ApprovalCategory = "sensitive" | "run" | "write" | "read";
 
 function categorize(req: DirectApprovalRequest): ApprovalCategory {
   const text = `${req.summary} ${req.displayHint ?? ""}`;
-  if (req.inputMode === "password" || SENSITIVE_RE.test(text)) return "sensitive";
+  // Aksi komputer (termasuk yang dikirim dari HP ke PC lewat sinkron) selalu dianggap sensitif:
+  // tidak pernah disetujui otomatis dan selalu minta PIN.
+  if (req.provider === "desktop" || req.inputMode === "password" || SENSITIVE_RE.test(text)) return "sensitive";
   if (RUN_RE.test(text)) return "run";
   if (WRITE_RE.test(text)) return "write";
   return "read";
@@ -699,8 +717,10 @@ let snapshotSink: ((s: ManagerSnapshot) => void) | null = null;
 function onSnapshot(next: ManagerSnapshot, fromBackendEvent = false): void {
   diffForNotifications(next);
   snap = next;
+  if (desktopModes === null && next.platform === "android") void loadDesktopModes();
   if (!fromBackendEvent) snapshotSink?.(next);
   const repliesChanged = checkPendingReplies();
+  scanPhoneRequests();
   runAutoApprove();
   runAutoSwitch();
   updateBadge();
@@ -851,7 +871,10 @@ function avatarHtml(a: AccountRecord): string {
   const initial = Array.from(a.alias || "#")[0]?.toUpperCase() ?? "#";
   const override = avatarOverrideUrl(a);
   const url = override ?? a.avatarUrl;
-  return `<div class="sx-av">${url ? `<img class="sinaps-av-img" src="${escapeHtml(url)}" alt="" />` : `<span>${escapeHtml(initial)}</span>`}</div>`;
+  // Avatar bergerak asli dari akun dipakai hanya kalau pengguna tidak memasang avatar sendiri.
+  const video = override ? "" : (avatarVideos[`acc:${a.providerId}:${a.uuid}`] ?? "");
+  const vidAttr = video ? ` data-av-video="${escapeHtml(video)}"` : "";
+  return `<div class="sx-av">${url ? `<img class="sinaps-av-img" src="${escapeHtml(url)}" alt=""${vidAttr} />` : `<span>${escapeHtml(initial)}</span>`}</div>`;
 }
 
 function pageAccounts(): string {
@@ -881,6 +904,7 @@ function pageAccounts(): string {
         <label class="sx-field"><span>${tHtml("Role label")}</span><input data-meta="role" data-key="${key}" value="${escapeHtml(m.role ?? "")}" maxlength="40" placeholder="${tHtml("e.g. Researcher")}"/></label>
         ${checkbox(`emp-${key}`, Boolean(m.employee), t("Employee mode (this account can receive coded tasks on the Office board)"), `data-meta="employee" data-key="${key}"`)}
         <label class="sx-field"><span>${tHtml("Account memory")}</span><textarea data-meta="memory" data-key="${key}" rows="2" maxlength="4000" placeholder="${tHtml("Facts this account should always know")}">${escapeHtml(m.memory ?? "")}</textarea></label>
+        ${desktopControlsHtml(a, key)}
         <div class="sx-row">
           <button class="sx-btn" data-act="open-acc" data-key="${key}">${tHtml("Open")}</button>
           <button class="sx-btn" data-act="rename" data-key="${key}">${tHtml("Rename")}</button>
@@ -989,11 +1013,11 @@ function pageNotify(): string {
 
 function pageApprovals(): string {
   const list = pendingApprovals();
-  const cards = list
+  const cards = phoneRequestCards() + list
     .map((p, i) => {
       const cat = categorize(p.req);
       return `<div class="sx-approval">
-        <div class="sx-note-t">${escapeHtml(p.acc ? accLabel(p.acc) : (p.groupName ?? ""))} <span class="sx-tag ${cat === "sensitive" ? "bad" : ""}">${tHtml(cat === "sensitive" ? "Sensitive" : cat === "run" ? "Run" : cat === "write" ? "Write" : "Read")}</span></div>
+        <div class="sx-note-t">${escapeHtml(p.acc ? accLabel(p.acc) : (p.groupName ?? ""))} ${p.req.provider === "desktop" ? `<span class="sx-tag bad">${tHtml("Computer · PIN")}</span>` : ""} <span class="sx-tag ${cat === "sensitive" ? "bad" : ""}">${tHtml(cat === "sensitive" ? "Sensitive" : cat === "run" ? "Run" : cat === "write" ? "Write" : "Read")}</span></div>
         <div class="sx-note-b">${escapeHtml(p.req.summary)}</div>
         <div class="sx-row">${p.req.options
           .map(
@@ -1046,6 +1070,7 @@ function pageOffice(): string {
     ["rooms", "Division rooms"],
     ["tasks", "Task board"],
     ["review", "Review room"],
+    ["library", "Library"],
     ["server", "Server & safeguards"],
   ];
   const head = `<div class="sx-tabs">${tabs
@@ -1054,6 +1079,7 @@ function pageOffice(): string {
   if (officeTab === "rooms") return head + officeRooms();
   if (officeTab === "tasks") return head + officeTasks();
   if (officeTab === "review") return head + officeReview();
+  if (officeTab === "library") return head + officeLibrary();
   return head + officeServerPage();
 }
 
@@ -1063,16 +1089,21 @@ function officeRooms(): string {
   const roomCards = rooms
     .map((g) => {
       const platforms = Array.from(new Set(g.members.map((m) => providerName(m.providerId)))).join(", ");
-      const last = g.messages.slice(-3);
+      const q = (roomSearch[g.id] ?? "").trim().toLowerCase();
+      const last = q
+        ? g.messages.filter((m) => m.content.toLowerCase().includes(q) || (m.senderName ?? "").toLowerCase().includes(q)).slice(-30)
+        : g.messages.slice(-8);
       const sum = roomSummaries[g.id];
       const waiting = pendingReplies.some((p) => p.kind === "summary" && p.ref === g.id);
       const gid = escapeHtml(g.id);
       return `<article class="sx-card">
         <h3 class="sx-h">${escapeHtml(g.name)} <span class="sx-muted">· ${g.members.length} ${tHtml("members")} · ${escapeHtml(platforms)}</span></h3>
-        <div class="sx-room-log">${last
-          .map((m) => `<div><b>${escapeHtml(m.senderName || m.role)}</b>: ${escapeHtml(m.content.slice(0, 240))}</div>`)
-          .join("") || `<div class="sx-muted">${tHtml("No messages yet")}</div>`}</div>
-        <div class="sx-row"><input id="room-msg-${gid}" class="sx-input" maxlength="8000" placeholder="${tHtml("Message to the room")}"/><button class="sx-btn sx-primary" data-act="room-send" data-gid="${gid}">${tHtml("Send")}</button></div>
+        <div class="sx-members">${g.members.map((mk) => memberChip(mk, gid)).join("")}</div>
+        <input class="sx-input" data-room-search="${gid}" value="${escapeHtml(roomSearch[g.id] ?? "")}" maxlength="80" placeholder="${tHtml("Search messages in this room")}"/>
+        ${q ? `<p class="sx-muted">${tHtml("{0} matching messages", last.length)}</p>` : ""}
+        <div class="sx-room-log">${last.map((m) => roomMessageHtml(m)).join("") || `<div class="sx-muted">${q ? tHtml("Nothing found") : tHtml("No messages yet")}</div>`}</div>
+        <div class="sx-row"><input id="room-msg-${gid}" class="sx-input" maxlength="8000" placeholder="${tHtml("Message to the room (type @name to send only to that member)")}"/><button class="sx-btn sx-primary" data-act="room-send" data-gid="${gid}">${tHtml("Send")}</button></div>
+        <div class="sx-row"><input id="room-bell-${gid}" class="sx-input" maxlength="1000" placeholder="${tHtml("What should the agent builder fix or add? (optional)")}"/><button class="sx-btn" data-act="room-bell" data-gid="${gid}">${tHtml("Ring the agent builder")}</button></div>
         <h4 class="sx-sub">${tHtml("Running summary")}</h4>
         <p class="sx-pre">${sum ? escapeHtml(sum.text) : `<span class="sx-muted">${tHtml("No summary yet")}</span>`}</p>
         ${sum ? `<p class="sx-muted">${tHtml("Updated")} ${escapeHtml(fmtTime(sum.at))}</p>` : ""}
@@ -1096,6 +1127,78 @@ function officeRooms(): string {
        <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create room")}</button></div>`
     )}
     ${roomCards || `<div class="sx-empty">${tHtml("No rooms yet")}</div>`}`;
+}
+
+function memberStatus(a: AccountRecord | undefined): { cls: string; label: string } {
+  if (!a || !isLoggedIn(a)) return { cls: "off", label: t("Offline") };
+  const warm = snap?.warmAccounts.some((w) => k(w) === k(a));
+  return warm ? { cls: "ok", label: t("Online") } : { cls: "idle", label: t("Sleeping") };
+}
+
+function mentionName(a: AccountRecord): string {
+  return (a.alias || a.uuid.slice(0, 8)).replace(/\s+/g, "_");
+}
+
+function memberChip(mk: AccountKey, gid: string): string {
+  const a = findAcc(k(mk));
+  const st = memberStatus(a);
+  const seen = a ? computeLastActive(a) : 0;
+  const name = a ? mentionName(a) : mk.uuid.slice(0, 8);
+  return `<button class="sx-chip" data-act="room-mention" data-gid="${gid}" data-name="${escapeHtml(name)}" title="${escapeHtml(`${st.label} · ${t("Last seen")} ${fmtTime(seen)}`)}"><span class="sx-dot ${st.cls}"></span>${escapeHtml(a ? accLabel(a) : name)}</button>`;
+}
+
+function roomMessageHtml(m: GroupChatMessage): string {
+  const mine = reactions[m.id] ?? [];
+  const btns = REACTIONS.map(
+    (r) => `<button class="sx-react ${mine.includes(r) ? "is-on" : ""}" data-act="react" data-id="${escapeHtml(m.id)}" data-r="${r}" aria-pressed="${mine.includes(r)}">${r}</button>`,
+  ).join("");
+  return `<div class="sx-msg"><div><b>${escapeHtml(m.senderName || m.role)}</b> <span class="sx-muted">${escapeHtml(fmtTime(m.createdAtMs))}</span>: ${escapeHtml(m.content.slice(0, 400))}</div><div class="sx-reacts">${btns}</div></div>`;
+}
+
+/** Ambil anggota yang disebut dengan @nama (nama = alias, spasi jadi "_"). */
+function parseMentions(g: GroupChatRecord, text: string): AccountKey[] {
+  const names = new Set(Array.from(text.matchAll(/@([^\s@,.:;!?]+)/g), (x) => x[1].toLowerCase()));
+  if (names.size === 0) return [];
+  return g.members.filter((mk) => {
+    const a = findAcc(k(mk));
+    return a ? names.has(mentionName(a).toLowerCase()) : false;
+  });
+}
+
+function officeLibrary(): string {
+  const q = librarySearch.trim().toLowerCase();
+  const items = library.filter((x) => !q || `${x.title} ${x.body} ${x.tags}`.toLowerCase().includes(q));
+  const rooms = snap?.groupChats ?? [];
+  const roomSel = (id: string) =>
+    `<select id="lib-room-${id}" class="sx-select"><option value="">${tHtml("Choose room")}</option>${rooms
+      .map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)}</option>`)
+      .join("")}</select>`;
+  const signed = accounts().filter(isLoggedIn);
+  return `
+    ${card(
+      t("Library"),
+      `<p class="sx-muted">${tHtml("Shared references for the office: guides, prompts, links, brand rules. Saved on this device and can be sent to a room.")}</p>
+       <input id="lib-title" class="sx-input" maxlength="120" placeholder="${tHtml("Title")}"/>
+       <textarea id="lib-body" class="sx-textarea" rows="4" maxlength="20000" placeholder="${tHtml("Content or link")}"></textarea>
+       <input id="lib-tags" class="sx-input" maxlength="120" placeholder="${tHtml("Tags (comma separated)")}"/>
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="lib-add">${tHtml("Save")}</button></div>`,
+    )}
+    ${card(
+      t("Agent builder"),
+      `<p class="sx-muted">${tHtml("The account that is called when someone rings the agent builder bell in a room.")}</p>
+       <div class="sx-row">${accountSelect("office-builder", signed, officePrefs.builder)}</div>`,
+    )}
+    <input class="sx-input" data-lib-search="1" value="${escapeHtml(librarySearch)}" maxlength="80" placeholder="${tHtml("Search the library")}"/>
+    ${items
+      .map((x) => {
+        const id = escapeHtml(x.id);
+        return `<article class="sx-note">
+          <div class="sx-note-t">${escapeHtml(x.title)} ${x.tags ? `<span class="sx-tag">${escapeHtml(x.tags)}</span>` : ""}</div>
+          <div class="sx-pre">${escapeHtml(x.body.slice(0, 2000))}</div>
+          <div class="sx-row">${roomSel(id)}<button class="sx-btn" data-act="lib-send" data-id="${id}">${tHtml("Send to room")}</button><button class="sx-btn sx-danger" data-act="lib-del" data-id="${id}">${tHtml("Delete")}</button></div>
+        </article>`;
+      })
+      .join("") || `<div class="sx-empty">${q ? tHtml("Nothing found") : tHtml("The library is empty")}</div>`}`;
 }
 
 function officeTasks(): string {
@@ -1360,6 +1463,9 @@ function pageDevices(): string {
       t("Cloud machines (your own keys)"),
       `${vaultUnlocked() ? "" : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}${cloud}`
     )}
+    ${phoneCard()}
+    ${rumahCard()}
+    ${extensionsCard()}
     ${card(
       t("Google Colab"),
       `<p class="sx-muted">${tHtml("Opens Colab as its own isolated site with a separate login.")}</p>
@@ -1399,8 +1505,9 @@ function pageSecurity(): string {
       `${mcp
         ? `<p>${mcp.supported ? (mcp.running ? tHtml("Running on port {0}", mcp.port) : tHtml("Not running")) : tHtml("Not supported on this device")}</p>${mcp.lastError ? `<p class="sx-bad">${escapeHtml(mcp.lastError)}</p>` : ""}`
         : `<div class="sx-row"><button class="sx-btn" data-act="mcp-status">${tHtml("Check status")}</button></div>`}
-       <p class="sx-muted">${tHtml("Pairing with a 6-digit code is not built yet. The local MCP uses its token from Settings.")}</p>`
-    )}`;
+       ${mcpPairingHtml()}`
+    )}
+    ${card(t("Signed updater"), updaterSignatureHtml())}`;
 }
 
 // ======================= Editor avatar & import cookie =======================
@@ -1859,6 +1966,91 @@ async function onClick(ev: Event): Promise<void> {
       });
       return;
     }
+    case "phone-status":
+      await guard("phone", refreshPhoneStatus);
+      return;
+    case "phone-overlay":
+      await guard("phone", async () => {
+        phoneStatus = await invoke<PhoneStatus>("sinaps_phone_control", { op: "openOverlaySettings" });
+      });
+      return;
+    case "phone-a11y":
+      await guard("phone", async () => {
+        phoneStatus = await invoke<PhoneStatus>("sinaps_phone_control", { op: "openAccessibilitySettings" });
+      });
+      return;
+    case "phone-bubble-on":
+      await guard("phone", async () => {
+        lastBubbleBadge = -1;
+        phoneStatus = await invoke<PhoneStatus>("sinaps_phone_control", {
+          op: "bubbleStart",
+          badge: unreadCount() + pendingApprovals().length + phoneRequests.length,
+        });
+      });
+      return;
+    case "phone-bubble-off":
+      await guard("phone", async () => {
+        phoneStatus = await invoke<PhoneStatus>("sinaps_phone_control", { op: "bubbleStop" });
+      });
+      return;
+    case "phone-approve": {
+      const r = phoneRequests.find((x) => x.id === id);
+      if (!r) return;
+      if (!(await askPin(phoneActionLabel(r)))) return;
+      await guard("phone", () => decidePhoneRequest(id, true));
+      return;
+    }
+    case "phone-deny":
+      await guard("phone", () => decidePhoneRequest(id, false));
+      return;
+    case "mcp-pair-start":
+      await guard("mcp-pair", async () => {
+        mcpPairing = await invoke<{ code: string; expiresAtMs: number; pairUrl: string; endpoint: string }>("sinaps_mcp_pairing", { op: "start" });
+      });
+      return;
+    case "mcp-pair-cancel":
+      await guard("mcp-pair", async () => {
+        await invoke("sinaps_mcp_pairing", { op: "cancel" });
+        mcpPairing = null;
+      });
+      return;
+    case "rumah-key": {
+      if (!vaultUnlocked()) {
+        page = "security";
+        setFlash(t("Unlock the vault first"));
+        return;
+      }
+      const value = window.prompt(t("Paste your Rumah Amaan AI key"))?.trim();
+      if (value === undefined) return;
+      await guard("vault", () => vaultSet("rumah.key", value || null));
+      return;
+    }
+    case "rumah-ask": {
+      const q = val("rumah-q").trim();
+      if (!q) return;
+      await guard("rumah-ask", () => rumahAsk(q, val("rumah-acc")));
+      return;
+    }
+    case "ext-load":
+      await guard("ext", async () => {
+        extStatus = await invoke<ExtStatus>("sinaps_extensions_status");
+      });
+      return;
+    case "ext-add":
+      await guard("ext", async () => {
+        const res = await invoke<ExtStatus | null>("sinaps_extensions_install");
+        if (res) {
+          extStatus = res;
+          setFlash(t("Extension added. Reopen Sinaps Hub to load it."));
+        }
+      });
+      return;
+    case "ext-del":
+      if (!window.confirm(t("Delete this extension?"))) return;
+      await guard("ext", async () => {
+        extStatus = await invoke<ExtStatus>("sinaps_extensions_remove", { folder: id });
+      });
+      return;
     case "resource":
       await guard("res", async () => {
         const r = await invoke<{
@@ -1915,7 +2107,12 @@ async function onClick(ev: Event): Promise<void> {
     case "approve": {
       const p = pendingApprovals()[Number(btn.dataset.idx)];
       if (!p) return;
-      if (btn.dataset.sensitive === "1" && settings.pinForSensitive && !(await askPin(p.req.summary))) return;
+      const isComputer = p.req.provider === "desktop";
+      if (isComputer && !hasPin()) {
+        setFlash(t("Set a 6-digit PIN in Security first: computer actions always need the PIN."));
+        return;
+      }
+      if (btn.dataset.sensitive === "1" && (settings.pinForSensitive || isComputer) && !(await askPin(p.req.summary))) return;
       await guard("approve", () => resolveApproval(p, btn.dataset.decision ?? "", false));
       return;
     }
@@ -1933,9 +2130,95 @@ async function onClick(ev: Event): Promise<void> {
       const gid = btn.dataset.gid ?? "";
       const text = val(`room-msg-${gid}`).trim();
       if (!text) return;
+      const g = snap?.groupChats.find((x) => x.id === gid);
+      const targets = g ? parseMentions(g, text) : [];
       await guard("room-send", async () => {
         applySnapshot(
-          await invoke("send_group_message", { groupId: gid, content: text, targetMembers: null, autoChannels: null, replyToId: null })
+          await invoke("send_group_message", {
+            groupId: gid,
+            content: text,
+            targetMembers: targets.length ? targets : null,
+            autoChannels: null,
+            replyToId: null,
+          })
+        );
+      });
+      return;
+    }
+    case "room-mention": {
+      const gid = btn.dataset.gid ?? "";
+      const input = document.getElementById(`room-msg-${gid}`) as HTMLInputElement | null;
+      if (input) {
+        const add = `@${btn.dataset.name ?? ""} `;
+        input.value = input.value && !input.value.endsWith(" ") ? `${input.value} ${add}` : `${input.value}${add}`;
+        input.focus();
+      }
+      return;
+    }
+    case "react": {
+      const r = btn.dataset.r ?? "";
+      if (!id || !r) return;
+      const cur = reactions[id] ?? [];
+      reactions[id] = cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r];
+      if (reactions[id].length === 0) delete reactions[id];
+      saveJson("reactions", reactions);
+      render();
+      return;
+    }
+    case "room-bell": {
+      const gid = btn.dataset.gid ?? "";
+      const g = snap?.groupChats.find((x) => x.id === gid);
+      if (!g) return;
+      if (!officePrefs.builder) {
+        officeTab = "library";
+        setFlash(t("Choose the agent builder account in Office › Library first"));
+        return;
+      }
+      const builder = accFromKey(officePrefs.builder);
+      const note = val(`room-bell-${gid}`).trim();
+      const members = g.members.map((mk) => { const a = findAcc(k(mk)); return a ? `${accLabel(a)} (${providerName(a.providerId)})` : mk.uuid; }).join(", ");
+      const transcript = g.messages.slice(-15).map((m) => `${m.senderName || m.role}: ${m.content.slice(0, 600)}`).join("\n");
+      const prompt = `${t("Agent builder bell from the room \"{0}\".", g.name)}\n${t("Members")}: ${members}\n${note ? `${t("Request")}: ${note}\n` : ""}\n${t("Recent messages:")}\n${transcript || t("(none)")}\n\n${t("Suggest which agent to add or fix, with its role, instructions and the steps to build it.")}`;
+      await guard("bell", async () => {
+        await sendTo(builder, prompt);
+        setFlash(t("The agent builder was called. The reply appears in that account's chat."));
+      });
+      return;
+    }
+    case "lib-add": {
+      const title = val("lib-title").trim();
+      const body = val("lib-body").trim();
+      if (!title || !body) {
+        setFlash(t("Fill in the title and content"));
+        return;
+      }
+      library.unshift({ id: `lib-${Date.now().toString(36)}`, title, body, tags: val("lib-tags").trim(), at: Date.now() });
+      saveJson("library", library);
+      render();
+      return;
+    }
+    case "lib-del":
+      if (!window.confirm(t("Delete this item?"))) return;
+      library = library.filter((x) => x.id !== id);
+      saveJson("library", library);
+      render();
+      return;
+    case "lib-send": {
+      const item = library.find((x) => x.id === id);
+      const gid = val(`lib-room-${id}`);
+      if (!item || !gid) {
+        setFlash(t("Choose room"));
+        return;
+      }
+      await guard("lib-send", async () => {
+        applySnapshot(
+          await invoke("send_group_message", {
+            groupId: gid,
+            content: `[${t("Library")}] ${item.title}\n\n${item.body}`,
+            targetMembers: null,
+            autoChannels: null,
+            replyToId: null,
+          })
         );
       });
       return;
@@ -2236,6 +2519,31 @@ async function onChange(ev: Event): Promise<void> {
     persist();
     return;
   }
+  if (el.dataset.roomSearch) {
+    roomSearch[el.dataset.roomSearch] = el.value.slice(0, 80);
+    render();
+    return;
+  }
+  if (el.dataset.libSearch) {
+    librarySearch = el.value.slice(0, 80);
+    render();
+    return;
+  }
+  if (el.id === "office-builder") {
+    officePrefs.builder = el.value;
+    saveJson("officePrefs", officePrefs);
+    return;
+  }
+  if (el.dataset.desk) {
+    const acc = accFromKey(el.dataset.desk);
+    const mode = el.value === "on" || el.value === "off" ? el.value : "default";
+    await setDesktopMode(acc.providerId, acc.uuid, mode).catch((e) => setFlash(errText(e)));
+    return;
+  }
+  if (el.dataset.desksite) {
+    await setDesktopMode(el.dataset.desksite, null, el.checked ? "on" : "off").catch((e) => setFlash(errText(e)));
+    return;
+  }
   if (el.dataset.aa && key) {
     const m = meta(accFromKey(key));
     const rule = m.autoApprove ?? { enabled: false, read: true, write: false, run: false };
@@ -2261,7 +2569,20 @@ async function onChange(ev: Event): Promise<void> {
     }
     return;
   }
+  if (el.dataset.phoneAllow) {
+    const key = el.dataset.phoneAllow;
+    if (el.checked) phonePrefs.allowed[key] = Date.now();
+    else delete phonePrefs.allowed[key];
+    saveJson("phonePrefs", phonePrefs);
+    render();
+    return;
+  }
   switch (el.id) {
+    case "ext-enabled":
+      await guard("ext", async () => {
+        extStatus = await invoke<ExtStatus>("sinaps_extensions_set_enabled", { enabled: el.checked });
+      });
+      return;
     case "set-autoswitch":
       settings.autoSwitchOnQuota = el.checked;
       persist();
@@ -2304,12 +2625,355 @@ async function onChange(ev: Event): Promise<void> {
   }
 }
 
+// ======================= Ekstensi Chrome (PC Windows) =======================
+type ExtStatus = {
+  supported: boolean;
+  enabledNow: boolean;
+  enabledNextStart: boolean;
+  restartNeeded: boolean;
+  dir: string;
+  extensions: Array<{ folder: string; name: string; version: string; manifestVersion: number }>;
+};
+let extStatus: ExtStatus | null = null;
+
+function extensionsCard(): string {
+  const plat = snap?.platform ?? "";
+  if (plat === "android" || plat === "ios") return "";
+  if (plat !== "windows") {
+    return card(t("Chrome extensions"), `<p class="sx-muted">${tHtml("Chrome extensions only work in the Windows (PC) version, through WebView2.")}</p>`);
+  }
+  if (!extStatus) {
+    return card(
+      t("Chrome extensions"),
+      `<div class="sx-row"><button class="sx-btn" data-act="ext-load">${tHtml("Show extensions")}</button></div>`,
+    );
+  }
+  const st = extStatus;
+  const list = st.extensions.length
+    ? `<ul class="sx-list">${st.extensions
+        .map(
+          (e) =>
+            `<li>${escapeHtml(e.name)} <span class="sx-muted">${escapeHtml(e.version)} · MV${e.manifestVersion}</span> <button class="sx-link" data-act="ext-del" data-id="${escapeHtml(e.folder)}">${tHtml("Delete")}</button></li>`,
+        )
+        .join("")}</ul>`
+    : `<div class="sx-empty">${tHtml("No extensions yet.")}</div>`;
+  return card(
+    t("Chrome extensions"),
+    `<p class="sx-muted">${tHtml("Unpacked Chrome extensions (a folder with manifest.json) for every account page. Changes apply after the app is reopened.")}</p>
+     ${checkbox("ext-enabled", st.enabledNextStart, t("Turn on Chrome extensions"))}
+     ${st.restartNeeded ? `<p class="sx-warn-text">${tHtml("Reopen Sinaps Hub to apply this change.")}</p>` : ""}
+     ${list}
+     <div class="sx-row"><button class="sx-btn" data-act="ext-add" ${busy === "ext" ? "disabled" : ""}>${tHtml("Add extension folder")}</button></div>
+     <p class="sx-muted">${tHtml("Folder")}: <code>${escapeHtml(st.dir)}</code></p>`,
+  );
+}
+
+// ======================= Mode desktop (Android) =======================
+// Disimpan di sisi Kotlin (SharedPreferences "sinaps_desktop_mode") agar WebView akun bisa
+// membacanya saat dibuka. Kunci: "acc:<providerId>:<uuid>" dan "site:<providerId>".
+let desktopModes: Record<string, boolean> | null = null;
+let avatarVideos: Record<string, string> = {};
+
+function isAndroid(): boolean {
+  return snap?.platform === "android";
+}
+
+let desktopModesLoading = false;
+async function loadDesktopModes(): Promise<void> {
+  if (!isAndroid() || desktopModesLoading) return;
+  desktopModesLoading = true;
+  try {
+    const res = await invoke<{ modes: Record<string, boolean>; avatarVideos?: Record<string, string> }>("sinaps_get_desktop_modes");
+    desktopModes = res.modes ?? {};
+    avatarVideos = res.avatarVideos ?? {};
+    if (open) render();
+  } catch {
+    desktopModes = {};
+  } finally {
+    desktopModesLoading = false;
+  }
+}
+
+function desktopControlsHtml(a: AccountRecord, key: string): string {
+  if (!isAndroid()) return "";
+  const modes = desktopModes ?? {};
+  const accKey = `acc:${a.providerId}:${a.uuid}`;
+  const siteOn = Boolean(modes[`site:${a.providerId}`]);
+  const cur = accKey in modes ? (modes[accKey] ? "on" : "off") : "default";
+  const opt = (v: string, label: string) => `<option value="${v}" ${cur === v ? "selected" : ""}>${escapeHtml(label)}</option>`;
+  return `<label class="sx-field"><span>${tHtml("Site view")}</span><select class="sx-input" data-desk="${key}">
+      ${opt("default", `${t("Follow site default")} (${siteOn ? t("Desktop") : t("Mobile")})`)}
+      ${opt("on", t("Desktop"))}
+      ${opt("off", t("Mobile"))}
+    </select></label>
+    ${checkbox(`desksite-${key}`, siteOn, t("Desktop view by default for every account of this site"), `data-desksite="${escapeHtml(a.providerId)}"`)}`;
+}
+
+async function setDesktopMode(providerId: string, uuid: string | null, mode: "on" | "off" | "default"): Promise<void> {
+  const res = await invoke<{ modes: Record<string, boolean> }>("sinaps_set_desktop_mode", { providerId, uuid, mode });
+  desktopModes = res.modes ?? {};
+  render();
+}
+
+
+// ======================= Gelembung mengambang & ambil alih HP (Android) =======================
+// Agen yang DIIZINKAN boleh meminta aksi HP dengan blok ```sinaps-phone {"action":"tap","x":540,"y":1200}```
+// di balasannya. Hub mengubahnya jadi kartu persetujuan; aksi baru jalan setelah pengguna setuju (+PIN
+// kalau sudah dipasang). Hasil (termasuk teks layar untuk "read") dikirim balik ke akun itu.
+interface PhoneStatus {
+  overlayAllowed: boolean;
+  bubbleRunning: boolean;
+  accessibilityOn: boolean;
+}
+interface PhoneRequest {
+  id: string;
+  acc: AccountKey;
+  action: string;
+  x: number;
+  y: number;
+  text: string;
+  msgId: string;
+  at: number;
+}
+const PHONE_ACTIONS = ["back", "home", "recents", "notifications", "tap", "type", "read"];
+let phoneStatus: PhoneStatus | null = null;
+let phonePrefs: { allowed: Record<string, number> } = loadJson("phonePrefs", { allowed: {} });
+let phoneRequests: PhoneRequest[] = loadJson("phoneRequests", []);
+let phoneSeen: string[] = loadJson("phoneSeen", []);
+let lastBubbleBadge = -1;
+
+function phoneActionLabel(r: PhoneRequest): string {
+  switch (r.action) {
+    case "tap":
+      return t("Tap the screen at {0}, {1}", Math.round(r.x), Math.round(r.y));
+    case "type":
+      return t("Type into the focused field: \"{0}\"", r.text.slice(0, 200));
+    case "read":
+      return t("Read the text on the screen and send it to this account");
+    case "back":
+      return t("Press Back");
+    case "home":
+      return t("Go to the home screen");
+    case "recents":
+      return t("Open recent apps");
+    default:
+      return t("Open the notification shade");
+  }
+}
+
+function scanPhoneRequests(): void {
+  if (!isAndroid()) return;
+  const seen = new Set(phoneSeen);
+  let changed = false;
+  for (const [key, since] of Object.entries(phonePrefs.allowed)) {
+    const acc = findAcc(key);
+    if (!acc) continue;
+    for (const m of directChat(acc)?.messages ?? []) {
+      if (m.role === "user" || m.status !== "done" || m.createdAtMs < since || seen.has(m.id)) continue;
+      seen.add(m.id);
+      changed = true;
+      const re = /```sinaps-phone\s*([\s\S]*?)```/g;
+      let match: RegExpExecArray | null;
+      let count = 0;
+      while ((match = re.exec(m.content)) && count < 5) {
+        count += 1;
+        try {
+          const obj = JSON.parse(match[1]) as { action?: unknown; x?: unknown; y?: unknown; text?: unknown };
+          const action = String(obj.action ?? "");
+          if (!PHONE_ACTIONS.includes(action)) continue;
+          phoneRequests.push({
+            id: uid("ph-"),
+            acc: { providerId: acc.providerId, uuid: acc.uuid },
+            action,
+            x: Number(obj.x) || 0,
+            y: Number(obj.y) || 0,
+            text: typeof obj.text === "string" ? obj.text.slice(0, 4000) : "",
+            msgId: m.id,
+            at: Date.now(),
+          });
+          pushNotify({ kind: "approval", title: t("Phone control request"), body: accLabel(acc), providerId: acc.providerId, uuid: acc.uuid });
+        } catch {
+          /* blok tidak valid diabaikan */
+        }
+      }
+    }
+  }
+  if (changed) {
+    phoneSeen = [...seen].slice(-500);
+    saveJson("phoneSeen", phoneSeen);
+    if (phoneRequests.length > 50) phoneRequests = phoneRequests.slice(-50);
+    saveJson("phoneRequests", phoneRequests);
+  }
+}
+
+async function refreshPhoneStatus(): Promise<void> {
+  phoneStatus = await invoke<PhoneStatus>("sinaps_phone_control", { op: "bubbleStatus" });
+}
+
+function syncBubbleBadge(count: number): void {
+  if (!isAndroid() || !phoneStatus?.bubbleRunning || count === lastBubbleBadge) return;
+  lastBubbleBadge = count;
+  void invoke("sinaps_phone_control", { op: "bubbleBadge", badge: count }).catch(() => undefined);
+}
+
+async function decidePhoneRequest(id: string, approve: boolean): Promise<void> {
+  const r = phoneRequests.find((x) => x.id === id);
+  if (!r) return;
+  phoneRequests = phoneRequests.filter((x) => x.id !== id);
+  saveJson("phoneRequests", phoneRequests);
+  const acc = findAcc(k(r.acc));
+  if (!approve) {
+    approvalLog.unshift({ at: Date.now(), account: acc ? accLabel(acc) : "", summary: phoneActionLabel(r), decision: "deny", auto: false });
+    persist();
+    return;
+  }
+  const res = await invoke<{ ok: boolean; result: string }>("sinaps_phone_control", {
+    op: "phoneAction",
+    action: r.action,
+    x: r.x,
+    y: r.y,
+    text: r.text || null,
+  });
+  approvalLog.unshift({ at: Date.now(), account: acc ? accLabel(acc) : "", summary: phoneActionLabel(r), decision: res.ok ? "allow" : "failed", auto: false });
+  persist();
+  if (acc) {
+    await sendTo(r.acc, `${t("Phone action result")} (${r.action}): ${res.ok ? "OK" : t("failed")}\n${res.result}`.slice(0, 7000));
+  }
+}
+
+function phoneRequestCards(): string {
+  if (!phoneRequests.length) return "";
+  return phoneRequests
+    .map((r) => {
+      const acc = findAcc(k(r.acc));
+      return `<div class="sx-approval">
+        <div class="sx-note-t">${escapeHtml(acc ? accLabel(acc) : "?")} <span class="sx-tag bad">${tHtml("Phone control")}</span></div>
+        <div class="sx-note-b">${escapeHtml(phoneActionLabel(r))}</div>
+        ${r.action === "read" ? `<p class="sx-warn-text">${tHtml("The visible screen text (except password fields) will be sent to this account.")}</p>` : ""}
+        <div class="sx-row">
+          <button class="sx-btn sx-primary" data-act="phone-approve" data-id="${escapeHtml(r.id)}">${tHtml("Allow once")}</button>
+          <button class="sx-btn sx-danger" data-act="phone-deny" data-id="${escapeHtml(r.id)}">${tHtml("Deny")}</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+function phoneCard(): string {
+  if (!isAndroid()) return "";
+  const st = phoneStatus;
+  const statusHtml = st
+    ? `<ul class="sx-list">
+        <li>${tHtml("Display over other apps")}: <b>${st.overlayAllowed ? tHtml("allowed") : tHtml("not allowed")}</b></li>
+        <li>${tHtml("Floating bubble")}: <b>${st.bubbleRunning ? tHtml("on") : tHtml("off")}</b></li>
+        <li>${tHtml("Accessibility service")}: <b>${st.accessibilityOn ? tHtml("on") : tHtml("off")}</b></li>
+      </ul>`
+    : `<p class="sx-muted">${tHtml("Status not checked yet.")}</p>`;
+  const accs = accounts()
+    .filter(isLoggedIn)
+    .map((a) => {
+      const key = k(a);
+      return checkbox(`phone-allow-${escapeHtml(key)}`, key in phonePrefs.allowed, accLabel(a), `data-phone-allow="${escapeHtml(key)}"`);
+    })
+    .join("");
+  return card(
+    t("Floating bubble & phone control"),
+    `<p class="sx-muted">${tHtml("The bubble floats over other apps: tap to open Sinaps Hub, drag to move, long-press to close. The number shows waiting approvals and notifications.")}</p>
+     ${statusHtml}
+     <div class="sx-row">
+       <button class="sx-btn" data-act="phone-status">${tHtml("Check status")}</button>
+       ${st && !st.overlayAllowed ? `<button class="sx-btn" data-act="phone-overlay">${tHtml("Allow display over other apps")}</button>` : ""}
+       ${st?.bubbleRunning ? `<button class="sx-btn" data-act="phone-bubble-off">${tHtml("Turn bubble off")}</button>` : `<button class="sx-btn sx-primary" data-act="phone-bubble-on">${tHtml("Turn bubble on")}</button>`}
+     </div>
+     <p class="sx-muted">${tHtml("Phone control uses Android's accessibility service. Turn on \"Sinaps Hub – ambil alih HP\" in Accessibility settings. An agent can only ask; every action waits for your approval card (and your PIN if one is set).")}</p>
+     <div class="sx-row"><button class="sx-btn" data-act="phone-a11y">${tHtml("Open accessibility settings")}</button></div>
+     <p class="sx-note-t">${tHtml("Accounts allowed to ask for phone control")}</p>
+     ${accs || `<div class="sx-empty">${tHtml("No signed-in accounts")}</div>`}
+     <p class="sx-muted">${tHtml("Tell the agent to answer with a block like:")} <code>\`\`\`sinaps-phone {"action":"read"} \`\`\`</code> · ${tHtml("actions")}: ${PHONE_ACTIONS.join(", ")}</p>`,
+  );
+}
+
+// ======================= Pairing MCP 6 digit (desktop) =======================
+let mcpPairing: { code: string; expiresAtMs: number; pairUrl: string; endpoint: string } | null = null;
+
+function mcpPairingHtml(): string {
+  const plat = snap?.platform ?? "";
+  if (plat === "android" || plat === "ios") {
+    return `<p class="sx-muted">${tHtml("The local MCP server and pairing only run in the PC version.")}</p>`;
+  }
+  const p = mcpPairing && mcpPairing.expiresAtMs > Date.now() ? mcpPairing : null;
+  return `<p class="sx-muted">${tHtml("Pair an MCP client on this computer with a 6-digit code instead of copying the long token. The code works once, for 5 minutes, with at most 5 wrong tries.")}</p>
+    ${p
+      ? `<p class="sx-pin-code"><b>${escapeHtml(p.code)}</b> <span class="sx-muted">${tHtml("valid until")} ${escapeHtml(fmtTime(p.expiresAtMs))}</span></p>
+         <div class="sx-pre">curl -X POST ${escapeHtml(p.pairUrl)} -H "Content-Type: application/json" -d '{"code":"${escapeHtml(p.code)}"}'</div>
+         <p class="sx-muted">${tHtml("The answer contains the Bearer token for")} <code>${escapeHtml(p.endpoint)}</code>.</p>
+         <div class="sx-row"><button class="sx-btn" data-act="mcp-pair-cancel">${tHtml("Cancel code")}</button></div>`
+      : `<div class="sx-row"><button class="sx-btn" data-act="mcp-pair-start">${tHtml("Create pairing code")}</button></div>`}`;
+}
+
+// ======================= Agen baca Rumah Amaan =======================
+// Memakai API Ingatan Rumah Amaan (GET /ingatan/api/recall) dengan kunci AI yang disimpan di brankas
+// sebagai "rumah.key". Tanpa kunci: "Belum diatur". Hasil hanya dikirim ke akun yang dipilih pengguna.
+const RUMAH_RECALL_URL = "https://rumah-amaan.youngsfarhan.workers.dev/ingatan/api/recall";
+let rumahResult = "";
+
+function rumahConfigured(): boolean {
+  return vaultUnlocked() && Boolean(vaultGet("rumah.key"));
+}
+
+function rumahCard(): string {
+  const opts = accounts()
+    .filter(isLoggedIn)
+    .map((a) => `<option value="${escapeHtml(k(a))}">${escapeHtml(accLabel(a))}</option>`)
+    .join("");
+  const ready = rumahConfigured();
+  return card(
+    t("Agents read Rumah Amaan"),
+    `<p>${ready ? `<span class="sx-tag ok">${tHtml("Key saved")}</span>` : `<span class="sx-tag">${tHtml("Not set up yet")}</span>`}</p>
+     <p class="sx-muted">${tHtml("Searches Rumah Amaan's Ingatan with your AI key (saved in the vault as rumah.key) and sends the result to the account you pick.")}</p>
+     ${vaultUnlocked()
+       ? `<div class="sx-row"><button class="sx-btn" data-act="rumah-key">${ready ? tHtml("Change key") : tHtml("Add key")}</button></div>`
+       : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}
+     ${ready
+       ? `<div class="sx-row"><input id="rumah-q" class="sx-input" placeholder="${tHtml("What should the agent look up?")}"/>
+          <select id="rumah-acc" class="sx-input">${opts}</select>
+          <button class="sx-btn sx-primary" data-act="rumah-ask" ${busy === "rumah-ask" ? "disabled" : ""}>${tHtml("Search and send")}</button></div>`
+       : ""}
+     ${rumahResult ? `<div class="sx-pre">${escapeHtml(rumahResult)}</div>` : ""}`,
+  );
+}
+
+async function rumahAsk(q: string, accKey: string): Promise<void> {
+  const key = vaultGet("rumah.key");
+  const acc = findAcc(accKey);
+  if (!key) throw new Error(t("Not set up yet"));
+  if (!acc) throw new Error(t("Choose an account"));
+  const url = `${RUMAH_RECALL_URL}?q=${encodeURIComponent(q)}&n=8`;
+  const res = await invoke<{ status: number; body: string }>("sinaps_http_request", {
+    request: { method: "GET", url, headers: { Authorization: `Bearer ${key}` } },
+  });
+  if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 200)}`);
+  const body = res.body.slice(0, 6000);
+  rumahResult = body;
+  await sendTo(acc, `${t("Notes from Rumah Amaan for")} "${q}":\n${body}`);
+  setFlash(t("Sent to {0}", accLabel(acc)));
+}
+
+// ======================= Updater bertanda tangan =======================
+// Saat ini pembaruan diverifikasi dengan SHA-256 dari manifest rilis GitHub (sumbernya sama dengan
+// unduhannya). Tanda tangan butuh kunci publik + langkah tanda tangan di workflow rilis, yang belum ada.
+function updaterSignatureHtml(): string {
+  return `<p><span class="sx-tag">${tHtml("Not set up yet")}</span></p>
+    <p class="sx-muted">${tHtml("Updates are now checked only with the SHA-256 listed in the GitHub release. Signature checking needs a signing key and a signing step in the release workflow; neither exists yet, so this app does not claim signed updates.")}</p>`;
+}
+
 // ======================= Buka/tutup & inisialisasi =======================
 export function openHub(target: Page = "home"): void {
   open = true;
   page = target;
   document.documentElement.classList.add("sx-open");
   render();
+  void loadDesktopModes(); // segarkan mode desktop + URL video avatar tiap Hub dibuka (Android saja)
   if (!snap) void invoke<ManagerSnapshot>("get_manager_state").then((s) => onSnapshot(s, true)).catch(() => undefined);
 }
 

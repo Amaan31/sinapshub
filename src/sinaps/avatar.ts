@@ -90,7 +90,33 @@ function reducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
+// Video avatar asli dari akun (mis. avatar Muse yang bergerak). URL dibaca WebView akun di HP dan
+// disimpan di sisi Kotlin; diputar hanya di kartu yang kelihatan. Gagal dimuat → kembali ke gambar.
+function hydrateRemoteVideos(root: ParentNode): void {
+  root.querySelectorAll<HTMLImageElement>("img[data-av-video]").forEach((img) => {
+    const url = img.dataset.avVideo ?? "";
+    if (!/^https:\/\//i.test(url) || img.dataset.sinapsVideo === "1") return;
+    img.dataset.sinapsVideo = "1";
+    const v = document.createElement("video");
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.setAttribute("playsinline", "");
+    v.preload = "metadata";
+    v.poster = img.getAttribute("src") ?? "";
+    v.className = `${img.className} sinaps-av-video`;
+    v.onerror = () => {
+      visibility.unobserve(v);
+      if (v.isConnected) v.replaceWith(img);
+    };
+    v.src = url;
+    img.replaceWith(v);
+    if (!reducedMotion()) visibility.observe(v);
+  });
+}
+
 export function hydrateAvatars(root: ParentNode): void {
+  hydrateRemoteVideos(root);
   if (motionSrcs.size === 0 && videoBySrc.size === 0) return;
   const imgs = root.querySelectorAll<HTMLImageElement>("img.wx-avatar-img, img.avatar-photo, img.sinaps-av-img");
   imgs.forEach((img) => {

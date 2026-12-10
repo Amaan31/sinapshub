@@ -676,3 +676,63 @@ html.sx-open,
 html.sx-open body {
   overflow: hidden;
 }
+
+/* Android: WebView tidak melaporkan safe-area, jadi beri ruang status bar
+   minimal 32px seperti header bawaan app (hasil tes InstaBox 11 Des). */
+:root[data-platform="android"] .sx-shell {
+  padding-top: max(env(safe-area-inset-top, 0px), 32px);
+}
+
+/* Sinaps Hub: teks peringatan kecil (mis. "buka ulang app"). */
+.sx-warn-text {
+  color: #e8a33d;
+  font-size: 0.9em;
+  margin: 4px 0;
+}
+
+/* Kantor lengkap: anggota + status, pesan dengan reaksi. */
+.sx-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.sx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 2px 10px;
+  border: 1px solid var(--border-strong, #26365f);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text, #e6ecff);
+  font: inherit;
+  font-size: 0.88em;
+  cursor: pointer;
+}
+.sx-dot.idle {
+  background: #e8a33d;
+}
+.sx-msg {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border, #1b2747);
+}
+.sx-reacts {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+.sx-react {
+  min-width: 32px;
+  min-height: 28px;
+  border: 1px solid var(--border, #1b2747);
+  border-radius: 8px;
+  background: transparent;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.sx-react.is-on {
+  opacity: 1;
+  border-color: var(--accent, #4f8cff);
+}

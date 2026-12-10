@@ -94,6 +94,8 @@ pub async fn http_request(req: SinapsHttpRequest) -> Result<SinapsHttpResponse, 
   let client = crate::platform::new_reqwest_client_builder()
     .connect_timeout(Duration::from_secs(10))
     .timeout(Duration::from_secs(30))
+    // Jangan ikuti pengalihan: tujuan hanya boleh host di allowlist, dan key tidak boleh ikut ke host lain.
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|e| format!("HTTP client error: {e}"))?;
   let mut builder = client.request(method, &req.url);
