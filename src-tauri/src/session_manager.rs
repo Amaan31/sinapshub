@@ -7022,6 +7022,12 @@ impl SessionManager {
       }
       #[cfg(mobile)]
       return Err("绑定的代理池或指定节点不可用".to_string());
+      #[cfg(desktop)]
+      if account.proxy_country_lock {
+        return Err("账号已锁定国家：该国家的代理节点全部不可用，已停止连接（不会换国家，也不会使用真实 IP）。请手动添加该国家的代理，或使用自己的付费代理 / Webshare Key。".to_string());
+      }
+    } else if account.proxy_country_lock {
+      return Err("账号已锁定国家但未绑定代理池，已停止连接".to_string());
     }
     let resolved_single = platform::resolve_proxy_url_template_with_session(
       account.proxy_url.as_deref().unwrap_or_default(),
@@ -7172,14 +7178,47 @@ impl SessionManager {
       let _ = app;
       static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
       let _sync_guard = SYNC_LOCK.lock().await;
-      let (pools, enable_ipv6) = {
+      let (pools, enable_ipv6, relay_proxy, accounts) = {
         let locked = self.inner.lock().await;
         (
           locked.store.proxy_pools.clone(),
           locked.store.settings.relay_proxy.enable_ipv6,
+          locked.store.settings.relay_proxy.clone(),
+          locked.store.accounts.clone(),
         )
       };
       let result = crate::singbox_sidecar::sync_runtime(&pools, enable_ipv6).await;
+      // Sinaps Hub: rantai pre-proxy di Android (relay global → proxy landing akun),
+      // aturan pemilihan akun sama dengan desktop.
+      let relay_spec = crate::singbox_sidecar::resolve_relay_outbound(&relay_proxy, &pools);
+      let chained_specs: Vec<crate::singbox_sidecar::ChainedAccountSpec> = if relay_spec.is_some() {
+        accounts
+          .iter()
+          .filter(|a| a.proxy_pool_id.is_none() && a.proxy_via_relay)
+          .filter_map(|a| {
+            let raw = a.proxy_url.as_deref()?.trim();
+            if raw.is_empty() {
+              return None;
+            }
+            let resolved = platform::resolve_proxy_url_template(
+              raw,
+              a.provider_id.as_str(),
+              &a.uuid,
+              Some(&a.alias),
+            );
+            crate::singbox_sidecar::build_manual_proxy_outbound(&resolved, "check", Some("out_relay"), None)
+              .ok()?;
+            Some(crate::singbox_sidecar::ChainedAccountSpec {
+              account_uuid: a.uuid.clone(),
+              landing_url: resolved,
+            })
+          })
+          .collect()
+      } else {
+        Vec::new()
+      };
+      let chain_result =
+        crate::singbox_sidecar::sync_chain_runtime(relay_spec, chained_specs, enable_ipv6).await;
       let locked = self.inner.lock().await;
       for pool in &locked.store.proxy_pools {
         Self::sync_bound_pool_routes(&locked.store, &pool.id);
@@ -7194,6 +7233,7 @@ impl SessionManager {
         }
       }
       result?;
+      chain_result?;
     }
     Ok(())
   }
@@ -8221,6 +8261,7 @@ impl SessionManager {
         lightweight_chat: provider_id.is_xiaodou() || provider_id.is_dot(),
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
+        proxy_country_lock: false,
       };
       if new_record.proxy_pool_id.is_some() {
         if let Ok(Some(eff)) = Self::resolve_account_effective_proxy(&locked.store, &new_record) {
@@ -8533,6 +8574,14 @@ impl SessionManager {
       || updated.proxy_pool_id != locked.store.accounts[index].proxy_pool_id
       || updated.proxy_pool_node_id != locked.store.accounts[index].proxy_pool_node_id;
     let timezone_changed = updated.timezone != locked.store.accounts[index].timezone;
+    if locked.store.accounts[index].proxy_country_lock
+      && (updated.proxy_pool_id != locked.store.accounts[index].proxy_pool_id
+        || updated.proxy_url != locked.store.accounts[index].proxy_url
+        || updated.proxy_via_relay != locked.store.accounts[index].proxy_via_relay
+        || timezone_changed)
+    {
+      return Err("此账号已锁定国家，请先解除锁定再更改代理、国家或时区".to_string());
+    }
     if (proxy_changed || timezone_changed) && !locked.conflicts.is_empty() {
       return Err("请先处理 UUID 归属冲突后再修改代理或时区".to_string());
     }
@@ -8596,6 +8645,93 @@ impl SessionManager {
     Ok(snap)
   }
 
+  fn normalize_pool_country(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(clean) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+      return Ok(None);
+    };
+    let cc = clean.to_ascii_uppercase();
+    if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_uppercase()) {
+      Ok(Some(cc))
+    } else {
+      Err("代理池国家代码无效（请使用两位字母，如 US / ID）".to_string())
+    }
+  }
+
+  /// Sinaps Hub: kunci / buka kunci negara proxy satu akun.
+  /// Terkunci = akun hanya memakai pool negaranya, failover hanya di pool itu,
+  /// zona waktu disamakan dengan pool, dan tidak pernah jatuh ke IP asli.
+  pub async fn set_account_proxy_lock(
+    &self,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    lock: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let index = locked
+        .store
+        .accounts
+        .iter()
+        .position(|a| a.provider_id == provider_id && a.uuid == uuid)
+        .ok_or_else(|| "未找到匹配的账号记录".to_string())?;
+      let previous = locked.store.accounts[index].clone();
+      let mut updated = previous.clone();
+      if lock {
+        let pool_id = updated
+          .proxy_pool_id
+          .clone()
+          .ok_or_else(|| "请先为此账号选择带国家的代理池，再锁定".to_string())?;
+        let pool = locked
+          .store
+          .proxy_pools
+          .iter()
+          .find(|p| p.id == pool_id)
+          .cloned()
+          .ok_or_else(|| "所选代理池不存在".to_string())?;
+        if pool.country.is_none() {
+          return Err("此代理池未设置国家，请先在代理池中选择国家再锁定。".to_string());
+        }
+        updated.proxy_country_lock = true;
+        updated.proxy_url = None;
+        updated.proxy_via_relay = false;
+        if pool.timezone.is_some() {
+          updated.timezone = pool.timezone.clone();
+        }
+      } else {
+        updated.proxy_country_lock = false;
+      }
+      if updated == previous {
+        return Ok(Self::snapshot_from_locked(&locked));
+      }
+      let timezone_changed = updated.timezone != previous.timezone;
+      locked.store.accounts[index] = updated;
+      if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
+        locked.store.accounts[index] = previous;
+        return Err(err);
+      }
+      self.mark_store_dirty();
+      #[cfg(desktop)]
+      if timezone_changed {
+        let key = AccountKey {
+          provider_id: provider_id.clone(),
+          uuid: uuid.clone(),
+        };
+        locked.prewarm_failed.remove(&key);
+        if let Some(entry) = locked.warm_pool.remove(&key) {
+          Self::close_warm_entry(app, entry);
+        }
+      }
+      #[cfg(not(desktop))]
+      let _ = timezone_changed;
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
   pub async fn fetch_subscription_nodes(
     &self,
     source: &str,
@@ -8604,6 +8740,55 @@ impl SessionManager {
   }
 
   #[allow(clippy::too_many_arguments)]
+  /// Sinaps Hub: cek ulang pool proxy gratis (negara keluar + HTTPS ketat), buang yang mati,
+  /// isi ulang dari sumber publik bila tersisa sedikit. Dipanggil berkala dari lib.rs.
+  pub async fn heal_free_proxy_pools(&self, app: &AppHandle) {
+    let targets: Vec<(String, String, Vec<String>)> = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .proxy_pools
+        .iter()
+        .filter(|p| p.free_auto_heal)
+        .filter_map(|p| Some((p.id.clone(), p.country.clone()?, p.proxies.clone())))
+        .collect()
+    };
+    let mut changed = false;
+    for (pool_id, country, proxies) in targets {
+      let Some(next) = crate::free_proxy::heal_pool(&country, &proxies).await else {
+        continue;
+      };
+      if next == proxies {
+        continue;
+      }
+      let mut locked = self.inner.lock().await;
+      let Some(pool) = locked.store.proxy_pools.iter_mut().find(|p| p.id == pool_id) else {
+        continue;
+      };
+      // Lewati bila pengguna mengubah pool selama pengecekan berlangsung.
+      if pool.proxies != proxies || !pool.free_auto_heal {
+        continue;
+      }
+      pool.proxies = next;
+      pool.updated_at_ms = now_ms();
+      if save_store_atomic(&locked.store_path, &locked.store).is_ok() {
+        changed = true;
+        #[cfg(desktop)]
+        Self::sync_bound_pool_routes(&locked.store, &pool_id);
+      }
+    }
+    if changed {
+      if let Err(err) = self.sync_singbox_runtime(app).await {
+        eprintln!("[sinaps] free proxy heal: sync runtime failed: {err}");
+      }
+      let snap = {
+        let locked = self.inner.lock().await;
+        Self::snapshot_from_locked(&locked)
+      };
+      self.emit_snapshot(app, &snap);
+    }
+  }
+
   pub async fn save_proxy_pool(
     &self,
     app: &AppHandle,
@@ -8618,11 +8803,14 @@ impl SessionManager {
     bypass_tun: bool,
     dynamic_rotating: bool,
     enable_ipv6: Option<bool>,
+    raw_country: Option<&str>,
+    free_auto_heal: bool,
   ) -> Result<ManagerSnapshot, String> {
     let name = raw_name.trim();
     if name.is_empty() {
       return Err("代理池名称不能为空".to_string());
     }
+    let country = Self::normalize_pool_country(raw_country)?;
     let has_nonempty_manual = raw_proxies
       .iter()
       .any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
@@ -8667,6 +8855,23 @@ impl SessionManager {
         .iter()
         .find(|p| p.id == resolved_id)
         .cloned();
+      // Sinaps Hub: akun terkunci negara tidak boleh dipindah pool / negaranya diubah diam-diam.
+      for acc in &locked.store.accounts {
+        if !acc.proxy_country_lock {
+          continue;
+        }
+        let key_tuple = (acc.provider_id.clone(), acc.uuid.clone());
+        let bound_here = acc.proxy_pool_id.as_deref() == Some(resolved_id.as_str());
+        if target_set.contains(&key_tuple) && !bound_here {
+          return Err("该账号已锁定到其他国家的代理池，请先解除锁定再移动".to_string());
+        }
+        if bound_here {
+          let prev_country = prev_pool.as_ref().and_then(|p| p.country.clone());
+          if prev_country != country {
+            return Err("此代理池正被已锁定国家的账号使用，请先解除锁定再修改国家".to_string());
+          }
+        }
+      }
       let prev_enable_ipv6 = locked.store.settings.relay_proxy.enable_ipv6;
       let ipv6_changed = enable_ipv6.is_some_and(|v| v != prev_enable_ipv6);
       if let Some(v) = enable_ipv6 {
@@ -8699,6 +8904,8 @@ impl SessionManager {
         bypass_tun,
         dynamic_rotating,
         updated_at_ms: now_ms(),
+        country: country.clone(),
+        free_auto_heal: free_auto_heal && country.is_some(),
       };
       let prev_dynamic_rotating = prev_pool.as_ref().map(|p| p.dynamic_rotating);
       if let Some(pos) = locked.store.proxy_pools.iter().position(|p| p.id == resolved_id) {
@@ -8766,6 +8973,8 @@ impl SessionManager {
               uuid: acc.uuid.clone(),
             });
           }
+        } else if was_bound && acc.proxy_country_lock {
+          // Akun terkunci tetap terikat ke pool negaranya walau tidak dicentang.
         } else if was_bound {
           acc.proxy_pool_id = None;
           acc.proxy_pool_node_id = None;
@@ -8779,6 +8988,15 @@ impl SessionManager {
             provider_id: acc.provider_id.clone(),
             uuid: acc.uuid.clone(),
           });
+        }
+        if acc.proxy_country_lock
+          && acc.proxy_pool_id.as_deref() == Some(resolved_id.as_str())
+          && timezone.is_some()
+          && acc.timezone != timezone
+        {
+          // Zona waktu akun terkunci selalu ikut negara pool.
+          acc.timezone = timezone.clone();
+          modified_fields = true;
         }
         if modified_fields {
           prev_account_bindings.push(orig_binding);
@@ -8949,6 +9167,14 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let snap = {
       let mut locked = self.inner.lock().await;
+      if locked
+        .store
+        .accounts
+        .iter()
+        .any(|a| a.proxy_country_lock && a.proxy_pool_id.as_deref() == Some(pool_id))
+      {
+        return Err("此代理池正被已锁定国家的账号使用，请先解除锁定再删除（避免回落到真实 IP）".to_string());
+      }
       locked.store.proxy_pools.retain(|p| p.id != pool_id);
       if locked.store.settings.relay_proxy.pool_id.as_deref() == Some(pool_id) {
         locked.store.settings.relay_proxy.pool_id = None;
@@ -36291,6 +36517,7 @@ mod tests {
       lightweight_chat: false,
       cue_agents: Vec::new(),
       active_cue_agent_uid: None,
+      proxy_country_lock: false,
     }
   }
 

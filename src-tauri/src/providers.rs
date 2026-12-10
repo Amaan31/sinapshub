@@ -73,7 +73,29 @@ impl ProviderId {
   }
 
   pub fn is_builtin(&self) -> bool {
-    matches!(self.as_str(), "muse" | "hark" | "cue" | "xiaodou" | "dot" | "instinct" | "grok")
+    matches!(
+      self.as_str(),
+      "muse"
+        | "hark"
+        | "cue"
+        | "xiaodou"
+        | "dot"
+        | "instinct"
+        | "grok"
+        | "chatgpt"
+        | "gemini"
+        | "claude"
+        | "deepseek"
+        | "perplexity"
+        | "kimi"
+        | "qwen"
+        | "copilot"
+        | "metaai"
+        | "mistral"
+        | "grokweb"
+        | "zai"
+        | "poe"
+    )
   }
 
   pub fn is_custom(&self) -> bool {
@@ -191,6 +213,91 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
       ],
     },
     builtin_web_provider("instinct", "Instinct", "https://app.instinct.com/", &["instinct.com"]),
+    // Sinaps Hub: platform AI tambahan sebagai platform utama (login web terisolasi per akun).
+    builtin_web_provider(
+      "chatgpt",
+      "ChatGPT",
+      "https://chatgpt.com/",
+      &[
+        "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "accounts.google.com",
+        "login.live.com", "microsoftonline.com", "appleid.apple.com", "idmsa.apple.com",
+      ],
+    ),
+    builtin_web_provider(
+      "gemini",
+      "Gemini",
+      "https://gemini.google.com/app",
+      &["gemini.google.com", "google.com", "accounts.google.com"],
+    ),
+    builtin_web_provider(
+      "claude",
+      "Claude",
+      "https://claude.ai/",
+      &["claude.ai", "anthropic.com", "accounts.google.com", "appleid.apple.com", "idmsa.apple.com"],
+    ),
+    builtin_web_provider(
+      "deepseek",
+      "DeepSeek",
+      "https://chat.deepseek.com/",
+      &["deepseek.com", "accounts.google.com"],
+    ),
+    builtin_web_provider(
+      "perplexity",
+      "Perplexity",
+      "https://www.perplexity.ai/",
+      &["perplexity.ai", "accounts.google.com", "appleid.apple.com", "idmsa.apple.com"],
+    ),
+    builtin_web_provider(
+      "kimi",
+      "Kimi",
+      "https://www.kimi.com/",
+      &["kimi.com", "moonshot.cn", "accounts.google.com"],
+    ),
+    builtin_web_provider(
+      "qwen",
+      "Qwen",
+      "https://chat.qwen.ai/",
+      &["qwen.ai", "accounts.google.com", "github.com"],
+    ),
+    builtin_web_provider(
+      "copilot",
+      "Copilot",
+      "https://copilot.microsoft.com/",
+      &[
+        "copilot.microsoft.com", "microsoft.com", "live.com", "microsoftonline.com", "bing.com",
+        "accounts.google.com", "appleid.apple.com", "idmsa.apple.com",
+      ],
+    ),
+    builtin_web_provider(
+      "metaai",
+      "Meta AI",
+      "https://www.meta.ai/",
+      &["meta.ai", "facebook.com", "fb.com", "instagram.com"],
+    ),
+    builtin_web_provider(
+      "mistral",
+      "Le Chat",
+      "https://chat.mistral.ai/",
+      &["mistral.ai", "accounts.google.com", "login.microsoftonline.com", "appleid.apple.com", "idmsa.apple.com"],
+    ),
+    builtin_web_provider(
+      "grokweb",
+      "Grok",
+      "https://grok.com/",
+      &["grok.com", "x.ai", "x.com", "accounts.google.com", "appleid.apple.com", "idmsa.apple.com"],
+    ),
+    builtin_web_provider(
+      "zai",
+      "Z.ai",
+      "https://chat.z.ai/",
+      &["z.ai", "accounts.google.com", "github.com"],
+    ),
+    builtin_web_provider(
+      "poe",
+      "Poe",
+      "https://poe.com/",
+      &["poe.com", "quora.com", "accounts.google.com", "appleid.apple.com", "idmsa.apple.com"],
+    ),
     builtin_web_provider(
       "grok",
       "Grok Bot",

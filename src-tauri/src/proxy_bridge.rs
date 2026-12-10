@@ -13,6 +13,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const POOL_FAIL_THRESHOLD: u8 = 2;
 const POOL_COOLDOWN: Duration = Duration::from_secs(60);
+/// Sinaps Hub: node yang gagal berturut-turut sebanyak ini ditandai mati dan tidak dipakai
+/// lagi sampai daftar node pool diperbarui (simpan ulang / perbarui langganan).
+const POOL_DEAD_THRESHOLD: u8 = 3;
 
 struct BridgeEntry {
   local_url: url::Url,
@@ -51,6 +54,8 @@ pub struct PoolRouteState {
   pub rr_cursor: usize,
   pub fail_counts: Vec<u8>,
   pub cooldown_until: Vec<Option<Instant>>,
+  pub fail_streak: Vec<u8>,
+  pub dead: Vec<bool>,
 }
 
 impl PoolRouteState {
@@ -70,6 +75,8 @@ impl PoolRouteState {
       pool_id: pool_id.to_string(),
       fail_counts: vec![0; proxies.len()],
       cooldown_until: vec![None; proxies.len()],
+      fail_streak: vec![0; proxies.len()],
+      dead: vec![false; proxies.len()],
       proxies,
       pinned_index,
       manual_pinned,
@@ -124,6 +131,8 @@ impl PoolRouteState {
     };
     self.fail_counts = vec![0; new_proxies.len()];
     self.cooldown_until = vec![None; new_proxies.len()];
+    self.fail_streak = vec![0; new_proxies.len()];
+    self.dead = vec![false; new_proxies.len()];
     self.proxies = new_proxies;
     self.pinned_index = new_pinned;
     self.manual_pinned = next_manual;
@@ -150,7 +159,7 @@ impl PoolRouteState {
     let mut out = Vec::with_capacity(len);
     for offset in 0..len {
       let idx = (start + offset) % len;
-      if self.cooldown_until[idx].is_none() {
+      if self.cooldown_until[idx].is_none() && !self.dead[idx] {
         out.push(idx);
       }
     }
@@ -161,6 +170,7 @@ impl PoolRouteState {
     if idx < self.proxies.len() {
       self.fail_counts[idx] = 0;
       self.cooldown_until[idx] = None;
+      self.fail_streak[idx] = 0;
       if !self.dynamic_rotating {
         self.pinned_index = idx;
       }
@@ -173,8 +183,56 @@ impl PoolRouteState {
       if self.fail_counts[idx] >= POOL_FAIL_THRESHOLD {
         self.cooldown_until[idx] = Some(Instant::now() + POOL_COOLDOWN);
       }
+      self.fail_streak[idx] = self.fail_streak[idx].saturating_add(1);
+      if self.fail_streak[idx] >= POOL_DEAD_THRESHOLD {
+        self.dead[idx] = true;
+      }
     }
   }
+
+  fn dead_labels(&self) -> Vec<String> {
+    self
+      .proxies
+      .iter()
+      .zip(self.dead.iter())
+      .filter(|(_, dead)| **dead)
+      .map(|(u, _)| proxy_display_label(u))
+      .collect()
+  }
+}
+
+/// Label node tanpa kredensial (skema://host:port) untuk ditampilkan di UI.
+fn proxy_display_label(u: &url::Url) -> String {
+  let host = u.host_str().unwrap_or_default();
+  match u.port() {
+    Some(port) => format!("{}://{}:{}", u.scheme(), host, port),
+    None => format!("{}://{}", u.scheme(), host),
+  }
+}
+
+/// Sinaps Hub: daftar node mati (gagal 3x berturut-turut) per pool, digabung dari semua akun.
+pub fn pool_dead_nodes(pool_id: &str) -> Vec<String> {
+  let Some(map) = POOL_ACCOUNT_MAP.get() else {
+    return Vec::new();
+  };
+  let states: Vec<Arc<RwLock<PoolRouteState>>> = match map.lock() {
+    Ok(guard) => guard.values().map(|(_, st, _)| Arc::clone(st)).collect(),
+    Err(_) => return Vec::new(),
+  };
+  let mut out: Vec<String> = Vec::new();
+  for st in states {
+    if let Ok(guard) = st.try_read() {
+      if guard.pool_id != pool_id {
+        continue;
+      }
+      for label in guard.dead_labels() {
+        if !out.contains(&label) {
+          out.push(label);
+        }
+      }
+    }
+  }
+  out
 }
 
 type PoolListenerEntry = (url::Url, Arc<RwLock<PoolRouteState>>, Arc<AtomicBool>);
@@ -1219,6 +1277,24 @@ mod tests {
       .unwrap();
     let (fail_resp, fail_end) = read_http_head(&mut blocked_stream).await.unwrap();
     assert!(std::str::from_utf8(&fail_resp[..fail_end]).unwrap().contains("502"));
+  }
+
+  #[test]
+  fn pool_node_marked_dead_after_three_failures_until_list_refresh() {
+    let a = url::Url::parse("socks5://1.1.1.1:1080").unwrap();
+    let b = url::Url::parse("socks5://user:pw@2.2.2.2:1080").unwrap();
+    let mut st = PoolRouteState::new("acc", "pool-dead", vec![a.clone(), b.clone()], Some(1), false);
+    for _ in 0..3 {
+      st.cooldown_until[1] = None;
+      st.mark_failure(1);
+    }
+    assert!(st.dead[1]);
+    st.cooldown_until[1] = None;
+    assert_eq!(st.candidate_indices(), vec![0]);
+    assert_eq!(st.dead_labels(), vec!["socks5://2.2.2.2:1080".to_string()]);
+    st.update_proxies(Some("acc"), "pool-dead", vec![a, b], None, false);
+    assert!(!st.dead[1]);
+    assert_eq!(st.candidate_indices().len(), 2);
   }
 
   #[tokio::test]

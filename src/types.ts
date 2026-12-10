@@ -350,6 +350,28 @@ export interface ProxyPool {
   subscriptionUpdatedAtMs?: number | null;
   bypassTun?: boolean;
   dynamicRotating?: boolean;
+  country?: string | null;
+  freeAutoHeal?: boolean;
+}
+
+export interface FreeProxyCountry {
+  code: string;
+  listed: number;
+}
+
+export interface FreeProxyItem {
+  proxy: string;
+  exitIp: string;
+  latencyMs: number;
+  source: string;
+}
+
+export interface FreeProxyFetchResult {
+  country: string;
+  totalFound: number;
+  tested: number;
+  sources: string[];
+  proxies: FreeProxyItem[];
 }
 
 export interface CueAgentProfile {
@@ -374,6 +396,7 @@ export interface AccountRecord {
   proxyPoolId?: string | null;
   proxyPoolNodeId?: string | null;
   proxySessionNonce?: string | null;
+  proxyCountryLock?: boolean;
   timezone: string | null;
   avatarUrl: string | null;
   quotaText: string | null;

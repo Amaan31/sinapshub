@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-pool-dead-nodes"
+description = "Enables the get_pool_dead_nodes command without any pre-configured scope."
+commands.allow = ["get_pool_dead_nodes"]
+
+[[permission]]
+identifier = "deny-get-pool-dead-nodes"
+description = "Denies the get_pool_dead_nodes command without any pre-configured scope."
+commands.deny = ["get_pool_dead_nodes"]

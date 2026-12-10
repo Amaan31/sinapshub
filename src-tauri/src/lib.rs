@@ -1,6 +1,7 @@
 #[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
+mod free_proxy;
 mod group_orchestrator;
 mod group_transport;
 #[cfg(desktop)]
@@ -1140,6 +1141,8 @@ async fn save_proxy_pool(
   bypass_tun: Option<bool>,
   dynamic_rotating: Option<bool>,
   enable_ipv6: Option<bool>,
+  country: Option<String>,
+  free_auto_heal: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以配置代理池".to_string());
@@ -1158,8 +1161,64 @@ async fn save_proxy_pool(
       bypass_tun.unwrap_or(true),
       dynamic_rotating.unwrap_or(false),
       enable_ipv6,
+      country.as_deref(),
+      free_auto_heal.unwrap_or(false),
     )
     .await
+}
+
+#[tauri::command]
+async fn fetch_free_proxies(
+  webview: tauri::Webview,
+  country: String,
+  protocols: Option<Vec<String>>,
+  limit: Option<usize>,
+) -> Result<free_proxy::FreeProxyFetchResult, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置代理池".to_string());
+  }
+  free_proxy::fetch_free_proxies(&country, &protocols.unwrap_or_default(), limit).await
+}
+
+#[tauri::command]
+async fn list_free_proxy_countries(
+  webview: tauri::Webview,
+) -> Result<Vec<free_proxy::FreeProxyCountry>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置代理池".to_string());
+  }
+  free_proxy::list_free_proxy_countries().await
+}
+
+#[tauri::command]
+async fn fetch_webshare_proxies(webview: tauri::Webview, api_key: String) -> Result<Vec<String>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置代理池".to_string());
+  }
+  free_proxy::fetch_webshare_proxies(&api_key).await
+}
+
+#[tauri::command]
+fn get_pool_dead_nodes(webview: tauri::Webview, pool_id: String) -> Result<Vec<String>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置代理池".to_string());
+  }
+  Ok(proxy_bridge::pool_dead_nodes(&pool_id))
+}
+
+#[tauri::command]
+async fn set_account_proxy_lock(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  locked: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置代理池".to_string());
+  }
+  mgr.set_account_proxy_lock(&app, &provider_id, &uuid, locked).await
 }
 
 #[tauri::command]
@@ -3058,6 +3117,17 @@ pub fn run() {
       tauri::async_runtime::spawn(async move {
         mgr_for_boot.run_startup_tasks(&app_for_boot).await;
       });
+      // Sinaps Hub: health-check berkala pool proxy gratis (tiap 10 menit).
+      {
+        let app_heal = app.handle().clone();
+        let mgr_heal = Arc::clone(&session_mgr);
+        tauri::async_runtime::spawn(async move {
+          loop {
+            tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+            mgr_heal.heal_free_proxy_pools(&app_heal).await;
+          }
+        });
+      }
 
       Ok(())
     })
@@ -3070,6 +3140,11 @@ pub fn run() {
       update_relay_proxy_settings,
       fetch_subscription_nodes,
       save_proxy_pool,
+      fetch_free_proxies,
+      set_account_proxy_lock,
+      get_pool_dead_nodes,
+      list_free_proxy_countries,
+      fetch_webshare_proxies,
       rotate_account_proxy_session,
       delete_proxy_pool,
       test_proxy_pool,

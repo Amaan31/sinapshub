@@ -1,4 +1,7 @@
-use super::{build_singbox_config_full, collect_active_pool_nodes, PoolLocalNode};
+use super::{
+  build_manual_proxy_outbound, build_singbox_config_full, collect_active_pool_nodes,
+  ChainedAccountSpec, PoolLocalNode, RelayOutboundSpec,
+};
 use crate::storage::{ProxyPool, SubscriptionNode};
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Value};
@@ -110,6 +113,27 @@ impl RuntimeState {
 
 static RUNTIME: Mutex<RuntimeState> = Mutex::new(RuntimeState::new());
 
+// Sinaps Hub: rantai pre-proxy (relay global → proxy landing akun) di Android.
+// Engine sing-box terpisah dari runtime pool supaya perubahan relay tidak mengganggu pool.
+struct ChainRuntime {
+  _engine: Engine,
+  signature: [u8; 32],
+  relay_url: Option<Url>,
+  accounts: HashMap<String, Url>,
+}
+
+struct ChainState {
+  current: Option<ChainRuntime>,
+  generation: u64,
+  closed: bool,
+}
+
+static CHAIN: Mutex<ChainState> = Mutex::new(ChainState {
+  current: None,
+  generation: 0,
+  closed: false,
+});
+
 fn allocate_ports(count: usize) -> Result<Vec<u16>, String> {
   let listeners = (0..count)
     .map(|_| TcpListener::bind("127.0.0.1:0"))
@@ -160,6 +184,182 @@ pub fn shutdown_all() {
     state.current.take()
   });
   drop(previous);
+  let previous_chain = CHAIN.lock().ok().and_then(|mut state| {
+    state.closed = true;
+    state.generation = state.generation.wrapping_add(1);
+    state.current.take()
+  });
+  drop(previous_chain);
+}
+
+pub fn get_chained_account_proxy(account_uuid: &str) -> Option<Url> {
+  CHAIN
+    .lock()
+    .ok()
+    .and_then(|state| state.current.as_ref()?.accounts.get(account_uuid).cloned())
+}
+
+#[allow(dead_code)]
+pub fn get_relay_local_proxy() -> Option<Url> {
+  CHAIN
+    .lock()
+    .ok()
+    .and_then(|state| state.current.as_ref()?.relay_url.clone())
+}
+
+/// Jalankan / perbarui / hentikan engine rantai. `relay = None` atau tanpa akun = engine mati.
+/// Pola port & drop engine sama dengan runtime pool (RUNTIME) di file ini.
+pub async fn sync_chain_runtime(
+  relay: Option<RelayOutboundSpec>,
+  chained: Vec<ChainedAccountSpec>,
+  enable_ipv6: bool,
+) -> Result<(), String> {
+  // Tanpa akun berantai, engine relay tidak dibutuhkan.
+  let relay = if chained.is_empty() { None } else { relay };
+  let mut hasher = Sha256::new();
+  hasher.update(if enable_ipv6 { b"v6:1" } else { b"v6:0" });
+  hasher.update(if super::has_ipv4_route() { b"v4:1" } else { b"v4:0" });
+  if let Some(r) = relay.as_ref() {
+    hasher.update(r.outbound.to_string().as_bytes());
+  }
+  for c in &chained {
+    hasher.update(c.account_uuid.as_bytes());
+    hasher.update(b"=");
+    hasher.update(c.landing_url.as_bytes());
+    hasher.update(b"\n");
+  }
+  let signature: [u8; 32] = hasher.finalize().into();
+  let gen = {
+    let mut state = CHAIN
+      .lock()
+      .map_err(|_| "移动端 sing-box 状态锁异常".to_string())?;
+    if state.closed {
+      return Ok(());
+    }
+    if relay.is_none() && state.current.is_none() {
+      return Ok(());
+    }
+    if relay.is_some() && state.current.as_ref().map(|rt| rt.signature) == Some(signature) {
+      // Batalkan tugas lama yang masih antre (mis. stop) agar engine yang cocok tetap hidup.
+      state.generation = state.generation.wrapping_add(1);
+      return Ok(());
+    }
+    state.generation = state.generation.wrapping_add(1);
+    state.generation
+  };
+  tokio::task::spawn_blocking(move || {
+    let Some(relay) = relay else {
+      let mut state = CHAIN
+        .lock()
+        .map_err(|_| "移动端 sing-box 状态锁异常".to_string())?;
+      if state.closed || state.generation != gen {
+        return Ok(());
+      }
+      let previous = state.current.take();
+      drop(state);
+      drop(previous);
+      return Ok(());
+    };
+    engine_api()?;
+    let mut last_err = None;
+    let mut started = None;
+    for _ in 0..3 {
+      let ports = allocate_ports(chained.len() + 1)?;
+      let relay_port = ports[0];
+      let chain_entries: Vec<(u16, &ChainedAccountSpec)> =
+        ports[1..].iter().copied().zip(chained.iter()).collect();
+      let config = build_singbox_config_full(
+        &[],
+        Some(&relay),
+        Some(relay_port),
+        &chain_entries,
+        None,
+        enable_ipv6,
+      );
+      match Engine::start_config(config) {
+        Ok(engine) => {
+          started = Some((ports, engine));
+          break;
+        }
+        Err(err) => last_err = Some(err),
+      }
+    }
+    let (ports, engine) = match started {
+      Some(pair) => pair,
+      None => {
+        return Err(last_err.unwrap_or_else(|| "启动移动端 sing-box 失败".to_string()));
+      }
+    };
+    let accounts: HashMap<String, Url> = chained
+      .iter()
+      .zip(ports[1..].iter())
+      .map(|(spec, &port)| (spec.account_uuid.clone(), loopback_url(port)))
+      .collect();
+    let next = ChainRuntime {
+      _engine: engine,
+      signature,
+      relay_url: Some(loopback_url(ports[0])),
+      accounts,
+    };
+    let mut state = CHAIN
+      .lock()
+      .map_err(|_| "移动端 sing-box 状态锁异常".to_string())?;
+    if state.closed || state.generation != gen {
+      drop(state);
+      drop(next);
+      return Ok(());
+    }
+    let previous = state.current.replace(next);
+    drop(state);
+    drop(previous);
+    Ok(())
+  })
+  .await
+  .map_err(|error| format!("移动端 sing-box 任务失败: {error}"))?
+}
+
+/// Tes sekali jalan: relay → landing lewat engine sementara, lalu cek IP keluar.
+pub async fn probe_chained_proxy_temp(
+  _app: &AppHandle,
+  relay_spec: &RelayOutboundSpec,
+  landing_url: &str,
+  entry_url: &str,
+  enable_ipv6: bool,
+) -> Result<crate::platform::ProxyTestResult, String> {
+  let _ = build_manual_proxy_outbound(landing_url, "out_chain_0", Some("out_relay"), None)?;
+  let relay = relay_spec.clone();
+  let landing = landing_url.to_string();
+  let (engine, port) = tokio::task::spawn_blocking(move || {
+    let port = *allocate_ports(1)?
+      .first()
+      .ok_or_else(|| "分配本地链式测速端口失败".to_string())?;
+    let spec = ChainedAccountSpec {
+      account_uuid: "probe".to_string(),
+      landing_url: landing,
+    };
+    let config = build_singbox_config_full(&[], Some(&relay), None, &[(port, &spec)], None, enable_ipv6);
+    Ok::<_, String>((Engine::start_config(config)?, port))
+  })
+  .await
+  .map_err(|error| format!("链式测速任务失败: {error}"))??;
+  let local_proxy = loopback_url(port).to_string();
+  let (res, exit_info) = tokio::join!(
+    crate::platform::test_account_proxy(entry_url, &local_proxy),
+    crate::platform::probe_proxy_exit_ip(&local_proxy)
+  );
+  let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
+  let mut result = res?;
+  let route_tag = format!("中转({}) → 落地代理", relay_spec.label);
+  result.route_label = Some(route_tag.clone());
+  if let Some((ip, loc)) = exit_info {
+    let loc_part = loc.as_ref().map(|l| format!(" ({l})")).unwrap_or_default();
+    result.exit_ip = Some(ip.clone());
+    result.exit_location = loc;
+    result.message = format!("{route_tag} · {} · 出口 {ip}{loc_part}", result.message);
+  } else {
+    result.message = format!("{route_tag} · {}", result.message);
+  }
+  Ok(result)
 }
 
 pub async fn validate_subscription_nodes(

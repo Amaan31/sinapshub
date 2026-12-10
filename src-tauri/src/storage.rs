@@ -704,6 +704,12 @@ pub struct ProxyPool {
   pub dynamic_rotating: bool,
   #[serde(default)]
   pub updated_at_ms: u64,
+  /// Sinaps Hub: kode negara ISO-3166 alpha-2 untuk pool ini (mis. "US").
+  #[serde(default)]
+  pub country: Option<String>,
+  /// Sinaps Hub: pool berisi proxy publik gratis; dicek berkala, yang mati diganti otomatis.
+  #[serde(default)]
+  pub free_auto_heal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,6 +773,9 @@ pub struct AccountRecord {
   pub cue_agents: Vec<CueAgentProfile>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub active_cue_agent_uid: Option<String>,
+  /// Sinaps Hub: akun dikunci ke negara proxy pool-nya (tidak boleh ganti pool/IP asli).
+  #[serde(default)]
+  pub proxy_country_lock: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1643,6 +1652,7 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         lightweight_chat,
         cue_agents,
         active_cue_agent_uid,
+        proxy_country_lock: false,
       });
     }
   }

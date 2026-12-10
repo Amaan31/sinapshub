@@ -67,6 +67,8 @@ import type {
   PickedLocalAttachment,
   ProviderId,
   ProviderInfo,
+  FreeProxyCountry,
+  FreeProxyFetchResult,
   ProxyPool,
   ProxyTestResult,
   QuotaDetail,
@@ -96,6 +98,7 @@ type AccountDraft = {
   proxyTestResult?: ProxyTestResult | null;
   confirmClear?: boolean;
   lightweightChat?: boolean;
+  lockSaving?: boolean;
 };
 
 const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
@@ -108,6 +111,370 @@ const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
   { label: "上海", value: "Asia/Shanghai" },
   { label: "UTC", value: "UTC" },
 ];
+
+// Sinaps Hub: negara proxy + zona waktu bawaannya (dipakai pool, kunci negara per akun, proxy gratis).
+// Semua negara ISO-3166 (urutan: yang sering dipakai dulu) + zona waktu utama dari tzdata.
+const PROXY_COUNTRIES: Array<{ code: string; timezone: string }> = [
+  { code: "ID", timezone: "Asia/Jakarta" },
+  { code: "SG", timezone: "Asia/Singapore" },
+  { code: "MY", timezone: "Asia/Kuala_Lumpur" },
+  { code: "TH", timezone: "Asia/Bangkok" },
+  { code: "VN", timezone: "Asia/Ho_Chi_Minh" },
+  { code: "PH", timezone: "Asia/Manila" },
+  { code: "JP", timezone: "Asia/Tokyo" },
+  { code: "KR", timezone: "Asia/Seoul" },
+  { code: "HK", timezone: "Asia/Hong_Kong" },
+  { code: "TW", timezone: "Asia/Taipei" },
+  { code: "IN", timezone: "Asia/Kolkata" },
+  { code: "AE", timezone: "Asia/Dubai" },
+  { code: "TR", timezone: "Europe/Istanbul" },
+  { code: "US", timezone: "America/New_York" },
+  { code: "CA", timezone: "America/Toronto" },
+  { code: "MX", timezone: "America/Mexico_City" },
+  { code: "BR", timezone: "America/Sao_Paulo" },
+  { code: "AR", timezone: "America/Argentina/Buenos_Aires" },
+  { code: "GB", timezone: "Europe/London" },
+  { code: "DE", timezone: "Europe/Berlin" },
+  { code: "FR", timezone: "Europe/Paris" },
+  { code: "NL", timezone: "Europe/Amsterdam" },
+  { code: "ES", timezone: "Europe/Madrid" },
+  { code: "IT", timezone: "Europe/Rome" },
+  { code: "PL", timezone: "Europe/Warsaw" },
+  { code: "SE", timezone: "Europe/Stockholm" },
+  { code: "UA", timezone: "Europe/Kyiv" },
+  { code: "RU", timezone: "Europe/Moscow" },
+  { code: "ZA", timezone: "Africa/Johannesburg" },
+  { code: "EG", timezone: "Africa/Cairo" },
+  { code: "NG", timezone: "Africa/Lagos" },
+  { code: "AU", timezone: "Australia/Sydney" },
+  { code: "AD", timezone: "Europe/Andorra" },
+  { code: "AF", timezone: "Asia/Kabul" },
+  { code: "AG", timezone: "America/Antigua" },
+  { code: "AI", timezone: "America/Anguilla" },
+  { code: "AL", timezone: "Europe/Tirane" },
+  { code: "AM", timezone: "Asia/Yerevan" },
+  { code: "AO", timezone: "Africa/Luanda" },
+  { code: "AQ", timezone: "Antarctica/McMurdo" },
+  { code: "AS", timezone: "Pacific/Pago_Pago" },
+  { code: "AT", timezone: "Europe/Vienna" },
+  { code: "AW", timezone: "America/Aruba" },
+  { code: "AX", timezone: "Europe/Mariehamn" },
+  { code: "AZ", timezone: "Asia/Baku" },
+  { code: "BA", timezone: "Europe/Sarajevo" },
+  { code: "BB", timezone: "America/Barbados" },
+  { code: "BD", timezone: "Asia/Dhaka" },
+  { code: "BE", timezone: "Europe/Brussels" },
+  { code: "BF", timezone: "Africa/Ouagadougou" },
+  { code: "BG", timezone: "Europe/Sofia" },
+  { code: "BH", timezone: "Asia/Bahrain" },
+  { code: "BI", timezone: "Africa/Bujumbura" },
+  { code: "BJ", timezone: "Africa/Porto-Novo" },
+  { code: "BL", timezone: "America/St_Barthelemy" },
+  { code: "BM", timezone: "Atlantic/Bermuda" },
+  { code: "BN", timezone: "Asia/Brunei" },
+  { code: "BO", timezone: "America/La_Paz" },
+  { code: "BQ", timezone: "America/Kralendijk" },
+  { code: "BS", timezone: "America/Nassau" },
+  { code: "BT", timezone: "Asia/Thimphu" },
+  { code: "BW", timezone: "Africa/Gaborone" },
+  { code: "BY", timezone: "Europe/Minsk" },
+  { code: "BZ", timezone: "America/Belize" },
+  { code: "CC", timezone: "Indian/Cocos" },
+  { code: "CD", timezone: "Africa/Kinshasa" },
+  { code: "CF", timezone: "Africa/Bangui" },
+  { code: "CG", timezone: "Africa/Brazzaville" },
+  { code: "CH", timezone: "Europe/Zurich" },
+  { code: "CI", timezone: "Africa/Abidjan" },
+  { code: "CK", timezone: "Pacific/Rarotonga" },
+  { code: "CL", timezone: "America/Santiago" },
+  { code: "CM", timezone: "Africa/Douala" },
+  { code: "CN", timezone: "Asia/Shanghai" },
+  { code: "CO", timezone: "America/Bogota" },
+  { code: "CR", timezone: "America/Costa_Rica" },
+  { code: "CU", timezone: "America/Havana" },
+  { code: "CV", timezone: "Atlantic/Cape_Verde" },
+  { code: "CW", timezone: "America/Curacao" },
+  { code: "CX", timezone: "Indian/Christmas" },
+  { code: "CY", timezone: "Asia/Nicosia" },
+  { code: "CZ", timezone: "Europe/Prague" },
+  { code: "DJ", timezone: "Africa/Djibouti" },
+  { code: "DK", timezone: "Europe/Copenhagen" },
+  { code: "DM", timezone: "America/Dominica" },
+  { code: "DO", timezone: "America/Santo_Domingo" },
+  { code: "DZ", timezone: "Africa/Algiers" },
+  { code: "EC", timezone: "America/Guayaquil" },
+  { code: "EE", timezone: "Europe/Tallinn" },
+  { code: "EH", timezone: "Africa/El_Aaiun" },
+  { code: "ER", timezone: "Africa/Asmara" },
+  { code: "ET", timezone: "Africa/Addis_Ababa" },
+  { code: "FI", timezone: "Europe/Helsinki" },
+  { code: "FJ", timezone: "Pacific/Fiji" },
+  { code: "FK", timezone: "Atlantic/Stanley" },
+  { code: "FM", timezone: "Pacific/Chuuk" },
+  { code: "FO", timezone: "Atlantic/Faroe" },
+  { code: "GA", timezone: "Africa/Libreville" },
+  { code: "GD", timezone: "America/Grenada" },
+  { code: "GE", timezone: "Asia/Tbilisi" },
+  { code: "GF", timezone: "America/Cayenne" },
+  { code: "GG", timezone: "Europe/Guernsey" },
+  { code: "GH", timezone: "Africa/Accra" },
+  { code: "GI", timezone: "Europe/Gibraltar" },
+  { code: "GL", timezone: "America/Nuuk" },
+  { code: "GM", timezone: "Africa/Banjul" },
+  { code: "GN", timezone: "Africa/Conakry" },
+  { code: "GP", timezone: "America/Guadeloupe" },
+  { code: "GQ", timezone: "Africa/Malabo" },
+  { code: "GR", timezone: "Europe/Athens" },
+  { code: "GS", timezone: "Atlantic/South_Georgia" },
+  { code: "GT", timezone: "America/Guatemala" },
+  { code: "GU", timezone: "Pacific/Guam" },
+  { code: "GW", timezone: "Africa/Bissau" },
+  { code: "GY", timezone: "America/Guyana" },
+  { code: "HN", timezone: "America/Tegucigalpa" },
+  { code: "HR", timezone: "Europe/Zagreb" },
+  { code: "HT", timezone: "America/Port-au-Prince" },
+  { code: "HU", timezone: "Europe/Budapest" },
+  { code: "IE", timezone: "Europe/Dublin" },
+  { code: "IL", timezone: "Asia/Jerusalem" },
+  { code: "IM", timezone: "Europe/Isle_of_Man" },
+  { code: "IO", timezone: "Indian/Chagos" },
+  { code: "IQ", timezone: "Asia/Baghdad" },
+  { code: "IR", timezone: "Asia/Tehran" },
+  { code: "IS", timezone: "Atlantic/Reykjavik" },
+  { code: "JE", timezone: "Europe/Jersey" },
+  { code: "JM", timezone: "America/Jamaica" },
+  { code: "JO", timezone: "Asia/Amman" },
+  { code: "KE", timezone: "Africa/Nairobi" },
+  { code: "KG", timezone: "Asia/Bishkek" },
+  { code: "KH", timezone: "Asia/Phnom_Penh" },
+  { code: "KI", timezone: "Pacific/Tarawa" },
+  { code: "KM", timezone: "Indian/Comoro" },
+  { code: "KN", timezone: "America/St_Kitts" },
+  { code: "KP", timezone: "Asia/Pyongyang" },
+  { code: "KW", timezone: "Asia/Kuwait" },
+  { code: "KY", timezone: "America/Cayman" },
+  { code: "KZ", timezone: "Asia/Almaty" },
+  { code: "LA", timezone: "Asia/Vientiane" },
+  { code: "LB", timezone: "Asia/Beirut" },
+  { code: "LC", timezone: "America/St_Lucia" },
+  { code: "LI", timezone: "Europe/Vaduz" },
+  { code: "LK", timezone: "Asia/Colombo" },
+  { code: "LR", timezone: "Africa/Monrovia" },
+  { code: "LS", timezone: "Africa/Maseru" },
+  { code: "LT", timezone: "Europe/Vilnius" },
+  { code: "LU", timezone: "Europe/Luxembourg" },
+  { code: "LV", timezone: "Europe/Riga" },
+  { code: "LY", timezone: "Africa/Tripoli" },
+  { code: "MA", timezone: "Africa/Casablanca" },
+  { code: "MC", timezone: "Europe/Monaco" },
+  { code: "MD", timezone: "Europe/Chisinau" },
+  { code: "ME", timezone: "Europe/Podgorica" },
+  { code: "MF", timezone: "America/Marigot" },
+  { code: "MG", timezone: "Indian/Antananarivo" },
+  { code: "MH", timezone: "Pacific/Majuro" },
+  { code: "MK", timezone: "Europe/Skopje" },
+  { code: "ML", timezone: "Africa/Bamako" },
+  { code: "MM", timezone: "Asia/Yangon" },
+  { code: "MN", timezone: "Asia/Ulaanbaatar" },
+  { code: "MO", timezone: "Asia/Macau" },
+  { code: "MP", timezone: "Pacific/Saipan" },
+  { code: "MQ", timezone: "America/Martinique" },
+  { code: "MR", timezone: "Africa/Nouakchott" },
+  { code: "MS", timezone: "America/Montserrat" },
+  { code: "MT", timezone: "Europe/Malta" },
+  { code: "MU", timezone: "Indian/Mauritius" },
+  { code: "MV", timezone: "Indian/Maldives" },
+  { code: "MW", timezone: "Africa/Blantyre" },
+  { code: "MZ", timezone: "Africa/Maputo" },
+  { code: "NA", timezone: "Africa/Windhoek" },
+  { code: "NC", timezone: "Pacific/Noumea" },
+  { code: "NE", timezone: "Africa/Niamey" },
+  { code: "NF", timezone: "Pacific/Norfolk" },
+  { code: "NI", timezone: "America/Managua" },
+  { code: "NO", timezone: "Europe/Oslo" },
+  { code: "NP", timezone: "Asia/Kathmandu" },
+  { code: "NR", timezone: "Pacific/Nauru" },
+  { code: "NU", timezone: "Pacific/Niue" },
+  { code: "NZ", timezone: "Pacific/Auckland" },
+  { code: "OM", timezone: "Asia/Muscat" },
+  { code: "PA", timezone: "America/Panama" },
+  { code: "PE", timezone: "America/Lima" },
+  { code: "PF", timezone: "Pacific/Tahiti" },
+  { code: "PG", timezone: "Pacific/Port_Moresby" },
+  { code: "PK", timezone: "Asia/Karachi" },
+  { code: "PM", timezone: "America/Miquelon" },
+  { code: "PN", timezone: "Pacific/Pitcairn" },
+  { code: "PR", timezone: "America/Puerto_Rico" },
+  { code: "PS", timezone: "Asia/Gaza" },
+  { code: "PT", timezone: "Europe/Lisbon" },
+  { code: "PW", timezone: "Pacific/Palau" },
+  { code: "PY", timezone: "America/Asuncion" },
+  { code: "QA", timezone: "Asia/Qatar" },
+  { code: "RE", timezone: "Indian/Reunion" },
+  { code: "RO", timezone: "Europe/Bucharest" },
+  { code: "RS", timezone: "Europe/Belgrade" },
+  { code: "RW", timezone: "Africa/Kigali" },
+  { code: "SA", timezone: "Asia/Riyadh" },
+  { code: "SB", timezone: "Pacific/Guadalcanal" },
+  { code: "SC", timezone: "Indian/Mahe" },
+  { code: "SD", timezone: "Africa/Khartoum" },
+  { code: "SH", timezone: "Atlantic/St_Helena" },
+  { code: "SI", timezone: "Europe/Ljubljana" },
+  { code: "SJ", timezone: "Arctic/Longyearbyen" },
+  { code: "SK", timezone: "Europe/Bratislava" },
+  { code: "SL", timezone: "Africa/Freetown" },
+  { code: "SM", timezone: "Europe/San_Marino" },
+  { code: "SN", timezone: "Africa/Dakar" },
+  { code: "SO", timezone: "Africa/Mogadishu" },
+  { code: "SR", timezone: "America/Paramaribo" },
+  { code: "SS", timezone: "Africa/Juba" },
+  { code: "ST", timezone: "Africa/Sao_Tome" },
+  { code: "SV", timezone: "America/El_Salvador" },
+  { code: "SX", timezone: "America/Lower_Princes" },
+  { code: "SY", timezone: "Asia/Damascus" },
+  { code: "SZ", timezone: "Africa/Mbabane" },
+  { code: "TC", timezone: "America/Grand_Turk" },
+  { code: "TD", timezone: "Africa/Ndjamena" },
+  { code: "TF", timezone: "Indian/Kerguelen" },
+  { code: "TG", timezone: "Africa/Lome" },
+  { code: "TJ", timezone: "Asia/Dushanbe" },
+  { code: "TK", timezone: "Pacific/Fakaofo" },
+  { code: "TL", timezone: "Asia/Dili" },
+  { code: "TM", timezone: "Asia/Ashgabat" },
+  { code: "TN", timezone: "Africa/Tunis" },
+  { code: "TO", timezone: "Pacific/Tongatapu" },
+  { code: "TT", timezone: "America/Port_of_Spain" },
+  { code: "TV", timezone: "Pacific/Funafuti" },
+  { code: "TZ", timezone: "Africa/Dar_es_Salaam" },
+  { code: "UG", timezone: "Africa/Kampala" },
+  { code: "UM", timezone: "Pacific/Midway" },
+  { code: "UY", timezone: "America/Montevideo" },
+  { code: "UZ", timezone: "Asia/Tashkent" },
+  { code: "VA", timezone: "Europe/Vatican" },
+  { code: "VC", timezone: "America/St_Vincent" },
+  { code: "VE", timezone: "America/Caracas" },
+  { code: "VG", timezone: "America/Tortola" },
+  { code: "VI", timezone: "America/St_Thomas" },
+  { code: "VU", timezone: "Pacific/Efate" },
+  { code: "WF", timezone: "Pacific/Wallis" },
+  { code: "WS", timezone: "Pacific/Apia" },
+  { code: "YE", timezone: "Asia/Aden" },
+  { code: "YT", timezone: "Indian/Mayotte" },
+  { code: "ZM", timezone: "Africa/Lusaka" },
+  { code: "ZW", timezone: "Africa/Harare" },
+];
+
+function countryDisplayName(code: string): string {
+  const clean = code.trim().toUpperCase();
+  if (!clean) return "";
+  try {
+    const lang = getLanguage();
+    const display = new Intl.DisplayNames([lang === "zh-CN" ? "zh-CN" : lang], { type: "region" });
+    const name = display.of(clean);
+    if (name && name !== clean) return `${name} (${clean})`;
+  } catch {
+  }
+  return clean;
+}
+
+function countryDefaultTimezone(code: string | null | undefined): string | null {
+  const clean = (code ?? "").trim().toUpperCase();
+  return PROXY_COUNTRIES.find((c) => c.code === clean)?.timezone ?? null;
+}
+
+// Stok proxy gratis per negara (gabungan statistik sumber publik), dimuat sekali per sesi.
+let freeProxyCountryStock: Map<string, number> | null = null;
+let freeProxyCountryStockLoading = false;
+let freeProxyCountryStockError: string | null = null;
+
+function ensureFreeProxyCountryStock() {
+  if (freeProxyCountryStock || freeProxyCountryStockLoading) return;
+  freeProxyCountryStockLoading = true;
+  invoke<FreeProxyCountry[]>("list_free_proxy_countries")
+    .then((list) => {
+      freeProxyCountryStock = new Map(list.map((c) => [c.code, c.listed]));
+      freeProxyCountryStockError = null;
+    })
+    .catch((err) => {
+      freeProxyCountryStockError = String(err);
+    })
+    .finally(() => {
+      freeProxyCountryStockLoading = false;
+      if (modal.kind === "proxy-pool") render();
+    });
+}
+
+function renderPoolCountryOptions(selected: string): string {
+  ensureFreeProxyCountryStock();
+  const stock = freeProxyCountryStock;
+  const codes = new Set(PROXY_COUNTRIES.map((c) => c.code));
+  if (stock) for (const code of stock.keys()) codes.add(code);
+  const all = [...codes].map((code) => ({ code, n: stock?.get(code) ?? 0, name: countryDisplayName(code) }));
+  all.sort((a, b) => (stock ? b.n - a.n : 0) || a.name.localeCompare(b.name));
+  return all
+    .map(({ code, n, name }) => {
+      const label = stock
+        ? n === 0
+          ? `${name} · ${t("无库存")}`
+          : n < 3
+            ? `${name} · ${n} · ${t("库存很少")}`
+            : `${name} · ${n}`
+        : name;
+      const grey = stock && n === 0 ? ' style="color:var(--text-muted,#888)"' : "";
+      return `<option value="${escapeHtml(code)}"${grey} ${selected === code ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    })
+    .join("");
+}
+
+function poolLabelWithCountry(pool: ProxyPool): string {
+  return pool.country ? `[${pool.country}] ${pool.name}` : pool.name;
+}
+
+// Sinaps Hub: chip sisip template rotasi IP ke input proxy.
+function renderProxyTemplateChips(targetId: string, disabled: boolean): string {
+  const chips: Array<{ token: string; label: string }> = [
+    { token: "{session}", label: "按账号粘性会话，可一键换 IP" },
+    { token: "{rand}", label: "每次连接随机换 IP" },
+    { token: "{account}", label: "按账号名区分" },
+  ];
+  return `<div class="preset-chips proxy-template-chips"><span class="modal-desc">${tHtml("插入轮换模板：")}</span>${chips
+    .map(
+      (c) =>
+        `<button class="preset-chip" data-insert-proxy-token="${escapeHtml(c.token)}" data-insert-target="${escapeHtml(targetId)}" title="${tHtml(c.label)}" type="button" ${disabled ? "disabled" : ""}>${escapeHtml(c.token)}</button>`
+    )
+    .join("")}</div>`;
+}
+
+async function refreshPoolDeadNodes(poolId: string | null): Promise<void> {
+  if (!poolId) return;
+  try {
+    const dead = await invoke<string[]>("get_pool_dead_nodes", { poolId });
+    if (modal.kind === "proxy-pool" && modal.poolId === poolId) {
+      modal.deadNodes = dead;
+      render();
+    }
+  } catch {
+  }
+}
+
+function buildManualProxyUrl(
+  scheme: string,
+  host: string,
+  port: string,
+  user: string,
+  pass: string
+): string | null {
+  const cleanHost = host.trim().replace(/^[a-z0-9]+:\/\//i, "").replace(/\/+$/, "");
+  const portNum = Number(port.trim());
+  if (!cleanHost || /[\s/@]/.test(cleanHost) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return null;
+  }
+  const proto = scheme === "socks5" ? "socks5" : "http";
+  const hostPart = cleanHost.includes(":") && !cleanHost.startsWith("[") ? `[${cleanHost}]` : cleanHost;
+  const u = user.trim();
+  const auth = u ? `${encodeURIComponent(u)}${pass ? `:${encodeURIComponent(pass)}` : ""}@` : "";
+  return `${proto}://${auth}${hostPart}:${portNum}`;
+}
 
 type ProxyPoolNodeTestResult = {
   nodeId?: string;
@@ -228,6 +595,22 @@ type ModalMode =
       testResults?: ProxyPoolNodeTestResult[];
       saving?: boolean;
       error?: string;
+      countryDraft?: string;
+      freeAutoHealDraft?: boolean;
+      freeThin?: boolean;
+      webshareKeyDraft?: string;
+      webshareFetching?: boolean;
+      freeProtoDraft?: string;
+      freeFetching?: boolean;
+      freeStatus?: string;
+      freeError?: string;
+      manualSchemeDraft?: string;
+      manualHostDraft?: string;
+      manualPortDraft?: string;
+      manualUserDraft?: string;
+      manualPassDraft?: string;
+      manualAddError?: string;
+      deadNodes?: string[];
       relayEnabledDraft: boolean;
       relayPoolIdDraft: string;
       relayNodeIdDraft: string;
@@ -1371,6 +1754,23 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   dot: { src: "/logos/dot.png", fullBleed: false },
 };
 
+// Sinaps Hub: warna badge inisial untuk platform AI bawaan baru (tanpa logo bermerek).
+const PLATFORM_BADGE_COLORS: Record<string, string> = {
+  chatgpt: "#10a37f",
+  gemini: "#4f7cf7",
+  claude: "#c56a43",
+  deepseek: "#4d6bfe",
+  perplexity: "#1f8a8a",
+  kimi: "#3b3b3b",
+  qwen: "#6155f5",
+  copilot: "#2f6fd6",
+  metaai: "#0866ff",
+  mistral: "#e8590c",
+  grokweb: "#222222",
+  zai: "#2c5be0",
+  poe: "#7a4ce0",
+};
+
 const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
   {
     name: "极致简洁中文",
@@ -1541,6 +1941,21 @@ const EXTERNAL_AGENT_PRESETS: Array<{
 ];
 
 const ICON_REFRESH = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>`;
+// Sinaps Hub: hasil "Cek IP" per kartu akun (kunci provider:uuid).
+const accountIpChecks: Record<string, { busy: boolean; ok?: boolean; text?: string }> = {};
+
+function renderCheckIpButton(acc: AccountRecord, cls: string): string {
+  const key = `${acc.providerId}:${acc.uuid}`;
+  const busy = Boolean(accountIpChecks[key]?.busy);
+  return `<button class="${cls} check-ip-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-check-ip-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("测速查IP")}" aria-label="${tHtml("测速查IP")}" type="button" ${busy ? "disabled" : ""}>${busy ? "…" : "IP"}</button>`;
+}
+
+function renderCheckIpResult(acc: AccountRecord): string {
+  const res = accountIpChecks[`${acc.providerId}:${acc.uuid}`];
+  if (!res || res.busy || !res.text) return "";
+  return `<div class="proxy-test-box account-ip-result ${res.ok ? "ok" : "err"}">${escapeHtml(res.text)}</div>`;
+}
+
 const ICON_EDIT = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
 const ICON_TRASH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
 const ICON_USER_PLUS = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`;
@@ -3675,6 +4090,7 @@ function renderDesktopContactsTab(
                                       <button class="reorder-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-move-uuid="${escapeHtml(acc.uuid)}" data-move-dir="down" title="${tHtml("下移")}" aria-label="${tHtml("下移")}" type="button" ${aIdx === filtered.length - 1 ? "disabled" : ""}>▼</button>
                                     </div>
                                   ` : ""}
+                                  ${renderCheckIpButton(acc, "wx-row-op-btn")}
                                   <button class="wx-row-op-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("编辑")}" type="button">${ICON_EDIT}</button>
                                   <button class="wx-row-op-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("移除")}" type="button">${ICON_TRASH}</button>
                                 </div>
@@ -4196,6 +4612,8 @@ function renderDesktopDetailDrawer(
         <div class="wx-drawer-actions">
           <button class="wx-drawer-btn" data-desktop-pin-id="${escapeHtml(pinId)}" type="button">${desktopPinnedIds.has(pinId) ? t("取消置顶") : t("置顶该账号")}</button>
           <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("编辑名称 / 代理 / Cookie")}</button>
+          <button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-check-ip-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("测速查IP")}</button>
+          ${renderCheckIpResult(acc)}
           ${
             canToggleLightweight
               ? `<button class="wx-drawer-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(acc.uuid)}" data-lightweight-enabled="${lightweight ? "1" : "0"}" type="button">${lightweight ? t("切换网页隔离模式") : t("切换轻量原生对话")}</button>`
@@ -4714,7 +5132,9 @@ function renderProviderLogo(provider: ProviderInfo, extraClass = ""): string {
     return `<img src="${cfg.src}" alt="${escapeHtml(provider.shortName)}" class="${cls}" draggable="false" />`;
   }
   const initial = Array.from(provider.shortName.trim())[0]?.toUpperCase() || "A";
-  const color = provider.isCustom ? customProviderBadgeColor(provider.id) : "";
+  const color = provider.isCustom
+    ? customProviderBadgeColor(provider.id)
+    : (PLATFORM_BADGE_COLORS[provider.id] ?? "");
   const styleAttr = color ? ` style="background:${color};color:#fff"` : "";
   return `<span class="group-provider-tag ${escapeHtml(extraClass)}"${styleAttr}>${escapeHtml(initial)}</span>`;
 }
@@ -6733,6 +7153,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const selectedPool = accountModal.proxyPoolIdDraft
       ? pools.find((pl) => pl.id === accountModal.proxyPoolIdDraft) ?? null
       : null;
+    const accLocked = Boolean(currentAcc?.proxyCountryLock);
+    const lockBusy = Boolean(accountModal.lockSaving);
+    const savedPoolMatches = Boolean(currentAcc && selectedPool && currentAcc.proxyPoolId === selectedPool.id);
     const hasSessionTemplate = selectedPool
       ? selectedPool.proxies.some((p) => /\{session\}|%7bsession%7d/i.test(p))
       : /\{session\}|%7bsession%7d/i.test(modal.proxyDraft);
@@ -6758,12 +7181,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${supportsProxy ? `
             ${pools.length > 0 ? `
               <label class="modal-desc" for="modal-proxy-pool-select">${tHtml("代理方式（绑定代理池或使用独立代理）")}</label>
-              <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
+              <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting || accLocked ? "disabled" : ""}>
                 <option value="" ${!selectedPool ? "selected" : ""}>${tHtml("不使用代理池（独立代理 / 系统直连）")}</option>
                 ${pools
                   .map(
                     (pl) =>
-                      `<option value="${escapeHtml(pl.id)}" ${accountModal.proxyPoolIdDraft === pl.id ? "selected" : ""}>${tHtml(pl.dynamicRotating ? "代理池 · {0} [动态]" : "代理池 · {0}", escapeHtml(pl.name))}</option>`
+                      `<option value="${escapeHtml(pl.id)}" ${accountModal.proxyPoolIdDraft === pl.id ? "selected" : ""}>${tHtml(pl.dynamicRotating ? "代理池 · {0} [动态]" : "代理池 · {0}", escapeHtml(poolLabelWithCountry(pl)))}</option>`
                   )
                   .join("")}
               </select>
@@ -6793,8 +7216,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     ${!creating && hasSessionTemplate ? `<button id="proxy-rotate-session-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyRotating ? t("切换中...") : t("换 IP")}</button>` : ""}
                     <button id="proxy-test-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyTesting ? t("探测中...") : t("测速查IP")}</button>
                   </div>
+                  ${renderProxyTemplateChips("modal-proxy-input", saving)}
                   ${
-                    !isMobilePlatform(state.platform)
+                    true
                       ? `
                         <label class="modal-check-row">
                           <input id="modal-proxy-via-relay-toggle" class="setting-checkbox" type="checkbox" ${modal.proxyViaRelayDraft ? "checked" : ""} ${saving || proxyTesting ? "disabled" : ""} />
@@ -6815,6 +7239,35 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 `
             }
             ${testRes ? `<div id="proxy-test-result" class="proxy-test-box ${testRes.ok ? "ok" : "err"}">${escapeHtml(testRes.message)}</div>` : ""}
+            ${
+              !creating && (selectedPool || accLocked)
+                ? `
+                  <div class="country-lock-box ${accLocked ? "locked" : ""}">
+                    <div class="sync-inline-row">
+                      <span class="modal-desc">${
+                        accLocked
+                          ? tHtml(
+                              "已锁定为 {0}：只使用该国家代理池的节点，时区跟随国家；节点全部不可用时停止连接，不会使用真实 IP。",
+                              escapeHtml(
+                                countryDisplayName(
+                                  pools.find((pl) => pl.id === currentAcc?.proxyPoolId)?.country ?? ""
+                                )
+                              )
+                            )
+                          : !selectedPool?.country
+                            ? tHtml("此代理池未设置国家，请先在代理池中选择国家再锁定。")
+                            : !savedPoolMatches
+                              ? tHtml("请先保存代理池选择，再锁定国家。")
+                              : tHtml("锁定后此账号只能使用该国家的代理节点，且时区跟随国家。")
+                      }</span>
+                      <button id="account-country-lock-btn" class="btn mini-test-btn" type="button" ${
+                        saving || lockBusy || (!accLocked && (!selectedPool?.country || !savedPoolMatches)) ? "disabled" : ""
+                      }>${lockBusy ? t("处理中...") : accLocked ? t("解除锁定") : t("锁定国家")}</button>
+                    </div>
+                  </div>
+                `
+                : ""
+            }
             <div class="modal-hint">${
               selectedPool
                 ? tHtml("固定节点后该账号优先走所选节点；若全部池节点挂掉则拦截直连。点击「测速查IP」可实时验证命中节点与出口 IP。")
@@ -6827,11 +7280,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             }</div>
           ` : ""}
           <label class="modal-desc" for="modal-timezone-input">${tHtml("自定义时区（留空跟随系统）")}</label>
-          <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+          <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving || accLocked ? "disabled" : ""} />
           <div class="preset-chips">
             ${TIMEZONE_PRESETS.map(
               (p) =>
-                `<button class="preset-chip" data-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
+                `<button class="preset-chip" data-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving || accLocked ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
             ).join("")}
           </div>
           <div class="modal-hint">${platform === "windows" ? t("通过 WebView2 原生接口按账号独立生效，留空则使用系统时区。") : t("文档加载前注入该账号独立页面，支持夏令时，留空则使用系统时区。")}</div>
@@ -7704,8 +8157,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const saving = Boolean(ppModal.saving);
     const testing = Boolean(ppModal.testing);
     const subFetching = Boolean(ppModal.subFetching);
-    const busyPool = saving || testing || subFetching;
+    const freeFetching = Boolean(ppModal.freeFetching);
+    const busyPool = saving || testing || subFetching || freeFetching;
     const editing = Boolean(ppModal.poolId);
+    const countryDraft = (ppModal.countryDraft ?? "").toUpperCase();
     const poolAccounts = state.accounts;
     const providerMap = new Map(state.providers.map((p) => [p.id, localizeProviderShortName(p)]));
     const isDesktop = !isMobilePlatform(platform);
@@ -7776,7 +8231,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <div class="modal-card proxy-pool-modal">
           <div class="modal-title">${tHtml("路由器代理池（多对多绑定）")}</div>
           ${
-            isDesktop
+            // Sinaps Hub: rantai pre-proxy juga tersedia di Android (engine sing-box mobile).
+            true
               ? `
                 <div class="relay-proxy-card">
                   <div class="relay-proxy-head">
@@ -7823,10 +8279,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         `
                     }
                   </div>
-                  <label class="pool-bypass-tun-row" style="margin-top:0">
+                  ${
+                    isDesktop
+                      ? `<label class="pool-bypass-tun-row" style="margin-top:0">
                     <input id="relay-bypass-tun-checkbox" type="checkbox" ${ppModal.relayBypassTunDraft ? "checked" : ""} ${relayBusy ? "disabled" : ""} />
                     <span>${tHtml("绕过系统 TUN 直连节点（避免与小火箭/Clash 双层代理）")}</span>
-                  </label>
+                  </label>`
+                      : ""
+                  }
                   <label class="pool-bypass-tun-row" style="margin-top:0">
                     <input id="relay-enable-ipv6-checkbox" type="checkbox" ${ppModal.relayEnableIpv6Draft ? "checked" : ""} ${relayBusy ? "disabled" : ""} />
                     <span>${tHtml("开启 IPv6 双栈支持（允许节点与 DNS 解析 IPv6）")}</span>
@@ -7841,7 +8301,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             ${pools
               .map((p) => {
                 const cnt = p.proxies.length + (p.subscriptionNodes ?? []).filter((n) => n.enabled).length;
-                return `<button class="pool-tab-btn ${ppModal.poolId === p.id ? "active" : ""}" data-select-pool="${escapeHtml(p.id)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(p.name)} <span>(${cnt})</span></button>`;
+                return `<button class="pool-tab-btn ${ppModal.poolId === p.id ? "active" : ""}" data-select-pool="${escapeHtml(p.id)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(poolLabelWithCountry(p))} <span>(${cnt})</span></button>`;
               })
               .join("")}
             <button id="pool-new-tab-btn" class="pool-tab-btn ${!ppModal.poolId ? "active" : ""}" type="button" ${saving ? "disabled" : ""}>${tHtml("+ 新建池")}</button>
@@ -7850,6 +8310,27 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="proxy-pool-col">
               <label class="modal-desc" for="pool-name-input">${tHtml("代理池名称")}</label>
               <input id="pool-name-input" class="modal-input" maxlength="40" placeholder="${tHtml("例如：美西住宅池")}" value="${escapeHtml(ppModal.nameDraft)}" ${saving ? "disabled" : ""} />
+              <label class="modal-desc" for="pool-country-select">${tHtml("国家（可选，选择后自动设置时区）")}</label>
+              <select id="pool-country-select" class="modal-input modal-select" ${busyPool ? "disabled" : ""}>
+                <option value="" ${!countryDraft ? "selected" : ""}>${tHtml("未指定国家")}</option>
+                ${renderPoolCountryOptions(countryDraft)}
+                ${countryDraft && !PROXY_COUNTRIES.some((c) => c.code === countryDraft) ? `<option value="${escapeHtml(countryDraft)}" selected>${escapeHtml(countryDisplayName(countryDraft))}</option>` : ""}
+              </select>
+              <div class="modal-hint">${
+                freeProxyCountryStock
+                  ? tHtml("数字 = 公开来源当前列出的代理数量（来源已检测，获取时会再次检测）；灰色 = 暂无库存，只能手动添加。")
+                  : freeProxyCountryStockError
+                    ? escapeHtml(tBackend(freeProxyCountryStockError))
+                    : tHtml("正在读取各国家的免费代理库存...")
+              }</div>
+              ${
+                ppModal.deadNodes && ppModal.deadNodes.length > 0
+                  ? `<div class="update-error-box dead-nodes-box" role="note">
+                      <div>${tHtml("已停用 {0} 个节点（连续失败 3 次），保存或更新列表后重新启用：", ppModal.deadNodes.length)}</div>
+                      <div class="dead-nodes-list">${ppModal.deadNodes.map((n) => `<code>${escapeHtml(n)}</code>`).join(" ")}</div>
+                    </div>`
+                  : ""
+              }
               <div class="pool-source-box">
                 <div class="pool-source-header">
                   <div class="pool-source-tabs" role="tablist">
@@ -7903,8 +8384,67 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                       }
                     `
                     : `
+                      <div class="free-proxy-box">
+                        <div class="modal-desc"><strong>${tHtml("免费公共代理")}</strong></div>
+                        <div class="update-error-box free-proxy-warning" role="note">${tHtml("公共代理 · 运营方未知：来自公开列表，任何人都可使用，可能被监听或随时失效，不要用于重要账号。")}</div>
+                        <div class="sync-inline-row">
+                          <select id="pool-free-proto-select" class="modal-input modal-select" ${busyPool ? "disabled" : ""}>
+                            <option value="all" ${(ppModal.freeProtoDraft ?? "all") === "all" ? "selected" : ""}>HTTP + SOCKS5</option>
+                            <option value="http" ${ppModal.freeProtoDraft === "http" ? "selected" : ""}>HTTP</option>
+                            <option value="socks5" ${ppModal.freeProtoDraft === "socks5" ? "selected" : ""}>SOCKS5</option>
+                          </select>
+                          <button id="pool-free-fetch-btn" class="btn mini-test-btn" type="button" ${busyPool ? "disabled" : ""}>${freeFetching ? t("获取中...") : t("获取免费代理")}</button>
+                        </div>
+                        <div class="modal-hint">${tHtml("只保留出口 IP 与所选国家一致、HTTPS 证书校验通过且两次检测出口相同的代理。")}</div>
+                        <div class="sync-inline-row">
+                          <button id="pool-community-nodes-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("改用社区节点（vless/vmess 等，需手动选择）")}</button>
+                        </div>
+                        ${ppModal.freeError ? `<div class="update-error-box" role="alert">${escapeHtml(tBackend(ppModal.freeError))}</div>` : ""}
+                        ${
+                          ppModal.freeThin
+                            ? `<div class="update-error-box" role="note">${tHtml("此国家的普通免费代理很少或没有。可以手动选择上方的「社区节点」（不会自动开启），或填入你自己的代理 / Webshare Key。")}</div>`
+                            : ""
+                        }
+                        ${ppModal.freeStatus ? `<div class="relay-proxy-status">${escapeHtml(ppModal.freeStatus)}</div>` : ""}
+                        <label class="modal-check-row">
+                          <input id="pool-free-autoheal-checkbox" class="setting-checkbox" type="checkbox" ${ppModal.freeAutoHealDraft ? "checked" : ""} ${busyPool || !countryDraft ? "disabled" : ""} />
+                          <span>${tHtml("每 10 分钟自动复检：移除失效或出口国家不符的代理，并从公开来源补充（需选择国家）")}</span>
+                        </label>
+                      </div>
+                      <div class="manual-proxy-add-box">
+                        <div class="modal-desc"><strong>${tHtml("Webshare（使用你自己的账号）")}</strong></div>
+                        <div class="modal-hint">${tHtml("填入你自己的 Webshare API Key 导入其代理。免费套餐的代理位置随机，无法按国家锁定。Key 不会被保存。")}</div>
+                        <div class="sync-inline-row">
+                          <input id="pool-webshare-key" class="modal-input" type="password" autocomplete="off" maxlength="200" placeholder="${tHtml("Webshare API Key")}" value="${escapeHtml(ppModal.webshareKeyDraft ?? "")}" ${busyPool ? "disabled" : ""} />
+                          <button id="pool-webshare-btn" class="btn mini-test-btn" type="button" ${busyPool || ppModal.webshareFetching ? "disabled" : ""}>${ppModal.webshareFetching ? t("获取中...") : t("导入")}</button>
+                        </div>
+                      </div>
+                      <div class="manual-proxy-add-box">
+                        <div class="modal-desc"><strong>${tHtml("手动添加单个代理")}</strong></div>
+                        <div class="sync-inline-row">
+                          <select id="pool-manual-scheme" class="modal-input modal-select" ${saving ? "disabled" : ""}>
+                            <option value="http" ${(ppModal.manualSchemeDraft ?? "http") === "http" ? "selected" : ""}>HTTP</option>
+                            <option value="socks5" ${ppModal.manualSchemeDraft === "socks5" ? "selected" : ""}>SOCKS5</option>
+                          </select>
+                          <input id="pool-manual-host" class="modal-input" maxlength="253" placeholder="${tHtml("主机（IP 或域名）")}" value="${escapeHtml(ppModal.manualHostDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+                          <input id="pool-manual-port" class="modal-input" maxlength="5" inputmode="numeric" placeholder="${tHtml("端口")}" value="${escapeHtml(ppModal.manualPortDraft ?? "")}" autocomplete="off" ${saving ? "disabled" : ""} />
+                        </div>
+                        <div class="sync-inline-row">
+                          <input id="pool-manual-user" class="modal-input" maxlength="128" placeholder="${tHtml("用户名（可选）")}" value="${escapeHtml(ppModal.manualUserDraft ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+                          <input id="pool-manual-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("密码（可选）")}" value="${escapeHtml(ppModal.manualPassDraft ?? "")}" autocomplete="off" ${saving ? "disabled" : ""} />
+                          <button id="pool-manual-add-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("+ 添加到列表")}</button>
+                        </div>
+                        ${ppModal.manualAddError ? `<div class="update-error-box" role="alert">${escapeHtml(ppModal.manualAddError)}</div>` : ""}
+                      </div>
+                      <div class="modal-hint">${tHtml("每行一个，可一次粘贴多行；订阅链接请切换到「订阅节点」。")}</div>
                       <textarea id="pool-proxies-input" class="modal-input pool-textarea" rows="4" placeholder="http://{account}:TOKEN@127.0.0.1:2260&#10;https://user:pass@proxy.example.com:8443&#10;http://127.0.0.1:17891-17895&#10;socks5://user:pass@1.2.3.4:1080" spellcheck="false" ${saving ? "disabled" : ""}>${escapeHtml(ppModal.proxiesDraft)}</textarea>
+                      ${renderProxyTemplateChips("pool-proxies-input", saving)}
                       <div class="modal-hint">${tHtml("支持纯动态入口（如 socks5://user:pass@host:1000）及模板占位符：{0}（按账号粘性会话，可一键换 IP）、{1}（按连接随机换 IP）", "<code>{session}</code>", "<code>{rand}</code>")}</div>
+                      ${
+                        ppModal.testResults && ppModal.testResults.some((r) => !r.ok)
+                          ? `<div class="sync-inline-row"><button id="pool-manual-keep-ok-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("删除不可用")}</button></div>`
+                          : ""
+                      }
                       ${
                         ppModal.testResults && ppModal.testResults.length > 0
                           ? `<div class="pool-test-list">
@@ -7976,12 +8516,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               : acc.proxyUrl
                                 ? `<span class="pool-acc-tag">${tHtml("独立代理")}</span>`
                                 : "";
+                          const lockedAcc = Boolean(acc.proxyCountryLock);
                           return `
                             <label class="pool-account-item ${checked ? "checked" : ""}">
-                              <input type="checkbox" data-pool-account-provider="${escapeHtml(acc.providerId)}" data-pool-account-uuid="${escapeHtml(acc.uuid)}" ${checked ? "checked" : ""} ${saving ? "disabled" : ""} />
+                              <input type="checkbox" data-pool-account-provider="${escapeHtml(acc.providerId)}" data-pool-account-uuid="${escapeHtml(acc.uuid)}" ${checked ? "checked" : ""} ${saving || lockedAcc ? "disabled" : ""} />
                               <span class="pool-acc-tag">${escapeHtml(pShort)}</span>
                               <span class="pool-acc-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
                               ${badge}
+                              ${lockedAcc ? `<span class="pool-acc-tag">${tHtml("已锁定")}</span>` : ""}
                             </label>
                           `;
                         })
@@ -8740,6 +9282,7 @@ function renderAccountRowHtml(
             ${timezoneBadgeHtml}
             ${alertBadgeHtml}
           </div>
+          ${renderCheckIpResult(acc)}
           ${showManualAliasHint ? `<div class="alias-manual-hint"><span>${tHtml("未获取到邮箱")}</span><button class="inline-rename-link" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("手动改名")}</button></div>` : ""}
           ${compactSubHtml}
           ${!hasDetail && !isLoggedOut && !hasPageError && !switching && cookieInfo ? `<div class="cookie-expiry-line inline ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.shortText)}</span></div>` : ""}
@@ -8762,6 +9305,7 @@ function renderAccountRowHtml(
               <span class="copy-cookie-icon" aria-hidden="true"></span>
             </button>
           ` : ""}
+          ${renderCheckIpButton(acc, "action-icon-btn")}
           <button class="action-icon-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("账号设置")}" type="button">${ICON_EDIT}</button>
           <button class="action-icon-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("从本机移除")}" type="button">${ICON_TRASH}</button>
           ${isMobile && canReorder ? `<button class="mob-drag-handle" data-mob-drag-provider="${escapeHtml(acc.providerId)}" data-mob-drag-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
@@ -16026,6 +16570,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       nameDraft: firstPool ? firstPool.name : t("默认代理池"),
       proxiesDraft: firstPool ? firstPool.proxies.join("\n") : "",
       timezoneDraft: firstPool?.timezone ?? "",
+      countryDraft: firstPool?.country ?? "",
+      freeAutoHealDraft: Boolean(firstPool?.freeAutoHeal),
       bypassTunDraft: firstPool?.bypassTun ?? true,
       dynamicRotatingDraft: Boolean(firstPool?.dynamicRotating),
       selectedAccounts,
@@ -16040,6 +16586,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       relayBypassTunDraft: relayCfg?.bypassTun ?? true,
       relayEnableIpv6Draft: Boolean(relayCfg?.enableIpv6),
     });
+    void refreshPoolDeadNodes(firstPool ? firstPool.id : null);
   };
 
   document.querySelector("#proxy-pool-btn")?.addEventListener("click", openProxyPoolModal);
@@ -16129,6 +16676,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           nameDraft: found.name,
           proxiesDraft: found.proxies.join("\n"),
           timezoneDraft: found.timezone ?? "",
+          countryDraft: found.country ?? "",
+          freeAutoHealDraft: Boolean(found.freeAutoHeal),
           bypassTunDraft: found.bypassTun ?? true,
           dynamicRotatingDraft: Boolean(found.dynamicRotating),
           selectedAccounts: state.accounts
@@ -16147,6 +16696,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           relaySavedMsg: modal.relaySavedMsg,
         };
         render();
+        void refreshPoolDeadNodes(found.id);
       });
     });
 
@@ -16158,6 +16708,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         nameDraft: t("代理池 {0}", (state.proxyPools ?? []).length + 1),
         proxiesDraft: "",
         timezoneDraft: "",
+        countryDraft: "",
+        freeAutoHealDraft: false,
         bypassTunDraft: true,
         dynamicRotatingDraft: false,
         selectedAccounts: [],
@@ -16362,22 +16914,224 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     document.querySelector("#pool-select-all-btn")?.addEventListener("click", () => {
       if (modal.kind !== "proxy-pool") return;
-      modal.selectedAccounts = state.accounts.map((a) => ({
-        providerId: a.providerId,
-        uuid: a.uuid,
-      }));
+      const poolIdForSelect = modal.poolId;
+      modal.selectedAccounts = state.accounts
+        .filter((a) => !a.proxyCountryLock || a.proxyPoolId === poolIdForSelect)
+        .map((a) => ({
+          providerId: a.providerId,
+          uuid: a.uuid,
+        }));
       render();
     });
     document.querySelector("#pool-select-unassigned-btn")?.addEventListener("click", () => {
       if (modal.kind !== "proxy-pool") return;
+      const poolIdForUnassigned = modal.poolId;
       modal.selectedAccounts = state.accounts
-        .filter((a) => !a.proxyPoolId && !a.proxyUrl)
+        .filter(
+          (a) =>
+            (!a.proxyPoolId && !a.proxyUrl && !a.proxyCountryLock) ||
+            (a.proxyCountryLock && a.proxyPoolId === poolIdForUnassigned)
+        )
         .map((a) => ({ providerId: a.providerId, uuid: a.uuid }));
       render();
     });
     document.querySelector("#pool-clear-select-btn")?.addEventListener("click", () => {
       if (modal.kind !== "proxy-pool") return;
-      modal.selectedAccounts = [];
+      const poolIdForClear = modal.poolId;
+      modal.selectedAccounts = state.accounts
+        .filter((a) => a.proxyCountryLock && a.proxyPoolId === poolIdForClear)
+        .map((a) => ({ providerId: a.providerId, uuid: a.uuid }));
+      render();
+    });
+
+    // Sinaps Hub: negara pool -> zona waktu otomatis.
+    document.querySelector<HTMLSelectElement>("#pool-country-select")?.addEventListener("change", (e) => {
+      if (modal.kind !== "proxy-pool") return;
+      const code = (e.currentTarget as HTMLSelectElement).value.trim().toUpperCase();
+      modal.countryDraft = code;
+      const tz = countryDefaultTimezone(code);
+      if (tz) modal.timezoneDraft = tz;
+      modal.freeError = undefined;
+      render();
+    });
+    document.querySelector<HTMLInputElement>("#pool-free-autoheal-checkbox")?.addEventListener("change", (e) => {
+      if (modal.kind !== "proxy-pool") return;
+      modal.freeAutoHealDraft = (e.target as HTMLInputElement).checked;
+    });
+    document.querySelector<HTMLInputElement>("#pool-webshare-key")?.addEventListener("input", (e) => {
+      if (modal.kind !== "proxy-pool") return;
+      modal.webshareKeyDraft = (e.target as HTMLInputElement).value;
+    });
+    document.querySelector("#pool-webshare-btn")?.addEventListener("click", async () => {
+      if (modal.kind !== "proxy-pool" || modal.saving || modal.webshareFetching) return;
+      const cur = modal;
+      const key = (cur.webshareKeyDraft ?? "").trim();
+      if (!key) {
+        cur.freeError = t("请填写 Webshare API Key");
+        render();
+        return;
+      }
+      cur.webshareFetching = true;
+      cur.freeError = undefined;
+      render();
+      try {
+        const list = await invoke<string[]>("fetch_webshare_proxies", { apiKey: key });
+        if (modal !== cur) return;
+        const existing = cur.proxiesDraft.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const merged = [...existing];
+        for (const p of list) if (!merged.includes(p)) merged.push(p);
+        cur.proxiesDraft = merged.join("\n");
+        cur.webshareKeyDraft = "";
+        cur.freeStatus = t("已从 Webshare 导入 {0} 个代理（保存后生效）", list.length);
+      } catch (err) {
+        if (modal === cur) cur.freeError = String(err);
+      } finally {
+        cur.webshareFetching = false;
+        if (modal === cur) render();
+      }
+    });
+    document.querySelector("#pool-community-nodes-btn")?.addEventListener("click", () => {
+      if (modal.kind !== "proxy-pool" || modal.saving) return;
+      const country = (modal.countryDraft ?? "").trim().toUpperCase();
+      if (!country) {
+        modal.freeError = t("请先选择国家");
+        render();
+        return;
+      }
+      // Opt-in: node relawan komunitas (Au1rxx/free-vpn-subscriptions, MIT), per negara.
+      if (!window.confirm(t("社区节点由不明志愿者运营，可能记录或篡改流量，不要用于重要账号。仍要使用吗？"))) return;
+      modal.sourceTab = "sub";
+      modal.subUrlDraft = `https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-${country}.yaml`;
+      modal.subError = undefined;
+      modal.freeError = undefined;
+      render();
+    });
+    document.querySelector<HTMLSelectElement>("#pool-free-proto-select")?.addEventListener("change", (e) => {
+      if (modal.kind !== "proxy-pool") return;
+      modal.freeProtoDraft = (e.currentTarget as HTMLSelectElement).value;
+    });
+    document.querySelector("#pool-free-fetch-btn")?.addEventListener("click", async () => {
+      const cur = modal;
+      if (cur.kind !== "proxy-pool" || cur.freeFetching || cur.testing || cur.saving) return;
+      const country = (cur.countryDraft ?? "").trim().toUpperCase();
+      if (!country) {
+        cur.freeError = t("请先选择国家");
+        cur.freeStatus = undefined;
+        render();
+        return;
+      }
+      const proto = cur.freeProtoDraft ?? "all";
+      const protocols = proto === "http" ? ["http"] : proto === "socks5" ? ["socks5"] : ["http", "socks5"];
+      cur.freeFetching = true;
+      cur.freeError = undefined;
+      cur.freeStatus = undefined;
+      render();
+      try {
+        cur.freeThin = false;
+        const fetched = await invoke<FreeProxyFetchResult>("fetch_free_proxies", {
+          country,
+          protocols,
+          limit: 20,
+        });
+        if (modal !== cur) return;
+        if (fetched.proxies.length < 3) cur.freeThin = true;
+        if (fetched.proxies.length === 0) {
+          cur.freeError = t("测试的 {0} 个代理均不可用，请稍后重试或换个国家", fetched.tested);
+        } else {
+          const existing = cur.proxiesDraft
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          const merged = [...existing];
+          for (const p of fetched.proxies) {
+            if (!merged.includes(p.proxy)) merged.push(p.proxy);
+          }
+          cur.proxiesDraft = merged.join("\n");
+          cur.testResults = fetched.proxies.map((p) => ({
+            proxy: p.proxy,
+            ok: true,
+            latencyMs: p.latencyMs,
+            message: t("出口 {0} · {1} · 公共代理（运营方未知）", p.exitIp, fetched.country),
+          }));
+          if (!cur.timezoneDraft.trim()) {
+            cur.timezoneDraft = countryDefaultTimezone(country) ?? "";
+          }
+          cur.freeStatus = t(
+            "已获取 {0} 个，测试 {1} 个，可用 {2} 个（已加入列表，保存后生效）",
+            fetched.totalFound,
+            fetched.tested,
+            fetched.proxies.length
+          ) + (fetched.sources.length ? ` · ${fetched.sources.join(", ")}` : "");
+        }
+      } catch (err) {
+        if (modal === cur) cur.freeError = String(err);
+      } finally {
+        if (modal === cur) {
+          cur.freeFetching = false;
+          render();
+        }
+      }
+    });
+    const bindManualDraft = (selector: string, apply: (m: Extract<ModalMode, { kind: "proxy-pool" }>, v: string) => void) => {
+      document.querySelector<HTMLInputElement | HTMLSelectElement>(selector)?.addEventListener("input", (e) => {
+        if (modal.kind !== "proxy-pool") return;
+        apply(modal, (e.currentTarget as HTMLInputElement | HTMLSelectElement).value);
+      });
+    };
+    bindManualDraft("#pool-manual-scheme", (m, v) => {
+      m.manualSchemeDraft = v;
+    });
+    bindManualDraft("#pool-manual-host", (m, v) => {
+      m.manualHostDraft = v;
+    });
+    bindManualDraft("#pool-manual-port", (m, v) => {
+      m.manualPortDraft = v;
+    });
+    bindManualDraft("#pool-manual-user", (m, v) => {
+      m.manualUserDraft = v;
+    });
+    bindManualDraft("#pool-manual-pass", (m, v) => {
+      m.manualPassDraft = v;
+    });
+    document.querySelector("#pool-manual-add-btn")?.addEventListener("click", () => {
+      if (modal.kind !== "proxy-pool" || modal.saving) return;
+      const schemeEl = document.querySelector<HTMLSelectElement>("#pool-manual-scheme");
+      const url = buildManualProxyUrl(
+        schemeEl?.value ?? modal.manualSchemeDraft ?? "http",
+        modal.manualHostDraft ?? "",
+        modal.manualPortDraft ?? "",
+        modal.manualUserDraft ?? "",
+        modal.manualPassDraft ?? ""
+      );
+      if (!url) {
+        modal.manualAddError = t("请填写主机和有效端口（1-65535）");
+        render();
+        return;
+      }
+      const lines = modal.proxiesDraft
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (!lines.includes(url)) lines.push(url);
+      modal.proxiesDraft = lines.join("\n");
+      modal.manualSchemeDraft = schemeEl?.value ?? modal.manualSchemeDraft;
+      modal.manualHostDraft = "";
+      modal.manualPortDraft = "";
+      modal.manualUserDraft = "";
+      modal.manualPassDraft = "";
+      modal.manualAddError = undefined;
+      modal.testResults = undefined;
+      render();
+    });
+    document.querySelector("#pool-manual-keep-ok-btn")?.addEventListener("click", () => {
+      if (modal.kind !== "proxy-pool" || !modal.testResults) return;
+      const dead = new Set(modal.testResults.filter((r) => !r.ok).map((r) => r.proxy.trim()));
+      modal.proxiesDraft = modal.proxiesDraft
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !dead.has(line))
+        .join("\n");
+      modal.testResults = modal.testResults.filter((r) => r.ok);
       render();
     });
 
@@ -17509,6 +18263,53 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLButtonElement>("[data-insert-proxy-token]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const token = btn.dataset.insertProxyToken ?? "";
+      const target = document.getElementById(btn.dataset.insertTarget ?? "") as
+        | HTMLInputElement
+        | HTMLTextAreaElement
+        | null;
+      if (!token || !target || target.disabled) return;
+      const start = target.selectionStart ?? target.value.length;
+      const end = target.selectionEnd ?? start;
+      target.value = target.value.slice(0, start) + token + target.value.slice(end);
+      const caret = start + token.length;
+      target.focus();
+      target.setSelectionRange(caret, caret);
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-check-ip-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.checkIpUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      const acc = state.accounts.find((a) => a.providerId === targetPid && a.uuid === uuid);
+      if (!acc) return;
+      const key = `${targetPid}:${uuid}`;
+      if (accountIpChecks[key]?.busy) return;
+      accountIpChecks[key] = { busy: true };
+      rerenderPreservingScroll();
+      try {
+        const res = await invoke<ProxyTestResult>("test_account_proxy", {
+          providerId: targetPid,
+          proxyUrl: acc.proxyUrl ?? "",
+          accountUuid: uuid,
+          proxyPoolId: acc.proxyPoolId ?? null,
+          proxyPoolNodeId: acc.proxyPoolNodeId ?? null,
+          proxyViaRelay: Boolean(acc.proxyViaRelay),
+        });
+        accountIpChecks[key] = { busy: false, ok: res.ok, text: tBackend(res.message) };
+      } catch (err) {
+        accountIpChecks[key] = { busy: false, ok: false, text: tBackend(String(err)) };
+      }
+      rerenderPreservingScroll();
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-reload-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -17961,7 +18762,47 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     modal.proxyPoolNodeIdDraft = "";
     modal.proxyTestResult = null;
     modal.error = undefined;
+    // Sinaps Hub: zona waktu ikut negara pool yang dipilih.
+    const pickedPoolId = modal.proxyPoolIdDraft;
+    const pickedPool = (state.proxyPools ?? []).find((pl) => pl.id === pickedPoolId);
+    const pickedTz = pickedPool ? pickedPool.timezone || countryDefaultTimezone(pickedPool.country) : null;
+    if (pickedTz) modal.timezoneDraft = pickedTz;
     render();
+  });
+
+  document.querySelector("#account-country-lock-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "rename" || cur.lockSaving || cur.saving) return;
+    const acc = state.accounts.find(
+      (a) => a.providerId === cur.account.providerId && a.uuid === cur.account.uuid
+    );
+    if (!acc) return;
+    const nextLocked = !acc.proxyCountryLock;
+    cur.lockSaving = true;
+    cur.error = undefined;
+    render();
+    try {
+      snapshot = await invoke<ManagerSnapshot>("set_account_proxy_lock", {
+        providerId: acc.providerId,
+        uuid: acc.uuid,
+        locked: nextLocked,
+      });
+      syncViewModeFromSnapshot(snapshot);
+      const updated = snapshot.accounts.find((a) => a.providerId === acc.providerId && a.uuid === acc.uuid);
+      if (modal === cur && updated) {
+        cur.timezoneDraft = updated.timezone ?? "";
+        cur.proxyPoolIdDraft = updated.proxyPoolId ?? "";
+        cur.proxyDraft = updated.proxyUrl ?? "";
+        cur.proxyViaRelayDraft = Boolean(updated.proxyViaRelay);
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      if (modal === cur) {
+        cur.lockSaving = false;
+        render();
+      }
+    }
   });
 
   document.querySelector<HTMLSelectElement>("#modal-proxy-pool-node-select")?.addEventListener("change", (ev) => {
@@ -19871,6 +20712,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           bypassTun: currentModal.bypassTunDraft,
           dynamicRotating: currentModal.dynamicRotatingDraft,
           enableIpv6: currentModal.relayEnableIpv6Draft,
+          country: (currentModal.countryDraft ?? "").trim().toUpperCase() || null,
+          freeAutoHeal: Boolean(currentModal.freeAutoHealDraft),
         });
       } finally {
         currentModal.saving = false;

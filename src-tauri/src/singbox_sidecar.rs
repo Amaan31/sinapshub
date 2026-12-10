@@ -2278,23 +2278,25 @@ pub use desktop_runtime::{
 mod mobile_runtime;
 
 #[cfg(mobile)]
+#[allow(unused_imports)]
 pub use mobile_runtime::{
-  get_pool_local_nodes, get_pool_local_proxies, shutdown_all, sync_runtime,
+  get_chained_account_proxy, get_pool_local_nodes, get_pool_local_proxies, get_relay_local_proxy,
+  probe_chained_proxy_temp, shutdown_all, sync_chain_runtime, sync_runtime,
   test_subscription_nodes_temp, validate_subscription_nodes,
 };
 
-#[cfg(not(desktop))]
+#[cfg(not(any(desktop, mobile)))]
 pub fn get_chained_account_proxy(_account_uuid: &str) -> Option<Url> {
   None
 }
 
-#[cfg(not(desktop))]
+#[cfg(not(any(desktop, mobile)))]
 #[allow(dead_code)]
 pub fn get_relay_local_proxy() -> Option<Url> {
   None
 }
 
-#[cfg(not(desktop))]
+#[cfg(not(any(desktop, mobile)))]
 pub async fn probe_chained_proxy_temp(
   _app: &tauri::AppHandle,
   _relay_spec: &RelayOutboundSpec,
@@ -2582,6 +2584,8 @@ default            192.168.1.1        UGScIg                en0
       node_filter: None,
       subscription_nodes: nodes.clone(),
       subscription_updated_at_ms: None,
+      country: None,
+      free_auto_heal: false,
       bypass_tun: true,
       dynamic_rotating: false,
       updated_at_ms: 0,
