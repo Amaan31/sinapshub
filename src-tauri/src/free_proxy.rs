@@ -432,6 +432,9 @@ struct DohResolver {
   client: reqwest::Client,
 }
 
+/// Batas total waktu DoH sebelum jatuh ke DNS sistem.
+const DOH_BUDGET: Duration = Duration::from_secs(4);
+
 #[derive(Deserialize)]
 struct DohAnswer {
   #[serde(rename = "type")]
@@ -462,22 +465,38 @@ impl reqwest::dns::Resolve for DohResolver {
     let client = self.client.clone();
     let host = name.as_str().to_string();
     Box::pin(async move {
-      for endpoint in ["https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"] {
-        let mut ips = Vec::new();
-        for rtype in ["A", "AAAA"] {
-          let Ok(resp) = client
-            .get(endpoint)
-            .query(&[("name", host.as_str()), ("type", rtype)])
-            .header(reqwest::header::ACCEPT, "application/dns-json")
-            .send()
-            .await
-          else {
-            continue;
-          };
-          if let Ok(body) = resp.text().await {
-            ips.extend(parse_doh(&body));
+      // DoH dibatasi total 4 detik: di jaringan yang memblokir 1.1.1.1/8.8.8.8 (koneksi
+      // menggantung), resolusi harus cepat jatuh ke DNS sistem, bukan menghabiskan seluruh
+      // timeout unduhan (ditemukan saat tes di emulator Android, 11 Des 2026).
+      let doh = async {
+        for endpoint in ["https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"] {
+          let mut ips = Vec::new();
+          for rtype in ["A", "AAAA"] {
+            let resp = match client
+              .get(endpoint)
+              .query(&[("name", host.as_str()), ("type", rtype)])
+              .header(reqwest::header::ACCEPT, "application/dns-json")
+              .send()
+              .await
+            {
+              Ok(resp) => resp,
+              // Endpoint tidak terjangkau: jangan coba tipe record berikutnya di endpoint ini.
+              Err(_) => break,
+            };
+            if let Ok(body) = resp.text().await {
+              ips.extend(parse_doh(&body));
+            }
+            if !ips.is_empty() {
+              break;
+            }
+          }
+          if !ips.is_empty() {
+            return ips;
           }
         }
+        Vec::new()
+      };
+      if let Ok(ips) = tokio::time::timeout(DOH_BUDGET, doh).await {
         if !ips.is_empty() {
           let addrs: reqwest::dns::Addrs =
             Box::new(ips.into_iter().map(|ip| std::net::SocketAddr::new(ip, 0)));
@@ -496,8 +515,8 @@ impl reqwest::dns::Resolve for DohResolver {
 
 fn list_client() -> Result<reqwest::Client, String> {
   let doh_client = crate::platform::new_reqwest_client_builder()
-    .connect_timeout(Duration::from_secs(5))
-    .timeout(Duration::from_secs(8))
+    .connect_timeout(Duration::from_secs(2))
+    .timeout(Duration::from_secs(3))
     .build()
     .map_err(|_| "下载免费代理列表失败".to_string())?;
   crate::platform::new_reqwest_client_builder()
