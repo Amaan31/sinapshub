@@ -1503,4 +1503,7 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "库存很少": "stok tipis",
   "此国家的普通免费代理很少或没有。可以手动选择上方的「社区节点」（不会自动开启），或填入你自己的代理 / Webshare Key。": "Proxy gratis biasa untuk negara ini sedikit atau kosong. Kamu bisa memilih ‘node komunitas’ di atas sendiri (tidak pernah dinyalakan otomatis), atau masukkan proxy sendiri / key Webshare.",
   "未来暗色": "Gelap futuristis",
+  "{0} · 已检测 {1} 个，可用 {2} 个": "{0} · {1} dicek, {2} hidup",
+  "最近一次检测：{0} 个中可用 {1} 个": "Cek terakhir: {1} dari {0} hidup",
+  "填入 Webshare Key": "Isi key Webshare",
 };

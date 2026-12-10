@@ -386,6 +386,15 @@ function countryDefaultTimezone(code: string | null | undefined): string | null 
 let freeProxyCountryStock: Map<string, number> | null = null;
 let freeProxyCountryStockLoading = false;
 let freeProxyCountryStockError: string | null = null;
+// Hasil cek nyata terakhir per negara (lolos HTTPS + negara cocok). Dipakai untuk label stok
+// dan saran sumber lain, karena jumlah "tercantum" di sumber sering jauh lebih besar dari yang hidup.
+const freeProxyAliveByCountry = new Map<string, { alive: number; tested: number }>();
+
+function recordFreeProxyAlive(country: string, alive: number, tested: number): void {
+  const cc = country.trim().toUpperCase();
+  if (!cc || tested <= 0) return;
+  freeProxyAliveByCountry.set(cc, { alive, tested });
+}
 
 function ensureFreeProxyCountryStock() {
   if (freeProxyCountryStock || freeProxyCountryStockLoading) return;
@@ -413,6 +422,13 @@ function renderPoolCountryOptions(selected: string): string {
   all.sort((a, b) => (stock ? b.n - a.n : 0) || a.name.localeCompare(b.name));
   return all
     .map(({ code, n, name }) => {
+      const checked = freeProxyAliveByCountry.get(code);
+      if (checked) {
+        const base = t("{0} · 已检测 {1} 个，可用 {2} 个", name, checked.tested, checked.alive);
+        const label = checked.alive < 3 ? `${base} · ${t("库存很少")}` : base;
+        const grey = checked.alive === 0 ? ' style="color:var(--text-muted,#888)"' : "";
+        return `<option value="${escapeHtml(code)}"${grey} ${selected === code ? "selected" : ""}>${escapeHtml(label)}</option>`;
+      }
       const label = stock
         ? n === 0
           ? `${name} · ${t("无库存")}`
@@ -8411,7 +8427,17 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         ${ppModal.freeError ? `<div class="update-error-box" role="alert">${escapeHtml(tBackend(ppModal.freeError))}</div>` : ""}
                         ${
                           ppModal.freeThin
-                            ? `<div class="update-error-box" role="note">${tHtml("此国家的普通免费代理很少或没有。可以手动选择上方的「社区节点」（不会自动开启），或填入你自己的代理 / Webshare Key。")}</div>`
+                            ? `<div class="update-error-box" role="note">${tHtml("此国家的普通免费代理很少或没有。可以手动选择上方的「社区节点」（不会自动开启），或填入你自己的代理 / Webshare Key。")}
+                                ${(() => {
+                                  const cc = (countryDraft ?? "").trim().toUpperCase();
+                                  const chk = cc ? freeProxyAliveByCountry.get(cc) : undefined;
+                                  return chk ? `<div class="modal-hint">${tHtml("最近一次检测：{0} 个中可用 {1} 个", chk.tested, chk.alive)}</div>` : "";
+                                })()}
+                                <div class="sync-inline-row">
+                                  <button class="mini-link-btn" data-community-nodes="1" type="button" ${busyPool ? "disabled" : ""}>${tHtml("改用社区节点（vless/vmess 等，需手动选择）")}</button>
+                                  <button class="mini-link-btn" data-focus-webshare="1" type="button" ${busyPool ? "disabled" : ""}>${tHtml("填入 Webshare Key")}</button>
+                                </div>
+                              </div>`
                             : ""
                         }
                         ${ppModal.freeStatus ? `<div class="relay-proxy-status">${escapeHtml(ppModal.freeStatus)}</div>` : ""}
@@ -16999,7 +17025,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         if (modal === cur) render();
       }
     });
-    document.querySelector("#pool-community-nodes-btn")?.addEventListener("click", () => {
+    document.querySelectorAll<HTMLElement>("[data-focus-webshare]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const input = document.querySelector<HTMLInputElement>("#pool-webshare-key");
+        input?.scrollIntoView({ block: "center" });
+        input?.focus();
+      })
+    );
+    document.querySelectorAll<HTMLElement>("#pool-community-nodes-btn, [data-community-nodes]").forEach((communityBtn) => communityBtn.addEventListener("click", () => {
       if (modal.kind !== "proxy-pool" || modal.saving) return;
       const country = (modal.countryDraft ?? "").trim().toUpperCase();
       if (!country) {
@@ -17014,7 +17047,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       modal.subError = undefined;
       modal.freeError = undefined;
       render();
-    });
+    }));
     document.querySelector<HTMLSelectElement>("#pool-free-proto-select")?.addEventListener("change", (e) => {
       if (modal.kind !== "proxy-pool") return;
       modal.freeProtoDraft = (e.currentTarget as HTMLSelectElement).value;
@@ -17043,6 +17076,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           limit: 20,
         });
         if (modal !== cur) return;
+        recordFreeProxyAlive(country, fetched.proxies.length, fetched.tested);
         if (fetched.proxies.length < 3) cur.freeThin = true;
         if (fetched.proxies.length === 0) {
           cur.freeError = t("测试的 {0} 个代理均不可用，请稍后重试或换个国家", fetched.tested);
@@ -17229,6 +17263,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           });
           if (modal === cur) {
             cur.testResults = res;
+            const okCount = res.filter((r) => r.ok).length;
+            const cc = (cur.countryDraft ?? "").trim().toUpperCase();
+            if (cc && res.length > 0) {
+              recordFreeProxyAlive(cc, okCount, res.length);
+              cur.freeThin = okCount < 3;
+            }
           }
         }
       } catch (err) {

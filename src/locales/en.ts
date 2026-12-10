@@ -1500,4 +1500,7 @@ export const english = {
   "库存很少": "low stock",
   "此国家的普通免费代理很少或没有。可以手动选择上方的「社区节点」（不会自动开启），或填入你自己的代理 / Webshare Key。": "Few or no regular free proxies for this country. You can choose ‘community nodes’ above yourself (never switched on automatically), or add your own proxies / Webshare key.",
   "未来暗色": "Futuristic dark",
+  "{0} · 已检测 {1} 个，可用 {2} 个": "{0} · {1} checked, {2} working",
+  "最近一次检测：{0} 个中可用 {1} 个": "Last check: {1} of {0} working",
+  "填入 Webshare Key": "Enter Webshare key",
 } as const;
