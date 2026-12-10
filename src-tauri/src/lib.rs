@@ -20,6 +20,8 @@ mod providers;
 mod proxy_bridge;
 mod self_hosted_sync;
 mod session_manager;
+mod sinaps_secrets;
+mod sinaps_tools;
 mod singbox_sidecar;
 mod site_adapters;
 mod storage;
@@ -1165,6 +1167,25 @@ async fn save_proxy_pool(
       free_auto_heal.unwrap_or(false),
     )
     .await
+}
+
+#[tauri::command]
+async fn sinaps_http_request(
+  webview: tauri::Webview,
+  request: sinaps_tools::SinapsHttpRequest,
+) -> Result<sinaps_tools::SinapsHttpResponse, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  sinaps_tools::http_request(request).await
+}
+
+#[tauri::command]
+async fn sinaps_resource_usage(webview: tauri::Webview) -> Result<sinaps_tools::SinapsResourceUsage, String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  Ok(sinaps_tools::resource_usage().await)
 }
 
 #[tauri::command]
@@ -3145,6 +3166,8 @@ pub fn run() {
       get_pool_dead_nodes,
       list_free_proxy_countries,
       fetch_webshare_proxies,
+      sinaps_http_request,
+      sinaps_resource_usage,
       rotate_account_proxy_session,
       delete_proxy_pool,
       test_proxy_pool,

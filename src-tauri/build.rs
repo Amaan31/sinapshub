@@ -11,6 +11,8 @@ const APP_COMMANDS: &[&str] = &[
   "fetch_free_proxies",
   "list_free_proxy_countries",
   "fetch_webshare_proxies",
+  "sinaps_http_request",
+  "sinaps_resource_usage",
   "set_account_proxy_lock",
   "get_pool_dead_nodes",
   "rotate_account_proxy_session",

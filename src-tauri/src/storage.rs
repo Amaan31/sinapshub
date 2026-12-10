@@ -2829,7 +2829,14 @@ pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), S
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
   }
-  let bytes = serde_json::to_vec_pretty(store).map_err(|e| format!("序列化配置失败: {e}"))?;
+  // Sinaps Hub: API key AI disimpan terenkripsi (AES-256-GCM) di accounts.json.
+  let bytes = if store.external_agents.iter().any(|e| !e.api_key.is_empty()) {
+    let mut sealed = store.clone();
+    crate::sinaps_secrets::seal_api_keys(path, &mut sealed.external_agents)?;
+    serde_json::to_vec_pretty(&sealed).map_err(|e| format!("序列化配置失败: {e}"))?
+  } else {
+    serde_json::to_vec_pretty(store).map_err(|e| format!("序列化配置失败: {e}"))?
+  };
   let tmp_name = format!(
     ".accounts.json.tmp.{}",
     Uuid::new_v4().simple()
@@ -2894,6 +2901,8 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
     }
   };
 
+  let secrets_notice = crate::sinaps_secrets::open_api_keys(path, &mut store.external_agents);
+
   let conflicts = detect_conflicts(&store.accounts);
   if !conflicts.is_empty() {
     store.last_committed = None;
@@ -2917,7 +2926,7 @@ pub fn load_or_migrate_store(path: &Path) -> LoadedAccountsStore {
   LoadedAccountsStore {
     store,
     conflicts: Vec::new(),
-    startup_notice: None,
+    startup_notice: secrets_notice,
   }
 }
 

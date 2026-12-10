@@ -18,6 +18,8 @@
     "allow-fetch-free-proxies",
     "allow-list-free-proxy-countries",
     "allow-fetch-webshare-proxies",
+    "allow-sinaps-http-request",
+    "allow-sinaps-resource-usage",
     "allow-set-account-proxy-lock",
     "allow-get-pool-dead-nodes",
     "allow-save-proxy-pool",

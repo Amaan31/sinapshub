@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sinaps-resource-usage"
+description = "Enables the sinaps_resource_usage command without any pre-configured scope."
+commands.allow = ["sinaps_resource_usage"]
+
+[[permission]]
+identifier = "deny-sinaps-resource-usage"
+description = "Denies the sinaps_resource_usage command without any pre-configured scope."
+commands.deny = ["sinaps_resource_usage"]

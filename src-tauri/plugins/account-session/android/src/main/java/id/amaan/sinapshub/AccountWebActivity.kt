@@ -2166,6 +2166,9 @@ class AccountWebActivity : AppCompatActivity() {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                // Sinaps Hub: browser lebih mulus — pakai cache normal & pre-raster halaman di luar layar.
+                cacheMode = WebSettings.LOAD_DEFAULT
+                offscreenPreRaster = !isPopup
                 val cleanUa = sanitizeAndroidUserAgent(userAgentString)
                 if (cleanUa != userAgentString) {
                     userAgentString = cleanUa

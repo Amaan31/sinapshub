@@ -18,6 +18,7 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
 import "./styles.css";
+import { avatarOverrideUrl, initHub, openHub, openRumahAmaan } from "./sinaps/hub";
 import type {
   AccountKey,
   AccountRecord,
@@ -1932,6 +1933,117 @@ const EXTERNAL_AGENT_PRESETS: Array<{
     args: "",
     supportsVision: true,
   },
+  // Sinaps Hub: preset AI lewat API tambahan (model bawaan bisa diganti lewat daftar model).
+  {
+    presetId: "groq",
+    label: "Groq",
+    kind: "openai_api",
+    name: "Groq-Qwen",
+    baseUrl: "https://api.groq.com/openai/v1",
+    model: "qwen/qwen3-32b",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "mistral",
+    label: "Mistral",
+    kind: "openai_api",
+    name: "Mistral",
+    baseUrl: "https://api.mistral.ai/v1",
+    model: "mistral-large-latest",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "xai",
+    label: "xAI Grok",
+    kind: "openai_api",
+    name: "Grok-API",
+    baseUrl: "https://api.x.ai/v1",
+    model: "grok-4",
+    command: "",
+    args: "",
+    supportsVision: true,
+  },
+  {
+    presetId: "moonshot",
+    label: "Kimi (Moonshot)",
+    kind: "openai_api",
+    name: "Kimi-API",
+    baseUrl: "https://api.moonshot.ai/v1",
+    model: "kimi-k2-turbo-preview",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "dashscope",
+    label: "Qwen (DashScope)",
+    kind: "openai_api",
+    name: "Qwen-API",
+    baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "zai",
+    label: "Z.ai GLM",
+    kind: "openai_api",
+    name: "GLM-API",
+    baseUrl: "https://api.z.ai/api/paas/v4",
+    model: "glm-4.6",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "cerebras",
+    label: "Cerebras",
+    kind: "openai_api",
+    name: "Cerebras",
+    baseUrl: "https://api.cerebras.ai/v1",
+    model: "qwen-3-32b",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "together",
+    label: "Together AI",
+    kind: "openai_api",
+    name: "Together",
+    baseUrl: "https://api.together.xyz/v1",
+    model: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
+  {
+    presetId: "anthropic",
+    label: "Anthropic (Claude)",
+    kind: "openai_api",
+    name: "Claude-API",
+    baseUrl: "https://api.anthropic.com/v1",
+    model: "claude-sonnet-4-5",
+    command: "",
+    args: "",
+    supportsVision: true,
+  },
+  {
+    presetId: "perplexity",
+    label: "Perplexity",
+    kind: "openai_api",
+    name: "Perplexity-API",
+    baseUrl: "https://api.perplexity.ai",
+    model: "sonar-pro",
+    command: "",
+    args: "",
+    supportsVision: false,
+  },
   {
     presetId: "claude_cli",
     label: "Claude CLI",
@@ -2012,6 +2124,9 @@ const ICON_NOTEBOOK = `<svg width="20" height="20" viewBox="0 0 24 24" fill="non
 const ICON_BRAIN = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></svg>`;
 const ICON_NOTEBOOK_SM = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="8" y1="7" x2="15" y2="7"/></svg>`;
 
+const ICON_SINAPS_HUB = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 7l3 3M17 7l-3 3M7 17l3-3M17 17l-3-3"/></svg>`;
+const ICON_SINAPS_HOME = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/></svg>`;
+
 const CUSTOM_SITE_PRESETS: Array<{ name: string; shortName: string; entryUrl: string; allowedHosts: string }> = [
   { name: "ChatGPT", shortName: "GPT", entryUrl: "https://chatgpt.com/", allowedHosts: "auth.openai.com, openai.com" },
   { name: "Claude", shortName: "Claude", entryUrl: "https://claude.ai/", allowedHosts: "accounts.google.com" },
@@ -2019,6 +2134,8 @@ const CUSTOM_SITE_PRESETS: Array<{ name: string; shortName: string; entryUrl: st
   { name: "DeepSeek", shortName: "DS", entryUrl: "https://chat.deepseek.com/", allowedHosts: "" },
   { name: "Kimi", shortName: "Kimi", entryUrl: "https://kimi.moonshot.cn/", allowedHosts: "kimi.com" },
   { name: "Grok", shortName: "Grok", entryUrl: "https://grok.com/", allowedHosts: "x.ai, accounts.x.ai" },
+  // Sinaps Hub: Shifter = situs web proxy gratis; hanya membuka situsnya, BUKAN proxy akun.
+  { name: "Shifter", shortName: "Shifter", entryUrl: "https://shifter.io/", allowedHosts: "www.shifter.io" },
 ];
 
 function customProviderBadgeColor(providerId: string): string {
@@ -3515,6 +3632,14 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
             ${state.settings.computerUse?.enabled ? `<span class="brain-rail-dot" aria-hidden="true"></span>` : ""}
           </span>
           <span class="wx-rail-label">${tHtml("大脑")}</span>
+        </button>
+        <button class="wx-rail-btn" data-sinaps-open="hub" title="${tHtml("Hub")}" type="button">
+          <span class="wx-rail-icon">${ICON_SINAPS_HUB}<span class="wx-badge-dot" data-sinaps-badge hidden></span></span>
+          <span class="wx-rail-label">${tHtml("Hub")}</span>
+        </button>
+        <button class="wx-rail-btn" data-sinaps-open="rumah" title="${tHtml("Rumah Amaan")}" type="button">
+          <span class="wx-rail-icon">${ICON_SINAPS_HOME}</span>
+          <span class="wx-rail-label">${tHtml("Home")}</span>
         </button>
       </nav>
       <div class="wx-rail-footer">
@@ -5118,8 +5243,10 @@ function resolveGroupMessageSenderName(state: ManagerSnapshot, msg: GroupChatMes
 }
 
 function resolveAccountAvatarUrl(
-  acc?: { providerId?: string; avatarUrl?: string | null } | null
+  acc?: { providerId?: string; uuid?: string; avatarUrl?: string | null } | null
 ): string | undefined {
+  const sinapsOverride = avatarOverrideUrl(acc);
+  if (sinapsOverride) return sinapsOverride;
   if (acc?.avatarUrl) return acc.avatarUrl;
   if (acc?.providerId === "dot") return "/logos/dot.png";
   return undefined;
@@ -8600,6 +8727,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 `<button class="preset-chip" data-custom-site-preset="${idx}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(preset.name)}</button>`
             ).join("")}
           </div>
+          <div class="modal-desc sinaps-note">${tHtml("Shifter only opens Shifter's free web-proxy site in its own isolated window. It is not a proxy for your accounts.")}</div>
           <div class="skill-editor-box">
             <div class="sync-inline-row">
               <input id="custom-site-name" class="modal-input" maxlength="32" placeholder="${tHtml("站点名称（如 ChatGPT）")}" value="${escapeHtml(cpModal.nameDraft)}" ${saving ? "disabled" : ""} />
@@ -12756,6 +12884,14 @@ function render(): void {
             <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
               <span class="mobile-nav-label">${tHtml("联系人")}</span>
+            </button>
+            <button class="mobile-nav-item" data-sinaps-open="hub" type="button">
+              <span class="mobile-nav-icon">${ICON_SINAPS_HUB}<span class="wx-unread-badge mobile-nav-badge" data-sinaps-badge hidden></span></span>
+              <span class="mobile-nav-label">${tHtml("Hub")}</span>
+            </button>
+            <button class="mobile-nav-item" data-sinaps-open="rumah" type="button">
+              <span class="mobile-nav-icon">${ICON_SINAPS_HOME}</span>
+              <span class="mobile-nav-label">${tHtml("Home")}</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
@@ -21465,6 +21601,20 @@ async function bootstrap(): Promise<void> {
   };
   document.addEventListener("compositionend", finishComposition, true);
   document.addEventListener("focusout", finishComposition, true);
+
+  document.addEventListener("click", (ev) => {
+    const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-sinaps-open]");
+    if (!el) return;
+    ev.preventDefault();
+    if (el.dataset.sinapsOpen === "rumah") openRumahAmaan();
+    else openHub();
+  });
+  void initHub({
+    onSnapshot: (next) => {
+      snapshot = next;
+      render();
+    },
+  });
 
   await listen<ManagerSnapshot>("manager-state-changed", (event) => {
     const prevSnapshot = snapshot;

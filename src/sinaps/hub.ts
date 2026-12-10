@@ -1,0 +1,2384 @@
+// Sinaps Hub — tab "Hub": fitur Gelombang B & C yang dibangun di atas perintah backend yang sudah ada.
+// Semua aksi memakai perintah Tauri asli (send_direct_message, prewarm_account, switch_account, dst.).
+// Tidak ada data contoh / tombol pajangan: kalau sesuatu butuh server atau key yang belum diatur,
+// UI menulis "belum diatur" dengan jujur.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { escapeHtml, t, tHtml } from "../i18n";
+import type {
+  AccountKey,
+  AccountRecord,
+  AiReplyNotificationPayload,
+  DirectApprovalRequest,
+  GroupChatMessage,
+  LocalMcpStatus,
+  ManagerSnapshot,
+} from "../types";
+import {
+  GALLERY_COUNT,
+  avatarOverrideUrl,
+  cropToDataUrl,
+  galleryAvatar,
+  generateAiAvatar,
+  getAvatarOverride,
+  hydrateAvatars,
+  loadImage,
+  loadVideo,
+  setAvatarOverride,
+  startAvatarObserver,
+  storeVideoBlob,
+} from "./avatar";
+import {
+  changePin,
+  hasPin,
+  isValidPinFormat,
+  loadJson,
+  lockVault,
+  saveJson,
+  uid,
+  unlockVault,
+  vaultGet,
+  vaultNames,
+  vaultSet,
+  vaultUnlocked,
+  verifyPin,
+} from "./store";
+import "./sinaps.css";
+
+// ======================= Status & data lokal =======================
+type Page =
+  | "home"
+  | "accounts"
+  | "health"
+  | "broadcast"
+  | "notify"
+  | "approvals"
+  | "office"
+  | "content"
+  | "transfer"
+  | "stats"
+  | "routines"
+  | "devices"
+  | "security";
+
+interface AccountMeta {
+  role?: string;
+  employee?: boolean;
+  memory?: string;
+  autoApprove?: { enabled: boolean; read: boolean; write: boolean; run: boolean };
+}
+
+interface HubSettings {
+  autoSwitchOnQuota: boolean;
+  tokenRefresh: boolean;
+  emergencyStop: boolean;
+  pinForSensitive: boolean;
+}
+
+interface NotifyItem {
+  id: string;
+  at: number;
+  kind: string;
+  title: string;
+  body: string;
+  providerId?: string | null;
+  uuid?: string | null;
+  groupId?: string | null;
+  read: boolean;
+}
+
+interface ApprovalLog {
+  at: number;
+  account: string;
+  summary: string;
+  decision: string;
+  auto: boolean;
+}
+
+interface TaskItem {
+  id: string;
+  code: string;
+  title: string;
+  detail: string;
+  assignee: AccountKey | null;
+  status: "queued" | "doing" | "done";
+  sentAt?: number;
+  doneAt?: number;
+  reply?: string;
+  error?: string;
+}
+
+type ContentStage = "idea" | "script" | "review" | "ready" | "posted";
+interface ContentItem {
+  id: string;
+  title: string;
+  body: string;
+  tags: string;
+  stage: ContentStage;
+  note?: string;
+  updatedAt: number;
+}
+
+interface Routine {
+  id: string;
+  name: string;
+  prompt: string;
+  accounts: AccountKey[];
+  mode: "interval" | "daily";
+  everyMins: number;
+  dailyAt: string;
+  enabled: boolean;
+  lastRunMs?: number;
+  lastResult?: string;
+}
+
+interface Persona {
+  id: string;
+  name: string;
+  content: string;
+}
+
+interface OfficeServer {
+  supabaseUrl: string;
+  cloudflareUrl: string;
+  brakePercent: number;
+  runningSummary: boolean;
+  neverAutoDelete: boolean;
+  dailyDriveBackup: boolean;
+  importantToIngatan: boolean;
+  dailyPing: boolean;
+  dualReconcile: boolean;
+  lowEgressPolling: boolean;
+}
+
+interface RoomSummary {
+  at: number;
+  text: string;
+}
+
+interface Decision {
+  id: string;
+  at: number;
+  room: string;
+  text: string;
+}
+
+interface SavedDevice {
+  id: string;
+  name: string;
+  kind: "mi9se" | "laptop" | "other";
+  address: string;
+}
+
+const metas: Record<string, AccountMeta> = loadJson("accountMeta", {});
+const settings: HubSettings = Object.assign(
+  { autoSwitchOnQuota: false, tokenRefresh: false, emergencyStop: false, pinForSensitive: true },
+  loadJson<Partial<HubSettings>>("settings", {})
+);
+let notifications: NotifyItem[] = loadJson("notifications", []);
+let approvalLog: ApprovalLog[] = loadJson("approvalLog", []);
+let tasks: TaskItem[] = loadJson("tasks", []);
+let content: ContentItem[] = loadJson("content", []);
+let routines: Routine[] = loadJson("routines", []);
+let personas: Persona[] = loadJson("personas", []);
+const officeServer: OfficeServer = Object.assign(
+  {
+    supabaseUrl: "",
+    cloudflareUrl: "",
+    brakePercent: 70,
+    runningSummary: true,
+    neverAutoDelete: true,
+    dailyDriveBackup: true,
+    importantToIngatan: true,
+    dailyPing: true,
+    dualReconcile: true,
+    lowEgressPolling: true,
+  },
+  loadJson<Partial<OfficeServer>>("officeServer", {})
+);
+const roomSummaries: Record<string, RoomSummary> = loadJson("roomSummaries", {});
+let decisions: Decision[] = loadJson("decisions", []);
+let devices: SavedDevice[] = loadJson("devices", []);
+const lastActive: Record<string, number> = loadJson("lastActive", {});
+const tokenRefreshAt: Record<string, number> = loadJson("tokenRefreshAt", {});
+
+function persist(): void {
+  saveJson("accountMeta", metas);
+  saveJson("settings", settings);
+  saveJson("notifications", notifications.slice(0, 300));
+  saveJson("approvalLog", approvalLog.slice(0, 300));
+  saveJson("tasks", tasks);
+  saveJson("content", content);
+  saveJson("routines", routines);
+  saveJson("personas", personas);
+  saveJson("officeServer", officeServer);
+  saveJson("roomSummaries", roomSummaries);
+  saveJson("decisions", decisions);
+  saveJson("devices", devices);
+  saveJson("lastActive", lastActive);
+  saveJson("tokenRefreshAt", tokenRefreshAt);
+}
+
+let snap: ManagerSnapshot | null = null;
+let page: Page = "home";
+let open = false;
+let flash = "";
+let busy = "";
+let officeTab: "rooms" | "tasks" | "review" | "server" = "rooms";
+let broadcastStatus: Record<string, string> = {};
+let broadcastRunning = false;
+let wakeStatus = "";
+let resourceText = "";
+let deviceStatus: Record<string, string> = {};
+let localMcp: LocalMcpStatus | null = null;
+const handledApprovals = new Set<string>();
+let switchGuardUntil = 0;
+
+// ======================= Bantuan umum =======================
+function k(a: { providerId: string; uuid: string }): string {
+  return `${a.providerId}:${a.uuid}`;
+}
+
+function meta(a: { providerId: string; uuid: string }): AccountMeta {
+  const key = k(a);
+  if (!metas[key]) metas[key] = {};
+  return metas[key];
+}
+
+function accounts(): AccountRecord[] {
+  return snap?.accounts ?? [];
+}
+
+function findAcc(key: string): AccountRecord | undefined {
+  return accounts().find((a) => k(a) === key);
+}
+
+function providerName(pid: string): string {
+  const p = snap?.providers.find((x) => x.id === pid);
+  return p ? t(p.name) : pid;
+}
+
+function accLabel(a: AccountRecord): string {
+  const role = meta(a).role;
+  return `${a.alias || a.uuid.slice(0, 6)} · ${providerName(a.providerId)}${role ? ` · ${role}` : ""}`;
+}
+
+function isLoggedIn(a: AccountRecord): boolean {
+  return a.authState !== "logged_out";
+}
+
+function quotaEmpty(a: AccountRecord): boolean {
+  return a.quotaPercent === 0 || Boolean(a.quotaText?.includes("用尽"));
+}
+
+function fmtTime(ms: number | undefined | null): string {
+  if (!ms) return t("never");
+  const d = new Date(ms);
+  const now = Date.now();
+  const diff = now - ms;
+  if (diff < 60_000) return t("just now");
+  if (diff < 3_600_000) return t("{0} min ago", Math.round(diff / 60_000));
+  if (diff < 86_400_000) return t("{0} h ago", Math.round(diff / 3_600_000));
+  return d.toLocaleString();
+}
+
+function directChat(a: { providerId: string; uuid: string }) {
+  return (snap?.cueDirectChats ?? []).find(
+    (c) => c.accountUuid === a.uuid && (c.providerId ?? "cue") === a.providerId
+  );
+}
+
+function allMessagesOf(a: { providerId: string; uuid: string }): GroupChatMessage[] {
+  const chat = directChat(a);
+  const out: GroupChatMessage[] = [...(chat?.messages ?? [])];
+  for (const topic of chat?.archivedTopics ?? []) out.push(...topic.messages);
+  for (const g of snap?.groupChats ?? []) {
+    for (const m of g.messages) {
+      if (m.sender && m.sender.providerId === a.providerId && m.sender.uuid === a.uuid) out.push(m);
+    }
+  }
+  return out;
+}
+
+function waitingCount(a: AccountRecord): number {
+  const msgs = directChat(a)?.messages ?? [];
+  return msgs.filter((m) => ["queued", "sending", "streaming", "waiting_approval"].includes(m.status)).length;
+}
+
+function computeLastActive(a: AccountRecord): number | undefined {
+  let best = lastActive[k(a)] ?? 0;
+  for (const m of directChat(a)?.messages ?? []) if (m.createdAtMs > best) best = m.createdAtMs;
+  return best || undefined;
+}
+
+function checkbox(id: string, on: boolean, label: string, attrs = ""): string {
+  return `<label class="sx-check"><input type="checkbox" id="${id}" ${on ? "checked" : ""} ${attrs}/> <span>${escapeHtml(label)}</span></label>`;
+}
+
+function accountPicker(name: string, selected: Set<string>, onlyLoggedIn = true): string {
+  const list = accounts().filter((a) => !onlyLoggedIn || isLoggedIn(a));
+  if (list.length === 0) return `<div class="sx-empty">${tHtml("No signed-in accounts yet. Add accounts in Contacts.")}</div>`;
+  return `<div class="sx-picker">${list
+    .map(
+      (a) =>
+        `<label class="sx-check"><input type="checkbox" name="${name}" value="${escapeHtml(k(a))}" ${selected.has(k(a)) ? "checked" : ""}/> <span>${escapeHtml(accLabel(a))}</span></label>`
+    )
+    .join("")}</div>`;
+}
+
+function pickedKeys(name: string): AccountKey[] {
+  const out: AccountKey[] = [];
+  document.querySelectorAll<HTMLInputElement>(`#sinaps-hub input[name="${name}"]:checked`).forEach((el) => {
+    const [providerId, ...rest] = el.value.split(":");
+    out.push({ providerId, uuid: rest.join(":") });
+  });
+  return out;
+}
+
+function val(id: string): string {
+  const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+  return el ? el.value : "";
+}
+
+function checked(id: string): boolean {
+  return Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function setFlash(msg: string): void {
+  flash = msg;
+  render();
+}
+
+async function askPin(reason: string): Promise<boolean> {
+  if (!hasPin()) return true;
+  const pin = window.prompt(`${reason}\n${t("Enter your 6-digit PIN")}`) ?? "";
+  if (!pin) return false;
+  const ok = await verifyPin(pin);
+  if (!ok) setFlash(t("Wrong PIN"));
+  return ok;
+}
+
+function applySnapshot(next: unknown): void {
+  if (next && typeof next === "object" && "accounts" in (next as object)) {
+    onSnapshot(next as ManagerSnapshot);
+  }
+}
+
+async function sendTo(acc: AccountKey, text: string): Promise<void> {
+  const res = await invoke<ManagerSnapshot>("send_direct_message", {
+    providerId: acc.providerId,
+    uuid: acc.uuid,
+    content: text,
+    attachments: null,
+  });
+  lastActive[k(acc)] = Date.now();
+  applySnapshot(res);
+}
+
+function withMemory(acc: AccountKey, text: string, useMemory: boolean): string {
+  const mem = useMemory ? (metas[k(acc)]?.memory ?? "").trim() : "";
+  return mem ? `${t("Context for you (account memory):")}\n${mem}\n\n${text}` : text;
+}
+
+// ======================= Penunggu balasan (tugas berkode & ringkasan ruang) =======================
+interface PendingReply {
+  kind: "task" | "summary";
+  ref: string;
+  acc: AccountKey;
+  sentAt: number;
+}
+let pendingReplies: PendingReply[] = loadJson("pendingReplies", []);
+
+function latestReplyAfter(acc: AccountKey, after: number): GroupChatMessage | undefined {
+  const msgs = directChat(acc)?.messages ?? [];
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const m = msgs[i];
+    if (m.createdAtMs < after) break;
+    if (m.role !== "user" && m.status === "done" && m.content.trim()) return m;
+  }
+  return undefined;
+}
+
+function checkPendingReplies(): boolean {
+  let changed = false;
+  pendingReplies = pendingReplies.filter((p) => {
+    const reply = latestReplyAfter(p.acc, p.sentAt);
+    if (!reply) return true;
+    changed = true;
+    if (p.kind === "task") {
+      const task = tasks.find((x) => x.id === p.ref);
+      if (task) {
+        task.status = "done";
+        task.doneAt = reply.createdAtMs;
+        task.reply = reply.content.slice(0, 4000);
+      }
+    } else {
+      roomSummaries[p.ref] = { at: reply.createdAtMs, text: reply.content.slice(0, 6000) };
+    }
+    return false;
+  });
+  if (changed) {
+    saveJson("pendingReplies", pendingReplies);
+    persist();
+  }
+  return changed;
+}
+
+// ======================= Pemberitahuan =======================
+function pushNotify(item: Omit<NotifyItem, "id" | "at" | "read">): void {
+  notifications.unshift({ ...item, id: uid("n-"), at: Date.now(), read: false });
+  if (notifications.length > 300) notifications = notifications.slice(0, 300);
+  saveJson("notifications", notifications);
+  updateBadge();
+}
+
+function unreadCount(): number {
+  return notifications.filter((n) => !n.read).length;
+}
+
+function updateBadge(): void {
+  document.querySelectorAll<HTMLElement>("[data-sinaps-badge]").forEach((el) => {
+    const n = unreadCount() + pendingApprovals().length;
+    const text = n > 0 ? String(Math.min(n, 99)) : "";
+    if (el.textContent !== text) el.textContent = text;
+    if (el.hidden !== (n === 0)) el.hidden = n === 0;
+  });
+}
+
+const prevAuth = new Map<string, string>();
+const prevQuotaLow = new Set<string>();
+
+function diffForNotifications(next: ManagerSnapshot): void {
+  for (const a of next.accounts) {
+    const key = k(a);
+    const before = prevAuth.get(key);
+    if (before && before !== "logged_out" && a.authState === "logged_out") {
+      pushNotify({
+        kind: "auth",
+        title: t("Signed out"),
+        body: t("{0} needs to sign in again.", accLabel(a)),
+        providerId: a.providerId,
+        uuid: a.uuid,
+      });
+    }
+    prevAuth.set(key, a.authState);
+    const low = quotaEmpty(a) || (a.quotaPercent !== null && a.quotaPercent <= 15);
+    if (low && !prevQuotaLow.has(key)) {
+      prevQuotaLow.add(key);
+      pushNotify({
+        kind: "quota",
+        title: quotaEmpty(a) ? t("Quota used up") : t("Quota low"),
+        body: `${accLabel(a)} — ${a.quotaText ?? `${a.quotaPercent}%`}`,
+        providerId: a.providerId,
+        uuid: a.uuid,
+      });
+    } else if (!low) {
+      prevQuotaLow.delete(key);
+    }
+  }
+  for (const e of next.accountErrors ?? []) {
+    const id = `err:${e.providerId}:${e.uuid}:${e.message}`;
+    if (!handledApprovals.has(id)) {
+      handledApprovals.add(id);
+      const acc = next.accounts.find((a) => a.providerId === e.providerId && a.uuid === e.uuid);
+      pushNotify({
+        kind: "error",
+        title: t("Page error"),
+        body: `${acc ? accLabel(acc) : e.uuid}: ${e.message}`,
+        providerId: e.providerId,
+        uuid: e.uuid,
+      });
+    }
+  }
+}
+
+// ======================= Persetujuan & Auto Approve =======================
+interface PendingApproval {
+  scope: "direct" | "group";
+  acc: AccountRecord | null;
+  groupId?: string;
+  groupName?: string;
+  msg: GroupChatMessage;
+  req: DirectApprovalRequest;
+}
+
+function pendingApprovals(): PendingApproval[] {
+  const out: PendingApproval[] = [];
+  if (!snap) return out;
+  for (const chat of snap.cueDirectChats ?? []) {
+    const pid = chat.providerId ?? "cue";
+    const acc = snap.accounts.find((a) => a.providerId === pid && a.uuid === chat.accountUuid) ?? null;
+    for (const m of chat.messages) {
+      if (m.status === "waiting_approval" && m.pendingApproval) {
+        out.push({ scope: "direct", acc, msg: m, req: m.pendingApproval });
+      }
+    }
+  }
+  for (const g of snap.groupChats) {
+    for (const m of g.messages) {
+      if (m.status === "waiting_approval" && m.pendingApproval) {
+        const acc = m.sender
+          ? (snap.accounts.find((a) => a.providerId === m.sender?.providerId && a.uuid === m.sender?.uuid) ?? null)
+          : null;
+        out.push({ scope: "group", acc, groupId: g.id, groupName: g.name, msg: m, req: m.pendingApproval });
+      }
+    }
+  }
+  return out;
+}
+
+const SENSITIVE_RE =
+  /(send|email|message|post|publish|pay|purchase|buy|checkout|transfer|delete|remove|drop|wipe|rm\s|kirim|bayar|beli|hapus|unggah|posting|发送|支付|购买|删除|转账|发布)/i;
+const RUN_RE = /(run|exec|command|shell|terminal|script|install|jalankan|perintah|执行|运行|安装|命令)/i;
+const WRITE_RE = /(write|edit|modify|create|save|update|rename|move|tulis|ubah|buat|simpan|写|修改|创建|保存|更新)/i;
+
+type ApprovalCategory = "sensitive" | "run" | "write" | "read";
+
+function categorize(req: DirectApprovalRequest): ApprovalCategory {
+  const text = `${req.summary} ${req.displayHint ?? ""}`;
+  if (req.inputMode === "password" || SENSITIVE_RE.test(text)) return "sensitive";
+  if (RUN_RE.test(text)) return "run";
+  if (WRITE_RE.test(text)) return "write";
+  return "read";
+}
+
+function safeAllowOption(req: DirectApprovalRequest): string | null {
+  const opts = req.options.filter((o) => !o.destructive);
+  const order = ["allow_once", "approve", "continue_more"];
+  for (const d of order) if (opts.some((o) => o.decision === d)) return d;
+  return null;
+}
+
+async function resolveApproval(p: PendingApproval, decision: string, auto: boolean): Promise<void> {
+  if (p.scope === "direct" && p.acc) {
+    applySnapshot(
+      await invoke("resolve_direct_approval", {
+        providerId: p.acc.providerId,
+        uuid: p.acc.uuid,
+        msgId: p.msg.id,
+        decision,
+      })
+    );
+  } else if (p.scope === "group" && p.groupId) {
+    applySnapshot(
+      await invoke("resolve_group_approval", { groupId: p.groupId, msgId: p.msg.id, decision, inputText: null })
+    );
+  }
+  approvalLog.unshift({
+    at: Date.now(),
+    account: p.acc ? accLabel(p.acc) : (p.groupName ?? "-"),
+    summary: p.req.summary.slice(0, 300),
+    decision,
+    auto,
+  });
+  approvalLog = approvalLog.slice(0, 300);
+  saveJson("approvalLog", approvalLog);
+}
+
+function runAutoApprove(): void {
+  if (settings.emergencyStop) return;
+  for (const p of pendingApprovals()) {
+    const id = `${p.scope}:${p.msg.id}:${p.req.approvalId}`;
+    if (handledApprovals.has(id) || !p.acc) continue;
+    const rule = metas[k(p.acc)]?.autoApprove;
+    if (!rule?.enabled) continue;
+    const cat = categorize(p.req);
+    if (cat === "sensitive") continue; // kirim/bayar/hapus tidak pernah otomatis
+    if ((cat === "read" && !rule.read) || (cat === "write" && !rule.write) || (cat === "run" && !rule.run)) continue;
+    const decision = safeAllowOption(p.req);
+    if (!decision) continue;
+    handledApprovals.add(id);
+    void resolveApproval(p, decision, true).catch((e) => {
+      handledApprovals.delete(id);
+      pushNotify({ kind: "error", title: t("Auto Approve failed"), body: errText(e) });
+    });
+  }
+}
+
+async function emergencyStop(): Promise<void> {
+  settings.emergencyStop = true;
+  persist();
+  let cancelled = 0;
+  for (const chat of snap?.cueDirectChats ?? []) {
+    const pid = chat.providerId ?? "cue";
+    for (const m of chat.messages) {
+      if (["queued", "sending", "streaming"].includes(m.status)) {
+        try {
+          applySnapshot(
+            await invoke("cancel_direct_message", { providerId: pid, uuid: chat.accountUuid, msgId: m.id })
+          );
+          cancelled += 1;
+        } catch {}
+      }
+    }
+  }
+  broadcastRunning = false;
+  setFlash(t("Emergency stop on: automation paused, {0} running replies cancelled.", cancelled));
+}
+
+// ======================= Ganti akun otomatis & pembaruan token =======================
+function runAutoSwitch(): void {
+  if (!settings.autoSwitchOnQuota || settings.emergencyStop || !snap?.activeAccount) return;
+  if (Date.now() < switchGuardUntil) return;
+  const active = findAcc(k(snap.activeAccount));
+  if (!active || !quotaEmpty(active)) return;
+  const candidates = accounts()
+    .filter((a) => a.providerId === active.providerId && k(a) !== k(active) && isLoggedIn(a) && !quotaEmpty(a))
+    .sort((a, b) => (b.quotaPercent ?? 50) - (a.quotaPercent ?? 50));
+  const next = candidates[0];
+  if (!next) return;
+  switchGuardUntil = Date.now() + 60_000;
+  void invoke("switch_account", { providerId: next.providerId, uuid: next.uuid })
+    .then((res) => {
+      applySnapshot(res);
+      pushNotify({
+        kind: "switch",
+        title: t("Switched account automatically"),
+        body: t("{0} ran out of quota, now using {1}.", accLabel(active), accLabel(next)),
+        providerId: next.providerId,
+        uuid: next.uuid,
+      });
+    })
+    .catch((e) => pushNotify({ kind: "error", title: t("Auto switch failed"), body: errText(e) }));
+}
+
+function runTokenRefresh(): void {
+  if (!settings.tokenRefresh || settings.emergencyStop) return;
+  const now = Date.now();
+  for (const a of accounts()) {
+    if (!isLoggedIn(a) || !a.cookieExpiresAtMs) continue;
+    const left = a.cookieExpiresAtMs - now;
+    if (left > 24 * 3_600_000) continue;
+    if (now - (tokenRefreshAt[k(a)] ?? 0) < 3_600_000) continue;
+    tokenRefreshAt[k(a)] = now;
+    saveJson("tokenRefreshAt", tokenRefreshAt);
+    void invoke("prewarm_account", { providerId: a.providerId, uuid: a.uuid }).catch(() => undefined);
+  }
+}
+
+// ======================= Rutinitas (berjalan selama app terbuka) =======================
+function routineDue(r: Routine, now: number): boolean {
+  if (!r.enabled) return false;
+  if (r.mode === "interval") return now - (r.lastRunMs ?? 0) >= Math.max(5, r.everyMins) * 60_000;
+  const [hh, mm] = r.dailyAt.split(":").map((x) => Number(x));
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return false;
+  const today = new Date(now);
+  today.setHours(hh, mm, 0, 0);
+  return now >= today.getTime() && (r.lastRunMs ?? 0) < today.getTime();
+}
+
+async function runRoutine(r: Routine): Promise<void> {
+  r.lastRunMs = Date.now();
+  const results: string[] = [];
+  for (const acc of r.accounts) {
+    try {
+      await sendTo(acc, r.prompt);
+      results.push(`${findAcc(k(acc))?.alias ?? acc.uuid}: ${t("sent")}`);
+    } catch (e) {
+      results.push(`${findAcc(k(acc))?.alias ?? acc.uuid}: ${errText(e)}`);
+    }
+  }
+  r.lastResult = results.join(" · ");
+  persist();
+  if (open && page === "routines") render();
+}
+
+function tickRoutines(): void {
+  if (settings.emergencyStop) return;
+  const now = Date.now();
+  for (const r of routines) if (routineDue(r, now)) void runRoutine(r);
+}
+
+// ======================= Menerima snapshot =======================
+let snapshotSink: ((s: ManagerSnapshot) => void) | null = null;
+
+function onSnapshot(next: ManagerSnapshot, fromBackendEvent = false): void {
+  diffForNotifications(next);
+  snap = next;
+  if (!fromBackendEvent) snapshotSink?.(next);
+  const repliesChanged = checkPendingReplies();
+  runAutoApprove();
+  runAutoSwitch();
+  updateBadge();
+  if (open && (repliesChanged || !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea"))) {
+    render();
+  }
+}
+
+// ======================= Tampilan =======================
+const PAGES: Array<{ id: Page; label: string }> = [
+  { id: "home", label: "Overview" },
+  { id: "accounts", label: "Accounts" },
+  { id: "health", label: "Health & sessions" },
+  { id: "broadcast", label: "Broadcast" },
+  { id: "notify", label: "Notifications" },
+  { id: "approvals", label: "Approvals" },
+  { id: "office", label: "Office" },
+  { id: "content", label: "Content stock" },
+  { id: "transfer", label: "Skill transfer" },
+  { id: "stats", label: "Statistics" },
+  { id: "routines", label: "Routines" },
+  { id: "devices", label: "Devices" },
+  { id: "security", label: "Security" },
+];
+
+let avatarEditor: { key: string; tab: "account" | "upload" | "gallery" | "ai"; preview?: string; videoBlob?: Blob; videoMime?: string; zoom: number; offX: number; offY: number; motion: boolean; srcUrl?: string; isVideo?: boolean } | null = null;
+let cookieImportKey: string | null = null;
+let selectedBroadcast = new Set<string>();
+let selectedTransfer = new Set<string>();
+
+function root(): HTMLElement {
+  let el = document.getElementById("sinaps-hub");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "sinaps-hub";
+    el.className = "sx-root";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    document.body.appendChild(el);
+    el.addEventListener("click", (ev) => void onClick(ev));
+    el.addEventListener("change", (ev) => void onChange(ev));
+  }
+  return el;
+}
+
+function render(): void {
+  if (!open) return;
+  const el = root();
+  const scroll = el.querySelector(".sx-main")?.scrollTop ?? 0;
+  el.innerHTML = `
+    <div class="sx-shell">
+      <header class="sx-top">
+        <button class="sx-icon-btn" data-act="close" aria-label="${tHtml("Close")}">&#x2715;</button>
+        <div class="sx-title">Sinaps Hub</div>
+        ${settings.emergencyStop
+          ? `<button class="sx-btn sx-warn" data-act="resume-auto">${tHtml("Resume automation")}</button>`
+          : `<button class="sx-btn sx-danger" data-act="emergency">${tHtml("Emergency stop")}</button>`}
+      </header>
+      <nav class="sx-nav" aria-label="Sinaps Hub">
+        ${PAGES.map((p) => {
+          const n = p.id === "notify" ? unreadCount() : p.id === "approvals" ? pendingApprovals().length : 0;
+          return `<button class="sx-nav-item ${page === p.id ? "is-active" : ""}" data-page="${p.id}">${tHtml(p.label)}${n ? `<span class="sx-pill">${n}</span>` : ""}</button>`;
+        }).join("")}
+      </nav>
+      ${flash ? `<div class="sx-flash" role="status">${escapeHtml(flash)} <button class="sx-link" data-act="flash-x">${tHtml("Dismiss")}</button></div>` : ""}
+      <main class="sx-main">${renderPage()}</main>
+      ${avatarEditor ? renderAvatarEditor() : ""}
+      ${cookieImportKey ? renderCookieImport() : ""}
+    </div>`;
+  const main = el.querySelector(".sx-main");
+  if (main) main.scrollTop = scroll;
+  el.querySelector(".sx-nav-item.is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  hydrateAvatars(el);
+}
+
+function renderPage(): string {
+  if (!snap) return `<div class="sx-empty">${tHtml("Loading…")}</div>`;
+  switch (page) {
+    case "home":
+      return pageHome();
+    case "accounts":
+      return pageAccounts();
+    case "health":
+      return pageHealth();
+    case "broadcast":
+      return pageBroadcast();
+    case "notify":
+      return pageNotify();
+    case "approvals":
+      return pageApprovals();
+    case "office":
+      return pageOffice();
+    case "content":
+      return pageContent();
+    case "transfer":
+      return pageTransfer();
+    case "stats":
+      return pageStats();
+    case "routines":
+      return pageRoutines();
+    case "devices":
+      return pageDevices();
+    case "security":
+      return pageSecurity();
+  }
+}
+
+function stat(label: string, value: string | number, tone = ""): string {
+  return `<div class="sx-stat ${tone}"><div class="sx-stat-v">${escapeHtml(String(value))}</div><div class="sx-stat-l">${escapeHtml(label)}</div></div>`;
+}
+
+function card(title: string, body: string, extra = ""): string {
+  return `<section class="sx-card ${extra}"><h3 class="sx-h">${escapeHtml(title)}</h3>${body}</section>`;
+}
+
+function pageHome(): string {
+  const list = accounts();
+  const signed = list.filter(isLoggedIn).length;
+  const empty = list.filter(quotaEmpty).length;
+  const warm = snap?.warmAccounts.length ?? 0;
+  const appr = pendingApprovals().length;
+  const doing = tasks.filter((x) => x.status !== "done").length;
+  return `
+    <div class="sx-stats">
+      ${stat(t("Accounts"), list.length)}
+      ${stat(t("Signed in"), signed, "ok")}
+      ${stat(t("Warm now"), warm)}
+      ${stat(t("Quota used up"), empty, empty ? "bad" : "")}
+      ${stat(t("Waiting approval"), appr, appr ? "warn" : "")}
+      ${stat(t("Open tasks"), doing)}
+    </div>
+    ${card(
+      t("Quick actions"),
+      `<div class="sx-row">
+        <button class="sx-btn" data-act="wake-all">${tHtml("Wake all")}</button>
+        <button class="sx-btn" data-page="broadcast">${tHtml("Broadcast")}</button>
+        <button class="sx-btn" data-act="open-rumah">${tHtml("Open Rumah Amaan")}</button>
+        <button class="sx-btn" data-act="quota-sync">${tHtml("Refresh quotas")}</button>
+      </div>${wakeStatus ? `<p class="sx-muted">${escapeHtml(wakeStatus)}</p>` : ""}`
+    )}
+    ${card(
+      t("Latest notifications"),
+      notifications.slice(0, 5).map(renderNotifyRow).join("") || `<div class="sx-empty">${tHtml("Nothing yet")}</div>`
+    )}`;
+}
+
+function avatarHtml(a: AccountRecord): string {
+  const initial = Array.from(a.alias || "#")[0]?.toUpperCase() ?? "#";
+  const override = avatarOverrideUrl(a);
+  const url = override ?? a.avatarUrl;
+  return `<div class="sx-av">${url ? `<img class="sinaps-av-img" src="${escapeHtml(url)}" alt="" />` : `<span>${escapeHtml(initial)}</span>`}</div>`;
+}
+
+function pageAccounts(): string {
+  const list = accounts();
+  if (list.length === 0) return `<div class="sx-empty">${tHtml("No accounts yet. Add accounts in Contacts.")}</div>`;
+  return `<div class="sx-grid">${list
+    .map((a) => {
+      const m = meta(a);
+      const key = escapeHtml(k(a));
+      const warm = snap?.warmAccounts.some((w) => k(w) === k(a));
+      const active = snap?.activeAccount && k(snap.activeAccount) === k(a);
+      return `<article class="sx-acc ${active ? "is-active" : ""}">
+        <div class="sx-acc-head">
+          ${avatarHtml(a)}
+          <div class="sx-acc-id">
+            <div class="sx-acc-name">${escapeHtml(a.alias || a.uuid.slice(0, 8))}</div>
+            <div class="sx-muted">${escapeHtml(providerName(a.providerId))}${m.role ? ` · ${escapeHtml(m.role)}` : ""}${m.employee ? ` · ${tHtml("Employee mode")}` : ""}</div>
+          </div>
+          <span class="sx-dot ${isLoggedIn(a) ? (quotaEmpty(a) ? "bad" : "ok") : "off"}" title="${escapeHtml(a.authState)}"></span>
+        </div>
+        <dl class="sx-kv">
+          <dt>${tHtml("Last active")}</dt><dd>${escapeHtml(fmtTime(computeLastActive(a)))}</dd>
+          <dt>${tHtml("Waiting messages")}</dt><dd>${waitingCount(a)}</dd>
+          <dt>${tHtml("Quota")}</dt><dd>${escapeHtml(a.quotaText ?? (a.quotaPercent !== null ? `${a.quotaPercent}%` : t("unknown")))}</dd>
+          <dt>${tHtml("Session")}</dt><dd>${warm ? tHtml("warm") : tHtml("sleeping")}</dd>
+        </dl>
+        <label class="sx-field"><span>${tHtml("Role label")}</span><input data-meta="role" data-key="${key}" value="${escapeHtml(m.role ?? "")}" maxlength="40" placeholder="${tHtml("e.g. Researcher")}"/></label>
+        ${checkbox(`emp-${key}`, Boolean(m.employee), t("Employee mode (this account can receive coded tasks on the Office board)"), `data-meta="employee" data-key="${key}"`)}
+        <label class="sx-field"><span>${tHtml("Account memory")}</span><textarea data-meta="memory" data-key="${key}" rows="2" maxlength="4000" placeholder="${tHtml("Facts this account should always know")}">${escapeHtml(m.memory ?? "")}</textarea></label>
+        <div class="sx-row">
+          <button class="sx-btn" data-act="open-acc" data-key="${key}">${tHtml("Open")}</button>
+          <button class="sx-btn" data-act="rename" data-key="${key}">${tHtml("Rename")}</button>
+          <button class="sx-btn" data-act="avatar" data-key="${key}">${tHtml("Avatar")}</button>
+          <button class="sx-btn" data-act="cookie" data-key="${key}">${tHtml("Import cookie")}</button>
+          <button class="sx-btn" data-act="reload-acc" data-key="${key}">${tHtml("Reload")}</button>
+          <button class="sx-btn sx-warn" data-act="logout-acc" data-key="${key}">${tHtml("Sign out session")}</button>
+          <button class="sx-btn sx-danger" data-act="remove-acc" data-key="${key}">${tHtml("Delete")}</button>
+        </div>
+      </article>`;
+    })
+    .join("")}</div>`;
+}
+
+function healthScore(a: AccountRecord): number {
+  let s = 100;
+  if (!isLoggedIn(a)) s -= 60;
+  if (quotaEmpty(a)) s -= 30;
+  else if (a.quotaPercent !== null && a.quotaPercent <= 20) s -= 15;
+  if (a.cookieExpiresAtMs && a.cookieExpiresAtMs - Date.now() < 24 * 3_600_000) s -= 15;
+  if ((snap?.accountErrors ?? []).some((e) => e.providerId === a.providerId && e.uuid === a.uuid)) s -= 20;
+  return Math.max(0, s);
+}
+
+function pageHealth(): string {
+  const rows = accounts()
+    .map((a) => {
+      const score = healthScore(a);
+      const warm = snap?.warmAccounts.some((w) => k(w) === k(a));
+      const exp = a.cookieSessionOnly
+        ? t("session cookie")
+        : a.cookieExpiresAtMs
+          ? new Date(a.cookieExpiresAtMs).toLocaleString()
+          : t("unknown");
+      const err = (snap?.accountErrors ?? []).find((e) => e.providerId === a.providerId && e.uuid === a.uuid);
+      return `<tr>
+        <td>${escapeHtml(accLabel(a))}</td>
+        <td><span class="sx-score ${score >= 80 ? "ok" : score >= 50 ? "warn" : "bad"}">${score}</span></td>
+        <td>${escapeHtml(a.authState)}</td>
+        <td>${warm ? tHtml("warm") : "—"}</td>
+        <td>${escapeHtml(a.quotaText ?? (a.quotaPercent !== null ? `${a.quotaPercent}%` : "—"))}</td>
+        <td>${escapeHtml(exp)}</td>
+        <td>${err ? escapeHtml(err.message) : ""}</td>
+      </tr>`;
+    })
+    .join("");
+  const providers = Array.from(new Set(accounts().map((a) => a.providerId)));
+  return `
+    ${card(
+      t("Automation"),
+      `${checkbox("set-autoswitch", settings.autoSwitchOnQuota, t("Switch to another account of the same platform when the active one runs out of quota"))}
+       ${checkbox("set-tokenrefresh", settings.tokenRefresh, t("Keep sessions fresh: open accounts in the background (at most once an hour) when their cookie expires within 24 hours"))}
+       <p class="sx-muted">${tHtml("Keeping sessions fresh only helps when the site renews its cookie on visit. Sites that need a new login still need you.")}</p>
+       <div class="sx-row">
+         <button class="sx-btn" data-act="wake-all">${tHtml("Wake all")}</button>
+         <button class="sx-btn" data-act="quota-sync">${tHtml("Refresh quotas")}</button>
+         ${providers.map((p) => `<button class="sx-btn" data-act="proxy-check" data-pid="${escapeHtml(p)}">${tHtml("Check proxies")}: ${escapeHtml(providerName(p))}</button>`).join("")}
+       </div>
+       ${wakeStatus ? `<p class="sx-muted">${escapeHtml(wakeStatus)}</p>` : ""}`
+    )}
+    ${card(
+      t("App CPU / RAM"),
+      `<p class="sx-muted">${tHtml("All account pages share one browser engine, so usage can only be measured for the whole app. Warm accounts are the ones using memory now.")}</p>
+       <div class="sx-row"><button class="sx-btn" data-act="resource">${tHtml("Measure now")}</button></div>
+       ${resourceText ? `<p>${escapeHtml(resourceText)}</p>` : ""}
+       <p class="sx-muted">${tHtml("Warm now")}: ${escapeHtml((snap?.warmAccounts ?? []).map((w) => findAcc(k(w))?.alias ?? w.uuid.slice(0, 6)).join(", ") || "—")}</p>`
+    )}
+    ${card(
+      t("Account health"),
+      `<div class="sx-table-wrap"><table class="sx-table"><thead><tr>
+        <th>${tHtml("Account")}</th><th>${tHtml("Score")}</th><th>${tHtml("Login")}</th><th>${tHtml("Session")}</th><th>${tHtml("Quota")}</th><th>${tHtml("Cookie expires")}</th><th>${tHtml("Error")}</th>
+      </tr></thead><tbody>${rows}</tbody></table></div>`
+    )}`;
+}
+
+function pageBroadcast(): string {
+  return card(
+    t("Broadcast to many accounts"),
+    `<p class="sx-muted">${tHtml("Sends the same message to every selected account, across all platforms, one after another.")}</p>
+     <textarea id="bc-text" class="sx-textarea" rows="4" maxlength="20000" placeholder="${tHtml("Message")}"></textarea>
+     ${checkbox("bc-memory", true, t("Add each account's memory at the start"))}
+     <div class="sx-row"><button class="sx-btn" data-act="bc-all">${tHtml("Select all")}</button><button class="sx-btn" data-act="bc-none">${tHtml("Select none")}</button></div>
+     ${accountPicker("bc", selectedBroadcast)}
+     <div class="sx-row"><button class="sx-btn sx-primary" data-act="bc-send" ${broadcastRunning ? "disabled" : ""}>${broadcastRunning ? tHtml("Sending…") : tHtml("Send")}</button></div>
+     <ul class="sx-list">${Object.entries(broadcastStatus)
+       .map(([key, s]) => `<li>${escapeHtml(findAcc(key) ? accLabel(findAcc(key) as AccountRecord) : key)}: ${escapeHtml(s)}</li>`)
+       .join("")}</ul>`
+  );
+}
+
+function renderNotifyRow(n: NotifyItem): string {
+  return `<div class="sx-note ${n.read ? "" : "is-unread"}">
+    <div class="sx-note-t">${escapeHtml(n.title)} <span class="sx-muted">· ${escapeHtml(fmtTime(n.at))}</span></div>
+    <div class="sx-note-b">${escapeHtml(n.body)}</div>
+    ${n.providerId && n.uuid ? `<button class="sx-link" data-act="open-acc" data-key="${escapeHtml(`${n.providerId}:${n.uuid}`)}">${tHtml("Open")}</button>` : ""}
+  </div>`;
+}
+
+function pageNotify(): string {
+  return card(
+    t("Notification center"),
+    `<div class="sx-row"><button class="sx-btn" data-act="notify-read">${tHtml("Mark all read")}</button><button class="sx-btn" data-act="notify-clear">${tHtml("Clear")}</button></div>
+     ${notifications.map(renderNotifyRow).join("") || `<div class="sx-empty">${tHtml("Nothing yet")}</div>`}`
+  );
+}
+
+function pageApprovals(): string {
+  const list = pendingApprovals();
+  const cards = list
+    .map((p, i) => {
+      const cat = categorize(p.req);
+      return `<div class="sx-approval">
+        <div class="sx-note-t">${escapeHtml(p.acc ? accLabel(p.acc) : (p.groupName ?? ""))} <span class="sx-tag ${cat === "sensitive" ? "bad" : ""}">${tHtml(cat === "sensitive" ? "Sensitive" : cat === "run" ? "Run" : cat === "write" ? "Write" : "Read")}</span></div>
+        <div class="sx-note-b">${escapeHtml(p.req.summary)}</div>
+        <div class="sx-row">${p.req.options
+          .map(
+            (o) =>
+              `<button class="sx-btn ${o.destructive ? "sx-danger" : ""}" data-act="approve" data-idx="${i}" data-decision="${escapeHtml(o.decision)}" data-sensitive="${cat === "sensitive" || o.destructive ? "1" : "0"}">${escapeHtml(t(o.label))}</button>`
+          )
+          .join("")}</div>
+      </div>`;
+    })
+    .join("");
+  const rules = accounts()
+    .filter(isLoggedIn)
+    .map((a) => {
+      const r = meta(a).autoApprove ?? { enabled: false, read: true, write: false, run: false };
+      const key = escapeHtml(k(a));
+      return `<div class="sx-rule"><div class="sx-acc-name">${escapeHtml(accLabel(a))}</div>
+        ${checkbox(`aa-en-${key}`, r.enabled, t("Auto Approve"), `data-aa="enabled" data-key="${key}"`)}
+        ${checkbox(`aa-r-${key}`, r.read, t("Read"), `data-aa="read" data-key="${key}"`)}
+        ${checkbox(`aa-w-${key}`, r.write, t("Write"), `data-aa="write" data-key="${key}"`)}
+        ${checkbox(`aa-x-${key}`, r.run, t("Run"), `data-aa="run" data-key="${key}"`)}
+      </div>`;
+    })
+    .join("");
+  const log = approvalLog
+    .slice(0, 100)
+    .map(
+      (l) =>
+        `<li><span class="sx-muted">${escapeHtml(new Date(l.at).toLocaleString())}</span> ${escapeHtml(l.account)} — ${escapeHtml(l.decision)}${l.auto ? ` (${tHtml("auto")})` : ""}: ${escapeHtml(l.summary)}</li>`
+    )
+    .join("");
+  return `
+    ${card(t("Waiting for you"), cards || `<div class="sx-empty">${tHtml("No approvals waiting")}</div>`)}
+    ${card(
+      t("Auto Approve per account"),
+      `<p class="sx-muted">${tHtml("Only the safest option (allow once) is chosen automatically. Sending, paying, deleting, posting and password requests are never approved automatically. The emergency stop pauses everything.")}</p>
+       ${checkbox("set-pin-sensitive", settings.pinForSensitive, t("Ask for my PIN before I approve sensitive requests"))}
+       ${rules || `<div class="sx-empty">${tHtml("No signed-in accounts yet. Add accounts in Contacts.")}</div>`}`
+    )}
+    ${card(t("History"), `<ul class="sx-list">${log || `<li class="sx-muted">${tHtml("Nothing yet")}</li>`}</ul>`)}`;
+}
+
+function accountSelect(id: string, list: AccountRecord[], selected = ""): string {
+  return `<select id="${id}" class="sx-select"><option value="">${tHtml("Choose account")}</option>${list
+    .map((a) => `<option value="${escapeHtml(k(a))}" ${selected === k(a) ? "selected" : ""}>${escapeHtml(accLabel(a))}</option>`)
+    .join("")}</select>`;
+}
+
+function pageOffice(): string {
+  const tabs: Array<[typeof officeTab, string]> = [
+    ["rooms", "Division rooms"],
+    ["tasks", "Task board"],
+    ["review", "Review room"],
+    ["server", "Server & safeguards"],
+  ];
+  const head = `<div class="sx-tabs">${tabs
+    .map(([id, label]) => `<button class="sx-tab ${officeTab === id ? "is-active" : ""}" data-office="${id}">${tHtml(label)}</button>`)
+    .join("")}</div>`;
+  if (officeTab === "rooms") return head + officeRooms();
+  if (officeTab === "tasks") return head + officeTasks();
+  if (officeTab === "review") return head + officeReview();
+  return head + officeServerPage();
+}
+
+function officeRooms(): string {
+  const rooms = snap?.groupChats ?? [];
+  const signed = accounts().filter(isLoggedIn);
+  const roomCards = rooms
+    .map((g) => {
+      const platforms = Array.from(new Set(g.members.map((m) => providerName(m.providerId)))).join(", ");
+      const last = g.messages.slice(-3);
+      const sum = roomSummaries[g.id];
+      const waiting = pendingReplies.some((p) => p.kind === "summary" && p.ref === g.id);
+      const gid = escapeHtml(g.id);
+      return `<article class="sx-card">
+        <h3 class="sx-h">${escapeHtml(g.name)} <span class="sx-muted">· ${g.members.length} ${tHtml("members")} · ${escapeHtml(platforms)}</span></h3>
+        <div class="sx-room-log">${last
+          .map((m) => `<div><b>${escapeHtml(m.senderName || m.role)}</b>: ${escapeHtml(m.content.slice(0, 240))}</div>`)
+          .join("") || `<div class="sx-muted">${tHtml("No messages yet")}</div>`}</div>
+        <div class="sx-row"><input id="room-msg-${gid}" class="sx-input" maxlength="8000" placeholder="${tHtml("Message to the room")}"/><button class="sx-btn sx-primary" data-act="room-send" data-gid="${gid}">${tHtml("Send")}</button></div>
+        <h4 class="sx-sub">${tHtml("Running summary")}</h4>
+        <p class="sx-pre">${sum ? escapeHtml(sum.text) : `<span class="sx-muted">${tHtml("No summary yet")}</span>`}</p>
+        ${sum ? `<p class="sx-muted">${tHtml("Updated")} ${escapeHtml(fmtTime(sum.at))}</p>` : ""}
+        <div class="sx-row">${accountSelect(`room-sumacc-${gid}`, signed)}<button class="sx-btn" data-act="room-summary" data-gid="${gid}" ${waiting ? "disabled" : ""}>${waiting ? tHtml("Waiting for reply…") : tHtml("Update summary")}</button></div>
+        <h4 class="sx-sub">${tHtml("Important decisions")}</h4>
+        <ul class="sx-list">${decisions
+          .filter((d) => d.room === g.id)
+          .slice(0, 20)
+          .map((d) => `<li><span class="sx-muted">${escapeHtml(new Date(d.at).toLocaleDateString())}</span> ${escapeHtml(d.text)}</li>`)
+          .join("")}</ul>
+        <div class="sx-row"><input id="room-dec-${gid}" class="sx-input" maxlength="1000" placeholder="${tHtml("Write a decision to keep")}"/><button class="sx-btn" data-act="room-decision" data-gid="${gid}">${tHtml("Save decision")}</button></div>
+      </article>`;
+    })
+    .join("");
+  return `
+    ${card(
+      t("New division room"),
+      `<p class="sx-muted">${tHtml("A room can hold accounts from every platform in the app, not only Muse.")}</p>
+       <input id="room-name" class="sx-input" maxlength="40" placeholder="${tHtml("Room name, e.g. Content team")}"/>
+       ${accountPicker("room", new Set())}
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create room")}</button></div>`
+    )}
+    ${roomCards || `<div class="sx-empty">${tHtml("No rooms yet")}</div>`}`;
+}
+
+function officeTasks(): string {
+  const employees = accounts().filter((a) => isLoggedIn(a) && meta(a).employee);
+  const pool = employees.length ? employees : accounts().filter(isLoggedIn);
+  const rows = tasks
+    .map((x) => {
+      const who = x.assignee ? findAcc(k(x.assignee)) : undefined;
+      return `<article class="sx-task is-${x.status}">
+        <div class="sx-note-t"><b>${escapeHtml(x.code)}</b> ${escapeHtml(x.title)} <span class="sx-tag">${tHtml(x.status === "done" ? "Done" : x.status === "doing" ? "In progress" : "Queued")}</span></div>
+        <div class="sx-muted">${escapeHtml(who ? accLabel(who) : t("Not assigned"))}${x.sentAt ? ` · ${tHtml("sent")} ${escapeHtml(fmtTime(x.sentAt))}` : ""}</div>
+        ${x.detail ? `<div class="sx-note-b">${escapeHtml(x.detail)}</div>` : ""}
+        ${x.reply ? `<details><summary>${tHtml("Reply")}</summary><div class="sx-pre">${escapeHtml(x.reply)}</div></details>` : ""}
+        ${x.error ? `<div class="sx-bad">${escapeHtml(x.error)}</div>` : ""}
+        <div class="sx-row">
+          ${x.status === "queued" && x.assignee ? `<button class="sx-btn sx-primary" data-act="task-send" data-id="${escapeHtml(x.id)}">${tHtml("Send task")}</button>` : ""}
+          ${x.status !== "done" ? `<button class="sx-btn" data-act="task-done" data-id="${escapeHtml(x.id)}">${tHtml("Mark done")}</button>` : ""}
+          <button class="sx-btn sx-danger" data-act="task-del" data-id="${escapeHtml(x.id)}">${tHtml("Delete")}</button>
+        </div>
+      </article>`;
+    })
+    .join("");
+  return `
+    ${card(
+      t("New coded task"),
+      `<p class="sx-muted">${tHtml("Each task gets a code like T-001. The task is sent as a chat message, and it is marked done when that account replies.")}</p>
+       <input id="task-title" class="sx-input" maxlength="120" placeholder="${tHtml("Task title")}"/>
+       <textarea id="task-detail" class="sx-textarea" rows="3" maxlength="8000" placeholder="${tHtml("Details")}"></textarea>
+       ${accountSelect("task-acc", pool)}
+       ${employees.length === 0 ? `<p class="sx-muted">${tHtml("Tip: turn on Employee mode on an account card to list only employees here.")}</p>` : ""}
+       ${checkbox("task-memory", true, t("Add the account's memory at the start"))}
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="task-add">${tHtml("Create and send")}</button></div>`
+    )}
+    ${rows || `<div class="sx-empty">${tHtml("No tasks yet")}</div>`}`;
+}
+
+function officeReview(): string {
+  const items = content.filter((c) => c.stage === "review");
+  return card(
+    t("Review room"),
+    items
+      .map(
+        (c) => `<article class="sx-note">
+          <div class="sx-note-t">${escapeHtml(c.title)}</div>
+          <div class="sx-pre">${escapeHtml(c.body)}</div>
+          ${c.note ? `<div class="sx-muted">${tHtml("Note")}: ${escapeHtml(c.note)}</div>` : ""}
+          <input id="rev-note-${escapeHtml(c.id)}" class="sx-input" maxlength="1000" placeholder="${tHtml("Revision note (optional)")}"/>
+          <div class="sx-row">
+            <button class="sx-btn sx-primary" data-act="rev-ok" data-id="${escapeHtml(c.id)}">${tHtml("Approve")}</button>
+            <button class="sx-btn" data-act="rev-back" data-id="${escapeHtml(c.id)}">${tHtml("Ask for revision")}</button>
+          </div>
+        </article>`
+      )
+      .join("") || `<div class="sx-empty">${tHtml("Nothing to review. Move an item to Review in Content stock.")}</div>`
+  );
+}
+
+function officeServerPage(): string {
+  const configured = Boolean(officeServer.supabaseUrl.trim() && officeServer.cloudflareUrl.trim());
+  const flags: Array<[keyof OfficeServer, string]> = [
+    ["runningSummary", "Running summary per room"],
+    ["neverAutoDelete", "Never delete messages automatically"],
+    ["dailyDriveBackup", "Daily backup to Google Drive"],
+    ["importantToIngatan", "Send important decisions to Ingatan"],
+    ["dailyPing", "Daily ping so the free Supabase project is not paused"],
+    ["dualReconcile", "Reconcile both copies so nothing is doubled or lost"],
+    ["lowEgressPolling", "Save bandwidth: slow polling with backoff, keyset pagination, indexes"],
+  ];
+  return `
+    ${card(
+      t("Shared chat server (Muse Talk)"),
+      `<div class="sx-status ${configured ? "ok" : "warn"}">${configured ? tHtml("Addresses saved. Server sync is not built into the app yet.") : tHtml("Not set up yet")}</div>
+       <p class="sx-muted">${tHtml("The shared server needs a Supabase account and a separate Cloudflare account. Until they exist, rooms, tasks and summaries stay on this device, and nothing is sent anywhere.")}</p>
+       <label class="sx-field"><span>Supabase URL</span><input id="srv-supa" class="sx-input" value="${escapeHtml(officeServer.supabaseUrl)}" placeholder="https://xxxx.supabase.co"/></label>
+       <label class="sx-field"><span>Cloudflare Worker URL</span><input id="srv-cf" class="sx-input" value="${escapeHtml(officeServer.cloudflareUrl)}" placeholder="https://xxxx.workers.dev"/></label>
+       <label class="sx-field"><span>${tHtml("Automatic brake at % of the free quota")}</span><input id="srv-brake" class="sx-input" type="number" min="10" max="95" value="${officeServer.brakePercent}"/></label>
+       ${flags.map(([key, label]) => checkbox(`srv-${key}`, Boolean(officeServer[key]), t(label), `data-srv="${key}"`)).join("")}
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="srv-save">${tHtml("Save settings")}</button></div>`
+    )}
+    ${card(
+      t("Backup"),
+      `<p class="sx-muted">${tHtml("Exports rooms, tasks, summaries, decisions, content stock and routines from this device as a file.")}</p>
+       <div class="sx-row"><button class="sx-btn" data-act="export-backup">${tHtml("Export backup")}</button></div>`
+    )}`;
+}
+
+const STAGES: Array<[ContentStage, string]> = [
+  ["idea", "Idea"],
+  ["script", "Script"],
+  ["review", "Review"],
+  ["ready", "Ready"],
+  ["posted", "Posted"],
+];
+
+function pageContent(): string {
+  const signed = accounts().filter(isLoggedIn);
+  const cols = STAGES.map(([stage, label]) => {
+    const items = content.filter((c) => c.stage === stage);
+    return `<div class="sx-col"><h4 class="sx-sub">${tHtml(label)} <span class="sx-muted">${items.length}</span></h4>${items
+      .map((c) => {
+        const id = escapeHtml(c.id);
+        return `<article class="sx-note">
+          <div class="sx-note-t">${escapeHtml(c.title)}</div>
+          ${c.tags ? `<div class="sx-muted">${escapeHtml(c.tags)}</div>` : ""}
+          <details><summary>${tHtml("Open")}</summary><div class="sx-pre">${escapeHtml(c.body)}</div>
+            <div class="sx-row">${accountSelect(`ct-acc-${id}`, signed)}<button class="sx-btn" data-act="ct-ask" data-id="${id}">${tHtml("Ask account to develop")}</button></div>
+          </details>
+          <div class="sx-row">
+            <select class="sx-select" data-ct-stage="${id}">${STAGES.map(([s, l]) => `<option value="${s}" ${s === c.stage ? "selected" : ""}>${tHtml(l)}</option>`).join("")}</select>
+            <button class="sx-btn sx-danger" data-act="ct-del" data-id="${id}">${tHtml("Delete")}</button>
+          </div>
+        </article>`;
+      })
+      .join("")}</div>`;
+  }).join("");
+  return `
+    ${card(
+      t("Add to content stock"),
+      `<input id="ct-title" class="sx-input" maxlength="120" placeholder="${tHtml("Title")}"/>
+       <textarea id="ct-body" class="sx-textarea" rows="3" maxlength="20000" placeholder="${tHtml("Material: idea, script, caption, links")}"></textarea>
+       <input id="ct-tags" class="sx-input" maxlength="120" placeholder="${tHtml("Tags, e.g. reel, tutorial")}"/>
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="ct-add">${tHtml("Save")}</button></div>`
+    )}
+    <div class="sx-board">${cols}</div>`;
+}
+
+function pageTransfer(): string {
+  return `
+    ${card(
+      t("Skills and personas"),
+      `<input id="ps-name" class="sx-input" maxlength="60" placeholder="${tHtml("Name, e.g. Caption writer")}"/>
+       <textarea id="ps-body" class="sx-textarea" rows="4" maxlength="20000" placeholder="${tHtml("Instructions the account should follow")}"></textarea>
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="ps-add">${tHtml("Save")}</button></div>
+       ${personas
+         .map(
+           (p) => `<div class="sx-note"><div class="sx-note-t">${escapeHtml(p.name)}</div><div class="sx-pre">${escapeHtml(p.content.slice(0, 400))}</div>
+            <div class="sx-row"><label class="sx-check"><input type="radio" name="ps-pick" value="${escapeHtml(p.id)}"/> <span>${tHtml("Use")}</span></label><button class="sx-btn sx-danger" data-act="ps-del" data-id="${escapeHtml(p.id)}">${tHtml("Delete")}</button></div></div>`
+         )
+         .join("")}`
+    )}
+    ${card(
+      t("Send to many accounts"),
+      `<p class="sx-muted">${tHtml("The chosen instructions are sent as a chat message to every selected account. Optionally they are also saved into each account's memory.")}</p>
+       ${checkbox("ps-to-memory", false, t("Also save into account memory"))}
+       ${accountPicker("ps", selectedTransfer)}
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="ps-send" ${broadcastRunning ? "disabled" : ""}>${tHtml("Transfer")}</button></div>`
+    )}`;
+}
+
+function pageStats(): string {
+  const weekAgo = Date.now() - 7 * 86_400_000;
+  const rows = accounts()
+    .map((a) => {
+      const msgs = allMessagesOf(a);
+      const sent = msgs.filter((m) => m.role === "user").length;
+      const replies = msgs.filter((m) => m.role !== "user" && m.status === "done").length;
+      const errors = msgs.filter((m) => m.status === "error").length;
+      const week = msgs.filter((m) => m.createdAtMs >= weekAgo).length;
+      const doneTasks = tasks.filter((x) => x.assignee && k(x.assignee) === k(a) && x.status === "done").length;
+      return { a, sent, replies, errors, week, doneTasks };
+    })
+    .sort((x, y) => y.week - x.week);
+  const max = Math.max(1, ...rows.map((r) => r.week));
+  return card(
+    t("Activity per account"),
+    `<p class="sx-muted">${tHtml("Counted from chat history stored in this app.")}</p>
+     <div class="sx-table-wrap"><table class="sx-table"><thead><tr><th>${tHtml("Account")}</th><th>${tHtml("Last 7 days")}</th><th>${tHtml("Sent")}</th><th>${tHtml("Replies")}</th><th>${tHtml("Errors")}</th><th>${tHtml("Tasks done")}</th></tr></thead><tbody>${rows
+       .map(
+         (r) => `<tr><td>${escapeHtml(accLabel(r.a))}</td><td><div class="sx-bar"><span style="width:${Math.round((r.week / max) * 100)}%"></span></div>${r.week}</td><td>${r.sent}</td><td>${r.replies}</td><td>${r.errors}</td><td>${r.doneTasks}</td></tr>`
+       )
+       .join("")}</tbody></table></div>`
+  );
+}
+
+function pageRoutines(): string {
+  return `
+    ${card(
+      t("New routine"),
+      `<p class="sx-muted">${tHtml("Routines run only while Sinaps Hub is open on this device. They do not run when the app is closed.")}</p>
+       <input id="rt-name" class="sx-input" maxlength="60" placeholder="${tHtml("Name, e.g. Morning trend check")}"/>
+       <textarea id="rt-prompt" class="sx-textarea" rows="3" maxlength="8000" placeholder="${tHtml("Message to send")}"></textarea>
+       <div class="sx-row">
+         <select id="rt-mode" class="sx-select"><option value="daily">${tHtml("Every day at")}</option><option value="interval">${tHtml("Every N minutes")}</option></select>
+         <input id="rt-daily" class="sx-input sx-narrow" type="time" value="09:00"/>
+         <input id="rt-every" class="sx-input sx-narrow" type="number" min="5" value="60"/>
+       </div>
+       ${accountPicker("rt", new Set())}
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="rt-add">${tHtml("Save")}</button></div>`
+    )}
+    ${routines
+      .map(
+        (r) => `<article class="sx-card"><h3 class="sx-h">${escapeHtml(r.name)}</h3>
+          <div class="sx-muted">${r.mode === "daily" ? `${tHtml("Every day at")} ${escapeHtml(r.dailyAt)}` : `${tHtml("Every N minutes")}: ${r.everyMins}`} · ${r.accounts.length} ${tHtml("accounts")} · ${tHtml("Last run")}: ${escapeHtml(fmtTime(r.lastRunMs))}</div>
+          ${r.lastResult ? `<div class="sx-note-b">${escapeHtml(r.lastResult)}</div>` : ""}
+          <div class="sx-row">
+            ${checkbox(`rt-en-${escapeHtml(r.id)}`, r.enabled, t("On"), `data-rt-en="${escapeHtml(r.id)}"`)}
+            <button class="sx-btn" data-act="rt-run" data-id="${escapeHtml(r.id)}">${tHtml("Run now")}</button>
+            <button class="sx-btn sx-danger" data-act="rt-del" data-id="${escapeHtml(r.id)}">${tHtml("Delete")}</button>
+          </div></article>`
+      )
+      .join("")}`;
+}
+
+const CLOUD_SERVICES: Array<{ id: string; name: string; hint: string }> = [
+  { id: "instabox", name: "InstaBox", hint: "API key" },
+  { id: "e2b", name: "E2B", hint: "API key" },
+  { id: "daytona", name: "Daytona", hint: "API key" },
+  { id: "freestyle", name: "Freestyle", hint: "API key" },
+  { id: "codespaces", name: "GitHub Codespaces", hint: "GitHub token (codespace scope)" },
+  { id: "kaggle", name: "Kaggle", hint: "username:key" },
+];
+
+function pageDevices(): string {
+  const hosts = snap?.remoteHosts ?? [];
+  const cloud = CLOUD_SERVICES.map((c) => {
+    const has = vaultUnlocked() && Boolean(vaultGet(`cloud.${c.id}`));
+    return `<div class="sx-dev">
+      <div class="sx-note-t">${escapeHtml(c.name)} <span class="sx-tag ${has ? "ok" : ""}">${has ? tHtml("Key saved") : tHtml("Not set up yet")}</span></div>
+      <div class="sx-row">
+        <button class="sx-btn" data-act="cloud-key" data-id="${c.id}" data-hint="${escapeHtml(c.hint)}">${has ? tHtml("Change key") : tHtml("Add key")}</button>
+        ${has && c.id !== "freestyle" ? `<button class="sx-btn" data-act="cloud-list" data-id="${c.id}">${tHtml("List machines")}</button>` : ""}
+      </div>
+      ${c.id === "freestyle" ? `<p class="sx-muted">${tHtml("Listing Freestyle machines is not built yet; only the key is stored.")}</p>` : ""}
+      ${deviceStatus[c.id] ? `<div class="sx-pre">${escapeHtml(deviceStatus[c.id])}</div>` : ""}
+    </div>`;
+  }).join("");
+  return `
+    ${card(
+      t("This device"),
+      `<p>${escapeHtml(snap?.localDeviceName ?? snap?.platform ?? "")} <span class="sx-muted">(${escapeHtml(snap?.platform ?? "")})</span></p>
+       <div class="sx-row"><button class="sx-btn" data-act="resource">${tHtml("Measure CPU / RAM")}</button></div>
+       ${resourceText ? `<p>${escapeHtml(resourceText)}</p>` : ""}`
+    )}
+    ${card(
+      t("Computers linked by sync"),
+      `<p class="sx-muted">${tHtml("Computers signed in to the same cloud sync appear here. Remote control is switched on per computer in Settings > Computer use.")}</p>
+       ${hosts
+         .map(
+           (h) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(h.deviceName)} <span class="sx-muted">· ${escapeHtml(h.platform)}</span></div>
+             <div class="sx-muted">${h.remoteControlEnabled ? tHtml("Remote control allowed") : tHtml("Remote control off")} · ${tHtml("Last seen")} ${escapeHtml(fmtTime(h.lastSeenMs))}</div></div>`
+         )
+         .join("") || `<div class="sx-empty">${tHtml("No linked computers yet")}</div>`}`
+    )}
+    ${card(
+      t("My devices on Tailscale"),
+      `<p class="sx-muted">${tHtml("Save the Tailscale address of the Mi 9 SE or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.")}</p>
+       <div class="sx-row">
+         <input id="dev-name" class="sx-input" maxlength="40" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
+         <input id="dev-addr" class="sx-input" maxlength="120" placeholder="http://100.x.y.z:8080"/>
+         <select id="dev-kind" class="sx-select"><option value="mi9se">Mi 9 SE</option><option value="laptop">${tHtml("Laptop")}</option><option value="other">${tHtml("Other")}</option></select>
+         <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
+       </div>
+       ${devices
+         .map(
+           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(d.address)}</span></div>
+             <div class="sx-row"><button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button><button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
+             ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
+         )
+         .join("")}`
+    )}
+    ${card(
+      t("Cloud machines (your own keys)"),
+      `${vaultUnlocked() ? "" : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}${cloud}`
+    )}
+    ${card(
+      t("Google Colab"),
+      `<p class="sx-muted">${tHtml("Opens Colab as its own isolated site with a separate login.")}</p>
+       <div class="sx-row"><button class="sx-btn" data-act="open-site" data-name="Colab" data-url="https://colab.research.google.com/" data-hosts="accounts.google.com">${tHtml("Open Colab")}</button></div>`
+    )}`;
+}
+
+function pageSecurity(): string {
+  const mcp = localMcp;
+  return `
+    ${card(
+      t("PIN and vault"),
+      `<p class="sx-muted">${tHtml("The 6-digit PIN protects sensitive approvals and unlocks the vault. Vault entries are encrypted on this device with a key made from your PIN.")}</p>
+       <p>${hasPin() ? tHtml("PIN is set.") : tHtml("No PIN yet.")} ${vaultUnlocked() ? tHtml("Vault unlocked.") : tHtml("Vault locked.")}</p>
+       <div class="sx-row">
+         ${hasPin() ? `<input id="pin-old" class="sx-input sx-narrow" type="password" inputmode="numeric" maxlength="6" placeholder="${tHtml("Current PIN")}"/>` : ""}
+         <input id="pin-new" class="sx-input sx-narrow" type="password" inputmode="numeric" maxlength="6" placeholder="${tHtml("New PIN")}"/>
+         <button class="sx-btn sx-primary" data-act="pin-set">${hasPin() ? tHtml("Change PIN") : tHtml("Set PIN")}</button>
+       </div>
+       ${hasPin()
+         ? vaultUnlocked()
+           ? `<div class="sx-row"><button class="sx-btn" data-act="vault-lock">${tHtml("Lock vault")}</button></div>`
+           : `<div class="sx-row"><input id="pin-unlock" class="sx-input sx-narrow" type="password" inputmode="numeric" maxlength="6" placeholder="PIN"/><button class="sx-btn" data-act="vault-unlock">${tHtml("Unlock vault")}</button></div>`
+         : ""}
+       ${vaultUnlocked()
+         ? `<ul class="sx-list">${vaultNames()
+             .map((n) => `<li>${escapeHtml(n)} <button class="sx-link" data-act="vault-del" data-name="${escapeHtml(n)}">${tHtml("Delete")}</button></li>`)
+             .join("") || `<li class="sx-muted">${tHtml("Vault is empty")}</li>`}</ul>`
+         : ""}`
+    )}
+    ${card(
+      t("AI API keys"),
+      `<p class="sx-muted">${tHtml("Keys for API presets (Settings > External agents) are stored encrypted in the app's data file with a separate key file on this device.")}</p>`
+    )}
+    ${card(
+      t("Local MCP"),
+      `${mcp
+        ? `<p>${mcp.supported ? (mcp.running ? tHtml("Running on port {0}", mcp.port) : tHtml("Not running")) : tHtml("Not supported on this device")}</p>${mcp.lastError ? `<p class="sx-bad">${escapeHtml(mcp.lastError)}</p>` : ""}`
+        : `<div class="sx-row"><button class="sx-btn" data-act="mcp-status">${tHtml("Check status")}</button></div>`}
+       <p class="sx-muted">${tHtml("Pairing with a 6-digit code is not built yet. The local MCP uses its token from Settings.")}</p>`
+    )}`;
+}
+
+// ======================= Editor avatar & import cookie =======================
+function renderAvatarEditor(): string {
+  const ed = avatarEditor;
+  if (!ed) return "";
+  const acc = findAcc(ed.key);
+  const tabs: Array<[NonNullable<typeof avatarEditor>["tab"], string]> = [
+    ["account", "From account"],
+    ["upload", "Upload"],
+    ["gallery", "Gallery"],
+    ["ai", "Made by AI"],
+  ];
+  let body = "";
+  if (ed.tab === "account") {
+    body = `<p class="sx-muted">${tHtml("Uses the picture the platform shows for this account.")}</p>
+      ${acc?.avatarUrl ? `<img class="sx-av-big" src="${escapeHtml(acc.avatarUrl)}" alt=""/>` : `<p class="sx-muted">${tHtml("This account has no picture yet.")}</p>`}`;
+  } else if (ed.tab === "upload") {
+    body = `<input id="av-file" type="file" accept="image/*,video/mp4,video/webm,image/gif"/>
+      ${ed.srcUrl
+        ? `<div class="sx-crop"><div class="sx-crop-frame">${ed.isVideo ? `<video src="${escapeHtml(ed.srcUrl)}" muted loop autoplay playsinline style="transform:translate(${ed.offX}px,${ed.offY}px) scale(${ed.zoom})"></video>` : `<img src="${escapeHtml(ed.srcUrl)}" alt="" style="transform:translate(${ed.offX}px,${ed.offY}px) scale(${ed.zoom})"/>`}</div>
+          <label class="sx-field"><span>${tHtml("Zoom")}</span><input id="av-zoom" type="range" min="1" max="3" step="0.05" value="${ed.zoom}"/></label>
+          <label class="sx-field"><span>${tHtml("Left / right")}</span><input id="av-x" type="range" min="-120" max="120" step="1" value="${ed.offX}"/></label>
+          <label class="sx-field"><span>${tHtml("Up / down")}</span><input id="av-y" type="range" min="-120" max="120" step="1" value="${ed.offY}"/></label></div>`
+        : ""}
+      ${ed.isVideo ? `<p class="sx-muted">${tHtml("Videos play only while the avatar is visible on screen.")}</p>` : ""}`;
+  } else if (ed.tab === "gallery") {
+    body = `<div class="sx-gallery">${Array.from({ length: GALLERY_COUNT }, (_, i) => {
+      const url = galleryAvatar(i);
+      return `<button class="sx-gal ${ed.preview === url ? "is-active" : ""}" data-act="av-gal" data-idx="${i}"><img src="${url}" alt=""/></button>`;
+    }).join("")}</div>`;
+  } else {
+    body = `<p class="sx-muted">${tHtml("Uses your own image API key from the vault (OpenAI or xAI). Each picture costs a little on your account.")}</p>
+      <select id="av-ai-prov" class="sx-select"><option value="openai">OpenAI (gpt-image-1)</option><option value="xai">xAI (grok-2-image)</option></select>
+      <textarea id="av-ai-prompt" class="sx-textarea" rows="2" maxlength="1000" placeholder="${tHtml("Describe the avatar")}"></textarea>
+      <div class="sx-row"><button class="sx-btn" data-act="av-ai" ${busy === "ai" ? "disabled" : ""}>${busy === "ai" ? tHtml("Making…") : tHtml("Make picture")}</button></div>
+      ${ed.preview ? `<img class="sx-av-big" src="${escapeHtml(ed.preview)}" alt=""/>` : ""}`;
+  }
+  return `<div class="sx-modal" role="dialog" aria-modal="true"><div class="sx-modal-card">
+    <h3 class="sx-h">${tHtml("Avatar")} · ${escapeHtml(acc ? accLabel(acc) : "")}</h3>
+    <div class="sx-tabs">${tabs.map(([id, label]) => `<button class="sx-tab ${ed.tab === id ? "is-active" : ""}" data-av-tab="${id}">${tHtml(label)}</button>`).join("")}</div>
+    ${body}
+    ${checkbox("av-motion", ed.motion, t("Gentle motion (still pictures)"))}
+    <div class="sx-row sx-end"><button class="sx-btn" data-act="av-cancel">${tHtml("Cancel")}</button><button class="sx-btn sx-primary" data-act="av-save" ${busy === "av-save" ? "disabled" : ""}>${tHtml("Save")}</button></div>
+  </div></div>`;
+}
+
+function renderCookieImport(): string {
+  const acc = cookieImportKey ? findAcc(cookieImportKey) : undefined;
+  return `<div class="sx-modal" role="dialog" aria-modal="true"><div class="sx-modal-card">
+    <h3 class="sx-h">${tHtml("Import cookie")} · ${escapeHtml(acc ? accLabel(acc) : "")}</h3>
+    <p class="sx-muted">${tHtml("Paste cookies as JSON (browser extension export) or as a Cookie header. They go straight into this account's own isolated browser profile.")}</p>
+    <textarea id="ck-raw" class="sx-textarea" rows="6" maxlength="200000"></textarea>
+    <div class="sx-row sx-end"><button class="sx-btn" data-act="ck-cancel">${tHtml("Cancel")}</button><button class="sx-btn sx-primary" data-act="ck-save">${tHtml("Import")}</button></div>
+  </div></div>`;
+}
+
+async function readFileAsUrl(file: File): Promise<string> {
+  return URL.createObjectURL(file);
+}
+
+async function saveAvatar(): Promise<void> {
+  const ed = avatarEditor;
+  if (!ed) return;
+  const [providerId, ...rest] = ed.key.split(":");
+  const acc = { providerId, uuid: rest.join(":") };
+  if (ed.tab === "account") {
+    await setAvatarOverride(acc, { source: "account", motion: ed.motion });
+  } else if (ed.tab === "upload") {
+    if (!ed.srcUrl) throw new Error(t("Choose a file first"));
+    if (ed.isVideo) {
+      const v = await loadVideo(ed.srcUrl);
+      const poster = await cropToDataUrl(v, v.videoWidth, v.videoHeight, ed.zoom, ed.offX, ed.offY);
+      const key = await storeVideoBlob(ed.videoBlob as Blob);
+      await setAvatarOverride(acc, { source: "upload", dataUrl: poster, videoKey: key, videoMime: ed.videoMime, motion: ed.motion });
+    } else {
+      const img = await loadImage(ed.srcUrl);
+      const dataUrl = await cropToDataUrl(img, img.naturalWidth, img.naturalHeight, ed.zoom, ed.offX, ed.offY);
+      if (ed.videoMime === "image/gif" && ed.videoBlob) {
+        const key = await storeVideoBlob(ed.videoBlob);
+        await setAvatarOverride(acc, { source: "upload", dataUrl, videoKey: key, videoMime: "image/gif", motion: ed.motion });
+      } else {
+        await setAvatarOverride(acc, { source: "upload", dataUrl, motion: ed.motion });
+      }
+    }
+  } else {
+    if (!ed.preview) throw new Error(t("Choose a picture first"));
+    let dataUrl = ed.preview;
+    if (ed.tab === "gallery") {
+      const img = await loadImage(ed.preview);
+      dataUrl = await cropToDataUrl(img, 256, 256, 1, 0, 0);
+    }
+    await setAvatarOverride(acc, { source: ed.tab, dataUrl, motion: ed.motion });
+  }
+  avatarEditor = null;
+  snapshotSink?.(snap as ManagerSnapshot);
+}
+
+// ======================= Aksi =======================
+function accFromKey(key: string): AccountKey {
+  const [providerId, ...rest] = key.split(":");
+  return { providerId, uuid: rest.join(":") };
+}
+
+async function wakeAll(): Promise<void> {
+  const list = accounts().filter(isLoggedIn);
+  let ok = 0;
+  wakeStatus = t("Waking {0} accounts…", list.length);
+  render();
+  for (const a of list) {
+    try {
+      await invoke("prewarm_account", { providerId: a.providerId, uuid: a.uuid });
+      ok += 1;
+    } catch {}
+  }
+  wakeStatus = t("Woke {0} of {1} accounts. The app keeps only a limited number warm at once (Settings > warm slots).", ok, list.length);
+  render();
+}
+
+async function broadcast(text: string, targets: AccountKey[], useMemory: boolean, statusMap: Record<string, string>): Promise<void> {
+  broadcastRunning = true;
+  for (const acc of targets) statusMap[k(acc)] = t("waiting");
+  render();
+  for (const acc of targets) {
+    if (settings.emergencyStop) {
+      statusMap[k(acc)] = t("stopped");
+      continue;
+    }
+    statusMap[k(acc)] = t("sending");
+    render();
+    try {
+      await sendTo(acc, withMemory(acc, text, useMemory));
+      statusMap[k(acc)] = t("sent");
+    } catch (e) {
+      statusMap[k(acc)] = `${t("failed")}: ${errText(e)}`;
+    }
+    render();
+  }
+  broadcastRunning = false;
+  render();
+}
+
+async function openRumah(): Promise<void> {
+  const url = "https://rumah-amaan.youngsfarhan.workers.dev/";
+  await openSite("Rumah Amaan", url, "");
+}
+
+async function openSite(name: string, url: string, hosts: string): Promise<void> {
+  let cp = (snap?.customProviders ?? []).find((c) => c.entryUrl.replace(/\/$/, "") === url.replace(/\/$/, ""));
+  if (!cp) {
+    const res = await invoke<ManagerSnapshot>("add_custom_provider", {
+      name,
+      shortName: name.slice(0, 12),
+      entryUrl: url,
+      allowedHosts: hosts ? hosts.split(",").map((h) => h.trim()).filter(Boolean) : [],
+    });
+    applySnapshot(res);
+    cp = (res.customProviders ?? []).find((c) => c.entryUrl.replace(/\/$/, "") === url.replace(/\/$/, ""));
+  }
+  if (!cp) throw new Error(t("Could not create the site"));
+  let acc = accounts().find((a) => a.providerId === cp?.id);
+  if (!acc) {
+    const res = await invoke<ManagerSnapshot>("add_account", { providerId: cp.id, alias: name, proxyUrl: "", timezone: "" });
+    applySnapshot(res);
+    acc = res.accounts.find((a) => a.providerId === cp?.id);
+  }
+  if (!acc) throw new Error(t("Could not create the site"));
+  close();
+  applySnapshot(await invoke("switch_account", { providerId: acc.providerId, uuid: acc.uuid }));
+}
+
+async function openAccount(key: string): Promise<void> {
+  const acc = accFromKey(key);
+  close();
+  lastActive[key] = Date.now();
+  saveJson("lastActive", lastActive);
+  applySnapshot(await invoke("switch_account", { providerId: acc.providerId, uuid: acc.uuid }));
+}
+
+async function cloudList(id: string): Promise<void> {
+  const key = vaultGet(`cloud.${id}`) ?? "";
+  let req: { method: string; url: string; headers: Record<string, string> };
+  if (id === "instabox") req = { method: "GET", url: "https://api.instabox.sh/v1/machines", headers: { "X-API-Key": key } };
+  else if (id === "e2b") req = { method: "GET", url: "https://api.e2b.dev/sandboxes", headers: { "X-API-Key": key } };
+  else if (id === "daytona") req = { method: "GET", url: "https://app.daytona.io/api/sandbox", headers: { Authorization: `Bearer ${key}` } };
+  else if (id === "codespaces")
+    req = {
+      method: "GET",
+      url: "https://api.github.com/user/codespaces",
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/vnd.github+json", "User-Agent": "SinapsHub" },
+    };
+  else if (id === "kaggle") {
+    const user = key.split(":")[0] ?? "";
+    req = {
+      method: "GET",
+      url: `https://www.kaggle.com/api/v1/kernels/list?user=${encodeURIComponent(user)}&pageSize=20`,
+      headers: { Authorization: `Basic ${btoa(key)}` },
+    };
+  } else return;
+  deviceStatus[id] = t("Checking…");
+  render();
+  try {
+    const res = await invoke<{ status: number; body: string }>("sinaps_http_request", { request: req });
+    if (res.status < 200 || res.status >= 300) {
+      deviceStatus[id] = `HTTP ${res.status}: ${res.body.slice(0, 300)}`;
+    } else {
+      deviceStatus[id] = summarizeMachines(id, res.body);
+    }
+  } catch (e) {
+    deviceStatus[id] = errText(e);
+  }
+  render();
+}
+
+function summarizeMachines(id: string, body: string): string {
+  try {
+    const data = JSON.parse(body) as unknown;
+    const arr: Array<Record<string, unknown>> = Array.isArray(data)
+      ? (data as Array<Record<string, unknown>>)
+      : ((data as Record<string, unknown>).machines ??
+          (data as Record<string, unknown>).codespaces ??
+          (data as Record<string, unknown>).items ??
+          []) as Array<Record<string, unknown>>;
+    if (arr.length === 0) return t("No machines");
+    return arr
+      .slice(0, 20)
+      .map((m) => {
+        const name = String(m.name ?? m.ref ?? m.title ?? m.sandboxID ?? m.id ?? "?");
+        const state = String(m.state ?? m.status ?? m.lastRunTime ?? "");
+        return id === "kaggle" ? `${name}` : `${name} — ${state}`;
+      })
+      .join("\n");
+  } catch {
+    return body.slice(0, 400);
+  }
+}
+
+async function exportBackup(): Promise<void> {
+  const data = {
+    exportedAt: new Date().toISOString(),
+    rooms: (snap?.groupChats ?? []).map((g) => ({ id: g.id, name: g.name, members: g.members, messages: g.messages })),
+    roomSummaries,
+    decisions,
+    tasks,
+    content,
+    routines,
+    personas,
+    accountMeta: metas,
+    officeServer,
+  };
+  const stamp = new Date().toISOString().slice(0, 10);
+  const md = `# Sinaps Hub backup ${stamp}\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
+  const res = await invoke<{ filename: string; savedPath?: string | null }>("export_chat_markdown", {
+    filename: `sinaps-backup-${stamp}.md`,
+    content: md,
+  });
+  setFlash(t("Backup saved: {0}", res.savedPath ?? res.filename));
+}
+
+function nextTaskCode(): string {
+  const n = tasks.reduce((m, x) => Math.max(m, Number(x.code.replace(/\D/g, "")) || 0), 0) + 1;
+  return `T-${String(n).padStart(3, "0")}`;
+}
+
+async function sendTask(task: TaskItem, useMemory: boolean): Promise<void> {
+  if (!task.assignee) return;
+  const text = `[${task.code}] ${task.title}\n\n${task.detail}\n\n${t("When finished, reply starting with {0}.", task.code)}`;
+  try {
+    await sendTo(task.assignee, withMemory(task.assignee, text, useMemory));
+    task.status = "doing";
+    task.sentAt = Date.now();
+    task.error = undefined;
+    pendingReplies.push({ kind: "task", ref: task.id, acc: task.assignee, sentAt: task.sentAt - 1000 });
+    saveJson("pendingReplies", pendingReplies);
+  } catch (e) {
+    task.error = errText(e);
+  }
+  persist();
+}
+
+
+async function guard(label: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    busy = label;
+    await fn();
+  } catch (e) {
+    flash = errText(e);
+  } finally {
+    busy = "";
+    render();
+  }
+}
+
+async function onClick(ev: Event): Promise<void> {
+  const target = ev.target as HTMLElement;
+  const pageBtn = target.closest<HTMLElement>("[data-page]");
+  if (pageBtn) {
+    page = pageBtn.dataset.page as Page;
+    if (page === "notify") {
+      notifications.forEach((n) => (n.read = true));
+      saveJson("notifications", notifications);
+      updateBadge();
+    }
+    render();
+    return;
+  }
+  const officeBtn = target.closest<HTMLElement>("[data-office]");
+  if (officeBtn) {
+    officeTab = officeBtn.dataset.office as typeof officeTab;
+    render();
+    return;
+  }
+  const avTab = target.closest<HTMLElement>("[data-av-tab]");
+  if (avTab && avatarEditor) {
+    avatarEditor.tab = avTab.dataset.avTab as NonNullable<typeof avatarEditor>["tab"];
+    avatarEditor.preview = undefined;
+    render();
+    return;
+  }
+  const btn = target.closest<HTMLElement>("[data-act]");
+  if (!btn) return;
+  const act = btn.dataset.act ?? "";
+  const key = btn.dataset.key ?? "";
+  const id = btn.dataset.id ?? "";
+  switch (act) {
+    case "close":
+      close();
+      return;
+    case "flash-x":
+      flash = "";
+      render();
+      return;
+    case "emergency":
+      await guard("emergency", emergencyStop);
+      return;
+    case "resume-auto":
+      settings.emergencyStop = false;
+      persist();
+      setFlash(t("Automation resumed"));
+      return;
+    case "wake-all":
+      await guard("wake", wakeAll);
+      return;
+    case "quota-sync":
+      await guard("quota", async () => applySnapshot(await invoke("trigger_quota_sync")));
+      return;
+    case "open-rumah":
+      await guard("rumah", openRumah);
+      return;
+    case "open-site":
+      await guard("site", () => openSite(btn.dataset.name ?? "", btn.dataset.url ?? "", btn.dataset.hosts ?? ""));
+      return;
+    case "open-acc":
+      await guard("open", () => openAccount(key));
+      return;
+    case "rename": {
+      const acc = findAcc(key);
+      if (!acc) return;
+      const alias = window.prompt(t("New name"), acc.alias)?.trim();
+      if (!alias) return;
+      await guard("rename", async () =>
+        applySnapshot(
+          await invoke("rename_account", {
+            providerId: acc.providerId,
+            uuid: acc.uuid,
+            alias,
+            proxyUrl: acc.proxyUrl ?? "",
+            timezone: acc.timezone ?? "",
+            proxyPoolId: acc.proxyPoolId ?? "",
+            proxyPoolNodeId: acc.proxyPoolNodeId ?? "",
+            proxyViaRelay: Boolean(acc.proxyViaRelay),
+          })
+        )
+      );
+      return;
+    }
+    case "reload-acc":
+      await guard("reload", async () => applySnapshot(await invoke("reload_account", { ...accFromKey(key) })));
+      return;
+    case "logout-acc":
+      if (!window.confirm(t("Sign out this account? Its cookies and site data on this device are cleared."))) return;
+      await guard("logout", async () => applySnapshot(await invoke("clear_account_data", { ...accFromKey(key) })));
+      return;
+    case "remove-acc":
+      if (!window.confirm(t("Delete this account from the app?"))) return;
+      if (!(await askPin(t("Deleting an account")))) return;
+      await guard("remove", async () => applySnapshot(await invoke("remove_account", { ...accFromKey(key) })));
+      return;
+    case "avatar": {
+      const o = getAvatarOverride(accFromKey(key));
+      avatarEditor = { key, tab: o?.source ?? "account", preview: o?.dataUrl, zoom: 1, offX: 0, offY: 0, motion: o?.motion ?? false };
+      render();
+      return;
+    }
+    case "av-cancel":
+      avatarEditor = null;
+      render();
+      return;
+    case "av-gal":
+      if (avatarEditor) avatarEditor.preview = galleryAvatar(Number(btn.dataset.idx));
+      render();
+      return;
+    case "av-ai": {
+      if (!avatarEditor) return;
+      const prov = val("av-ai-prov") === "xai" ? "xai" : "openai";
+      const apiKey = vaultUnlocked() ? vaultGet(`image.${prov}`) : null;
+      if (!apiKey) {
+        setFlash(t("Add an image API key named image.{0} in the vault first (Security).", prov));
+        return;
+      }
+      const prompt = val("av-ai-prompt").trim() || t("A friendly portrait avatar, plain background");
+      await guard("ai", async () => {
+        const url = await generateAiAvatar(prov, apiKey, prompt);
+        if (avatarEditor) avatarEditor.preview = url;
+      });
+      return;
+    }
+    case "av-save":
+      if (avatarEditor) avatarEditor.motion = checked("av-motion");
+      await guard("av-save", saveAvatar);
+      return;
+    case "cookie":
+      cookieImportKey = key;
+      render();
+      return;
+    case "ck-cancel":
+      cookieImportKey = null;
+      render();
+      return;
+    case "ck-save": {
+      const raw = val("ck-raw").trim();
+      if (!raw || !cookieImportKey) return;
+      const acc = accFromKey(cookieImportKey);
+      await guard("cookie", async () => {
+        applySnapshot(await invoke("import_account_cookies", { ...acc, rawCookies: raw }));
+        cookieImportKey = null;
+        flash = t("Cookies imported");
+      });
+      return;
+    }
+    case "proxy-check": {
+      const pid = btn.dataset.pid ?? "";
+      await guard("proxy", async () => {
+        const res = await invoke<Array<{ uuid: string; configured: boolean; ok: boolean; latencyMs?: number | null; message: string }>>(
+          "check_accounts_proxy_health",
+          { providerId: pid }
+        );
+        wakeStatus = res
+          .map((r) => {
+            const a = findAcc(`${pid}:${r.uuid}`);
+            const name = a?.alias ?? r.uuid.slice(0, 6);
+            if (!r.configured) return `${name}: ${t("no proxy")}`;
+            return `${name}: ${r.ok ? `OK ${r.latencyMs ?? "?"} ms` : r.message}`;
+          })
+          .join(" · ");
+      });
+      return;
+    }
+    case "resource":
+      await guard("res", async () => {
+        const r = await invoke<{
+          supported: boolean;
+          appRssKb?: number | null;
+          deviceTotalKb?: number | null;
+          deviceAvailableKb?: number | null;
+          appCpuPercent?: number | null;
+        }>("sinaps_resource_usage");
+        const mb = (v?: number | null) => (v == null ? "?" : Math.round(v / 1024));
+        resourceText = r.supported
+          ? t(
+              "App RAM {0} MB · device free {1} of {2} MB · app CPU {3}%",
+              mb(r.appRssKb),
+              mb(r.deviceAvailableKb),
+              mb(r.deviceTotalKb),
+              r.appCpuPercent == null ? "?" : r.appCpuPercent.toFixed(1)
+            )
+          : t("Not supported on this device");
+      });
+      return;
+    case "bc-all":
+      selectedBroadcast = new Set(accounts().filter(isLoggedIn).map(k));
+      render();
+      return;
+    case "bc-none":
+      selectedBroadcast = new Set();
+      render();
+      return;
+    case "bc-send": {
+      const text = val("bc-text").trim();
+      const targets = pickedKeys("bc");
+      selectedBroadcast = new Set(targets.map(k));
+      if (!text || targets.length === 0) {
+        setFlash(t("Write a message and choose at least one account"));
+        return;
+      }
+      broadcastStatus = {};
+      await broadcast(text, targets, checked("bc-memory"), broadcastStatus);
+      return;
+    }
+    case "notify-read":
+      notifications.forEach((n) => (n.read = true));
+      saveJson("notifications", notifications);
+      updateBadge();
+      render();
+      return;
+    case "notify-clear":
+      notifications = [];
+      saveJson("notifications", notifications);
+      updateBadge();
+      render();
+      return;
+    case "approve": {
+      const p = pendingApprovals()[Number(btn.dataset.idx)];
+      if (!p) return;
+      if (btn.dataset.sensitive === "1" && settings.pinForSensitive && !(await askPin(p.req.summary))) return;
+      await guard("approve", () => resolveApproval(p, btn.dataset.decision ?? "", false));
+      return;
+    }
+    case "room-create": {
+      const name = val("room-name").trim();
+      const members = pickedKeys("room");
+      if (!name || members.length === 0) {
+        setFlash(t("Give the room a name and choose members"));
+        return;
+      }
+      await guard("room", async () => applySnapshot(await invoke("create_group_chat", { name, members })));
+      return;
+    }
+    case "room-send": {
+      const gid = btn.dataset.gid ?? "";
+      const text = val(`room-msg-${gid}`).trim();
+      if (!text) return;
+      await guard("room-send", async () => {
+        applySnapshot(
+          await invoke("send_group_message", { groupId: gid, content: text, targetMembers: null, autoChannels: null, replyToId: null })
+        );
+      });
+      return;
+    }
+    case "room-summary": {
+      const gid = btn.dataset.gid ?? "";
+      const accKeyStr = val(`room-sumacc-${gid}`);
+      const g = snap?.groupChats.find((x) => x.id === gid);
+      if (!g || !accKeyStr) {
+        setFlash(t("Choose the account that writes the summary"));
+        return;
+      }
+      const prev = roomSummaries[gid];
+      const fresh = g.messages.filter((m) => !prev || m.createdAtMs > prev.at).slice(-80);
+      const transcript = fresh.map((m) => `${m.senderName || m.role}: ${m.content.slice(0, 1200)}`).join("\n");
+      const prompt = `${t("Update the running summary of the room \"{0}\". Keep decisions, open tasks and who does what. Reply with the summary only.", g.name)}\n\n${prev ? `${t("Previous summary:")}\n${prev.text}\n\n` : ""}${t("New messages:")}\n${transcript || t("(none)")}`;
+      const acc = accFromKey(accKeyStr);
+      await guard("summary", async () => {
+        const sentAt = Date.now() - 1000;
+        await sendTo(acc, prompt);
+        pendingReplies.push({ kind: "summary", ref: gid, acc, sentAt });
+        saveJson("pendingReplies", pendingReplies);
+      });
+      return;
+    }
+    case "room-decision": {
+      const gid = btn.dataset.gid ?? "";
+      const text = val(`room-dec-${gid}`).trim();
+      if (!text) return;
+      const g = snap?.groupChats.find((x) => x.id === gid);
+      decisions.unshift({ id: uid("d-"), at: Date.now(), room: gid, text });
+      persist();
+      await guard("decision", async () => {
+        applySnapshot(
+          await invoke("upsert_note", {
+            id: null,
+            title: `${t("Decision")} · ${g?.name ?? ""}`,
+            content: text,
+            tags: ["keputusan", "sinaps-hub"],
+            pinned: false,
+            sourceLabel: "Sinaps Hub",
+          })
+        );
+        flash = t("Decision saved to Notes. Sending to Ingatan needs the server to be set up.");
+      });
+      return;
+    }
+    case "task-add": {
+      const title = val("task-title").trim();
+      if (!title) {
+        setFlash(t("Write a task title"));
+        return;
+      }
+      const accStr = val("task-acc");
+      const task: TaskItem = {
+        id: uid("t-"),
+        code: nextTaskCode(),
+        title,
+        detail: val("task-detail").trim(),
+        assignee: accStr ? accFromKey(accStr) : null,
+        status: "queued",
+      };
+      tasks.unshift(task);
+      persist();
+      await guard("task", () => sendTask(task, checked("task-memory")));
+      return;
+    }
+    case "task-send": {
+      const task = tasks.find((x) => x.id === id);
+      if (task) await guard("task", () => sendTask(task, true));
+      return;
+    }
+    case "task-done": {
+      const task = tasks.find((x) => x.id === id);
+      if (task) {
+        task.status = "done";
+        task.doneAt = Date.now();
+        pendingReplies = pendingReplies.filter((p) => p.ref !== id);
+        saveJson("pendingReplies", pendingReplies);
+        persist();
+      }
+      render();
+      return;
+    }
+    case "task-del":
+      tasks = tasks.filter((x) => x.id !== id);
+      pendingReplies = pendingReplies.filter((p) => p.ref !== id);
+      saveJson("pendingReplies", pendingReplies);
+      persist();
+      render();
+      return;
+    case "rev-ok":
+    case "rev-back": {
+      const c = content.find((x) => x.id === id);
+      if (!c) return;
+      c.stage = act === "rev-ok" ? "ready" : "script";
+      const note = val(`rev-note-${id}`).trim();
+      if (note) c.note = note;
+      c.updatedAt = Date.now();
+      persist();
+      render();
+      return;
+    }
+    case "srv-save":
+      officeServer.supabaseUrl = val("srv-supa").trim();
+      officeServer.cloudflareUrl = val("srv-cf").trim();
+      officeServer.brakePercent = Math.min(95, Math.max(10, Number(val("srv-brake")) || 70));
+      document.querySelectorAll<HTMLInputElement>("#sinaps-hub [data-srv]").forEach((el) => {
+        (officeServer as unknown as Record<string, boolean>)[el.dataset.srv as string] = el.checked;
+      });
+      persist();
+      setFlash(t("Saved"));
+      return;
+    case "export-backup":
+      await guard("backup", exportBackup);
+      return;
+    case "ct-add": {
+      const title = val("ct-title").trim();
+      if (!title) return;
+      content.unshift({ id: uid("c-"), title, body: val("ct-body").trim(), tags: val("ct-tags").trim(), stage: "idea", updatedAt: Date.now() });
+      persist();
+      render();
+      return;
+    }
+    case "ct-del":
+      if (!window.confirm(t("Delete this item?"))) return;
+      content = content.filter((x) => x.id !== id);
+      persist();
+      render();
+      return;
+    case "ct-ask": {
+      const c = content.find((x) => x.id === id);
+      const accStr = val(`ct-acc-${id}`);
+      if (!c || !accStr) {
+        setFlash(t("Choose an account"));
+        return;
+      }
+      const acc = accFromKey(accStr);
+      await guard("ct", async () => {
+        await sendTo(acc, withMemory(acc, `${t("Develop this content material (stage: {0}).", c.stage)}\n\n${c.title}\n\n${c.body}`, true));
+        flash = t("Sent. The reply appears in that account's chat.");
+      });
+      return;
+    }
+    case "ps-add": {
+      const name = val("ps-name").trim();
+      const body = val("ps-body").trim();
+      if (!name || !body) return;
+      personas.unshift({ id: uid("p-"), name, content: body });
+      persist();
+      render();
+      return;
+    }
+    case "ps-del":
+      personas = personas.filter((x) => x.id !== id);
+      persist();
+      render();
+      return;
+    case "ps-send": {
+      const picked = document.querySelector<HTMLInputElement>('#sinaps-hub input[name="ps-pick"]:checked')?.value;
+      const persona = personas.find((x) => x.id === picked);
+      const targets = pickedKeys("ps");
+      selectedTransfer = new Set(targets.map(k));
+      if (!persona || targets.length === 0) {
+        setFlash(t("Choose instructions and at least one account"));
+        return;
+      }
+      if (checked("ps-to-memory")) {
+        for (const acc of targets) {
+          const m = meta(acc);
+          m.memory = `${m.memory ? `${m.memory}\n\n` : ""}[${persona.name}]\n${persona.content}`.slice(0, 4000);
+        }
+        persist();
+      }
+      broadcastStatus = {};
+      page = "broadcast";
+      await broadcast(`${t("From now on, follow these instructions:")}\n\n${persona.content}`, targets, false, broadcastStatus);
+      return;
+    }
+    case "rt-add": {
+      const name = val("rt-name").trim();
+      const prompt = val("rt-prompt").trim();
+      const accs = pickedKeys("rt");
+      if (!name || !prompt || accs.length === 0) {
+        setFlash(t("Fill in the name, message and accounts"));
+        return;
+      }
+      routines.unshift({
+        id: uid("r-"),
+        name,
+        prompt,
+        accounts: accs,
+        mode: val("rt-mode") === "interval" ? "interval" : "daily",
+        everyMins: Math.max(5, Number(val("rt-every")) || 60),
+        dailyAt: val("rt-daily") || "09:00",
+        enabled: true,
+        lastRunMs: val("rt-mode") === "interval" ? Date.now() : undefined,
+      });
+      persist();
+      render();
+      return;
+    }
+    case "rt-run": {
+      const r = routines.find((x) => x.id === id);
+      if (r) await guard("rt", () => runRoutine(r));
+      return;
+    }
+    case "rt-del":
+      routines = routines.filter((x) => x.id !== id);
+      persist();
+      render();
+      return;
+    case "dev-add": {
+      const address = val("dev-addr").trim();
+      if (!address) return;
+      devices.push({ id: uid("dv-"), name: val("dev-name").trim() || address, kind: val("dev-kind") as SavedDevice["kind"], address });
+      persist();
+      render();
+      return;
+    }
+    case "dev-del":
+      devices = devices.filter((d) => d.id !== id);
+      persist();
+      render();
+      return;
+    case "dev-check": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      const url = /^https?:\/\//.test(d.address) ? d.address : `http://${d.address}`;
+      deviceStatus[id] = t("Checking…");
+      render();
+      try {
+        const res = await invoke<{ status: number }>("sinaps_http_request", { request: { method: "GET", url, headers: {} } });
+        deviceStatus[id] = t("Reachable (HTTP {0})", res.status);
+      } catch (e) {
+        deviceStatus[id] = `${t("Not reachable")}: ${errText(e)}`;
+      }
+      render();
+      return;
+    }
+    case "cloud-key": {
+      if (!vaultUnlocked()) {
+        page = "security";
+        setFlash(t("Unlock the vault first"));
+        return;
+      }
+      const value = window.prompt(`${t("Paste the key")} (${btn.dataset.hint ?? ""})`)?.trim();
+      if (value === undefined) return;
+      await guard("vault", () => vaultSet(`cloud.${id}`, value || null));
+      return;
+    }
+    case "cloud-list":
+      await cloudList(id);
+      return;
+    case "pin-set": {
+      const next = val("pin-new");
+      if (!isValidPinFormat(next)) {
+        setFlash(t("The PIN must be 6 digits and not too easy (no 111111 or 123456)."));
+        return;
+      }
+      await guard("pin", async () => {
+        const ok = await changePin(val("pin-old"), next);
+        flash = ok ? t("PIN saved") : t("Wrong PIN");
+      });
+      return;
+    }
+    case "vault-unlock":
+      await guard("vault", async () => {
+        flash = (await unlockVault(val("pin-unlock"))) ? t("Vault unlocked") : t("Wrong PIN");
+      });
+      return;
+    case "vault-lock":
+      lockVault();
+      render();
+      return;
+    case "vault-del": {
+      const name = btn.dataset.name ?? "";
+      if (!window.confirm(t("Delete {0} from the vault?", name))) return;
+      await guard("vault", () => vaultSet(name, null));
+      return;
+    }
+    case "mcp-status":
+      await guard("mcp", async () => {
+        localMcp = await invoke<LocalMcpStatus>("get_local_mcp_status");
+      });
+      return;
+  }
+}
+
+async function onChange(ev: Event): Promise<void> {
+  const el = ev.target as HTMLInputElement;
+  const key = el.dataset.key ?? "";
+  if (el.dataset.meta && key) {
+    const m = meta(accFromKey(key));
+    if (el.dataset.meta === "role") m.role = el.value.trim().slice(0, 40) || undefined;
+    if (el.dataset.meta === "memory") m.memory = el.value.slice(0, 4000) || undefined;
+    if (el.dataset.meta === "employee") m.employee = el.checked;
+    persist();
+    return;
+  }
+  if (el.dataset.aa && key) {
+    const m = meta(accFromKey(key));
+    const rule = m.autoApprove ?? { enabled: false, read: true, write: false, run: false };
+    (rule as unknown as Record<string, boolean>)[el.dataset.aa] = el.checked;
+    m.autoApprove = rule;
+    persist();
+    runAutoApprove();
+    return;
+  }
+  if (el.dataset.rtEn) {
+    const r = routines.find((x) => x.id === el.dataset.rtEn);
+    if (r) r.enabled = el.checked;
+    persist();
+    return;
+  }
+  if (el.dataset.ctStage) {
+    const c = content.find((x) => x.id === el.dataset.ctStage);
+    if (c) {
+      c.stage = el.value as ContentStage;
+      c.updatedAt = Date.now();
+      persist();
+      render();
+    }
+    return;
+  }
+  switch (el.id) {
+    case "set-autoswitch":
+      settings.autoSwitchOnQuota = el.checked;
+      persist();
+      runAutoSwitch();
+      return;
+    case "set-tokenrefresh":
+      settings.tokenRefresh = el.checked;
+      persist();
+      return;
+    case "set-pin-sensitive":
+      settings.pinForSensitive = el.checked;
+      persist();
+      return;
+    case "av-file": {
+      const file = el.files?.[0];
+      if (!file || !avatarEditor) return;
+      if (file.size > 15 * 1024 * 1024) {
+        setFlash(t("File is too big (max 15 MB)"));
+        return;
+      }
+      avatarEditor.srcUrl = await readFileAsUrl(file);
+      avatarEditor.isVideo = file.type.startsWith("video/");
+      avatarEditor.videoBlob = file.type.startsWith("video/") || file.type === "image/gif" ? file : undefined;
+      avatarEditor.videoMime = file.type;
+      avatarEditor.zoom = 1;
+      avatarEditor.offX = 0;
+      avatarEditor.offY = 0;
+      render();
+      return;
+    }
+    case "av-zoom":
+    case "av-x":
+    case "av-y":
+      if (!avatarEditor) return;
+      if (el.id === "av-zoom") avatarEditor.zoom = Number(el.value);
+      if (el.id === "av-x") avatarEditor.offX = Number(el.value);
+      if (el.id === "av-y") avatarEditor.offY = Number(el.value);
+      render();
+      return;
+  }
+}
+
+// ======================= Buka/tutup & inisialisasi =======================
+export function openHub(target: Page = "home"): void {
+  open = true;
+  page = target;
+  document.documentElement.classList.add("sx-open");
+  render();
+  if (!snap) void invoke<ManagerSnapshot>("get_manager_state").then((s) => onSnapshot(s, true)).catch(() => undefined);
+}
+
+export function close(): void {
+  open = false;
+  avatarEditor = null;
+  cookieImportKey = null;
+  document.documentElement.classList.remove("sx-open");
+  document.getElementById("sinaps-hub")?.remove();
+}
+
+export function openRumahAmaan(): void {
+  void openRumah().catch((e) => {
+    openHub("home");
+    setFlash(errText(e));
+  });
+}
+
+/** Avatar override untuk resolveAccountAvatarUrl() di main.ts. */
+export { avatarOverrideUrl };
+
+let started = false;
+export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }): Promise<void> {
+  if (started) return;
+  started = true;
+  snapshotSink = opts.onSnapshot;
+  startAvatarObserver();
+  const app = document.querySelector("#app");
+  if (app) {
+    let queued = false;
+    new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        updateBadge();
+      });
+    }).observe(app, { childList: true, subtree: true });
+  }
+  await listen<ManagerSnapshot>("manager-state-changed", (event) => onSnapshot(event.payload, true));
+  await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
+    const p = event.payload;
+    if (p.kind === "test") return;
+    pushNotify({
+      kind: p.kind,
+      title: p.title,
+      body: p.body,
+      providerId: p.providerId,
+      uuid: p.accountUuid,
+      groupId: p.groupId,
+    });
+    if (p.providerId && p.accountUuid) {
+      lastActive[`${p.providerId}:${p.accountUuid}`] = Date.now();
+      saveJson("lastActive", lastActive);
+    }
+    if (open && page === "notify") render();
+  });
+  try {
+    onSnapshot(await invoke<ManagerSnapshot>("get_manager_state"), true);
+  } catch {}
+  window.setInterval(() => {
+    tickRoutines();
+    runTokenRefresh();
+  }, 30_000);
+  document.addEventListener("keydown", (e) => {
+    if (open && e.key === "Escape") close();
+  });
+}
+
+export function hubBadgeCount(): number {
+  return unreadCount() + pendingApprovals().length;
+}
