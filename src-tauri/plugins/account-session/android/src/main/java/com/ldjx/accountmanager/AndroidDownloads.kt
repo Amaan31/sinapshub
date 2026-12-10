@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package id.amaan.multimuse
 
 import android.Manifest
 import android.content.ContentValues

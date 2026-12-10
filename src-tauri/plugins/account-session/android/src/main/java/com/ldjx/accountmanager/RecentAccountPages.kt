@@ -1,4 +1,4 @@
-package com.ldjx.accountmanager
+package id.amaan.multimuse
 
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2

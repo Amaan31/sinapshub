@@ -32,7 +32,7 @@ pub const MAX_SYNC_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RELAY_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub const OFFICIAL_RELAY_URL: &str = match option_env!("MAAM_RELAY_URL") {
   Some(v) => v,
-  None => "https://sync.ldjx7.qzz.io",
+  None => "",
 };
 type _HmacCheck = Hmac<Sha256>;
 
@@ -886,7 +886,7 @@ pub fn normalize_relay_base_url(raw: &str) -> Result<String, String> {
     candidate
   };
   if effective.is_empty() {
-    return Err("请先填写 Cloudflare Worker 中转地址（https://...）".to_string());
+    return Err("Server sinkron belum diatur. Isi alamat relay Cloudflare Worker milikmu sendiri (https://...). 请先填写 Cloudflare Worker 中转地址".to_string());
   }
   let parsed = Url::parse(effective).map_err(|_| "中转服务地址格式无效".to_string())?;
   if parsed.scheme() != "https" {
@@ -1863,7 +1863,7 @@ pub async fn upload_cloud_sync_bundle(
           "POST",
           "https://api.github.com/gists".to_string(),
           serde_json::json!({
-            "description": "Diehao Encrypted Cloud Sync Vault (AES-256-GCM)",
+            "description": "MultiMuse Encrypted Cloud Sync Vault (AES-256-GCM)",
             "public": false,
             "files": files_obj
           })

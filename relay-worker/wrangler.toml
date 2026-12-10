@@ -2,9 +2,8 @@ name = "maam-sync-relay"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 
-routes = [
-  { pattern = "sync.ldjx7.qzz.io", custom_domain = true }
-]
+# MultiMuse: domain relay pembuat asli dihapus. Isi domain milikmu sendiri bila perlu:
+# routes = [ { pattern = "sync.domainmu.com", custom_domain = true } ]
 
 [[durable_objects.bindings]]
 name = "RELAY_DROPS"

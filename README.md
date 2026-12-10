@@ -1,3 +1,23 @@
+# MultiMuse
+
+MultiMuse adalah aplikasi multi-akun AI (Muse, ChatGPT, Cue, Hark, dan lainnya) untuk Android dan desktop, dengan sesi terisolasi per akun dan proxy per akun. Fork pribadi milik **Amaan31**.
+
+## Atribusi dan lisensi
+
+- Berdasarkan **叠号 (multi-agent-account-manager)** buatan **[ldjx7](https://github.com/ldjx7/multi-agent-account-manager)**, lisensi **Apache License 2.0**. File `LICENSE` asli tetap dipertahankan; perubahan dicatat di `NOTICE`.
+- Nama "叠号" milik pembuat aslinya; aplikasi ini memakai nama MultiMuse.
+
+## Perubahan dari versi asli (fase 1)
+
+- Nama aplikasi **MultiMuse**, identifier `id.amaan.multimuse` (bisa dipasang berdampingan dengan versi asli).
+- Updater mengecek rilis di **Amaan31/multimuse**, bukan repo pembuat asli.
+- Relay sinkron bawaan pembuat asli dihapus. Sinkron jarak jauh mati sampai server sendiri diatur; sinkron QR lewat jaringan lokal tetap jalan.
+- Tombol grup komunitas dan sponsor pembuat asli disembunyikan.
+
+---
+
+Dokumentasi asli di bawah ini dari proyek 叠号 (bahasa Mandarin), dipertahankan sebagai referensi.
+
 # 叠号（Multi-Agent Account Manager）
 
 **简体中文** | [English](README.en.md)
