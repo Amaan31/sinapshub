@@ -3856,6 +3856,7 @@ async fn probe_generate_204(
   let resp = match cold_res {
     Ok(r) => r,
     Err(err) => {
+      let should_fallback = err.is_timeout() || (err.is_connect() && cold_ms >= 300);
       let reason = if err.is_timeout() {
         "连接超时".to_string()
       } else if err.is_connect() {
@@ -3879,7 +3880,7 @@ async fn probe_generate_204(
           exit_location: None,
           route_label: None,
         },
-        false,
+        should_fallback,
       );
     }
   };
