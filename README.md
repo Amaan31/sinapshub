@@ -10,8 +10,8 @@ Sinaps Hub adalah aplikasi multi-akun AI (Muse, ChatGPT, Cue, Hark, dan lainnya)
 ## Perubahan dari versi asli (fase 1)
 
 - Nama aplikasi **Sinaps Hub**, identifier `id.amaan.sinapshub` (bisa dipasang berdampingan dengan versi asli).
-- Nama kerja awal fork ini "MultiMuse"; nama repo GitHub masih `Amaan31/multimuse`.
-- Updater mengecek rilis di **Amaan31/multimuse**, bukan repo pembuat asli.
+- Nama kerja awal fork ini "MultiMuse"; repo GitHub sekarang `Amaan31/sinapshub`.
+- Updater mengecek rilis di **Amaan31/sinapshub**, bukan repo pembuat asli.
 - Relay sinkron bawaan pembuat asli dihapus. Sinkron jarak jauh mati sampai server sendiri diatur; sinkron QR lewat jaringan lokal tetap jalan.
 - Tombol grup komunitas dan sponsor pembuat asli disembunyikan.
 

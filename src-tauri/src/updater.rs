@@ -7,11 +7,11 @@ use tauri::Emitter;
 use url::Url;
 
 const LATEST_MANIFEST_URL: &str =
-  "https://github.com/Amaan31/multimuse/releases/latest/download/latest.json";
+  "https://github.com/Amaan31/sinapshub/releases/latest/download/latest.json";
 const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/Amaan31/multimuse/releases/latest";
+  "https://api.github.com/repos/Amaan31/sinapshub/releases/latest";
 const RELEASES_PAGE_URL: &str =
-  "https://github.com/Amaan31/multimuse/releases";
+  "https://github.com/Amaan31/sinapshub/releases";
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -934,9 +934,9 @@ pub async fn open_external_url(app: &AppHandle, raw_url: &str) -> Result<(), Str
 }
 
 const COMMUNITY_QR_JSON_URL: &str =
-  "https://raw.githubusercontent.com/Amaan31/multimuse/main/community.json";
+  "https://raw.githubusercontent.com/Amaan31/sinapshub/main/community.json";
 const COMMUNITY_DISCUSSIONS_URL: &str =
-  "https://github.com/Amaan31/multimuse/issues";
+  "https://github.com/Amaan31/sinapshub/issues";
 const COMMUNITY_TELEGRAM_URL: &str = "";
 const MAX_QR_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 static COMMUNITY_QR_CACHE: tokio::sync::OnceCell<
@@ -980,7 +980,7 @@ fn fallback_community_qr() -> CommunityQrInfo {
     wechat_qr_data_url: None,
     wechat_id: String::new(),
     telegram_url: COMMUNITY_TELEGRAM_URL.to_string(),
-    group_tip: "Sinaps Hub belum punya grup komunitas. Laporan masalah lewat GitHub Issues Amaan31/multimuse.".to_string(),
+    group_tip: "Sinaps Hub belum punya grup komunitas. Laporan masalah lewat GitHub Issues Amaan31/sinapshub.".to_string(),
     github_url: COMMUNITY_DISCUSSIONS_URL.to_string(),
     updated_at: None,
     source: "fallback".to_string(),
