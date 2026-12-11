@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-account-session-backup"
+description = "Enables the delete_account_session_backup command without any pre-configured scope."
+commands.allow = ["delete_account_session_backup"]
+
+[[permission]]
+identifier = "deny-delete-account-session-backup"
+description = "Denies the delete_account_session_backup command without any pre-configured scope."
+commands.deny = ["delete_account_session_backup"]

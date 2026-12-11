@@ -3,6 +3,27 @@ const SNAPSHOT_CHUNK_CHARS = 512 * 1024;
 const BLOB_CHUNK_BYTES = 512 * 1024;
 const MAX_EVENTS_BATCH = 200;
 const MAX_EVENT_CIPHERTEXT_BYTES = 2 * 1024 * 1024;
+const LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60 * 1000;
+const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_FAIL_MAX = 10;
+
+// Sinaps: rem tebak password per username (memori Durable Object; hilang kalau objek di-evict, jadi ini rem, bukan jaminan).
+function loginBlocked(map, key, nowMs) {
+  const e = map.get(key);
+  if (!e) return false;
+  if (nowMs - e.firstMs > LOGIN_FAIL_WINDOW_MS) {
+    map.delete(key);
+    return false;
+  }
+  return e.count >= LOGIN_FAIL_MAX;
+}
+
+function noteLoginFailure(map, key, nowMs) {
+  const e = map.get(key);
+  if (!e || nowMs - e.firstMs > LOGIN_FAIL_WINDOW_MS) map.set(key, { firstMs: nowMs, count: 1 });
+  else e.count += 1;
+  if (map.size > 10000) map.clear();
+}
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 
@@ -161,11 +182,15 @@ function extractBearerToken(request, url) {
     const tok = trimmed.slice(7).trim();
     if (tok) return tok;
   }
-  const qTok = (url.searchParams.get("token") || "").trim();
-  return qTok || null;
+  // Sinaps: token lewat ?token= tidak diterima lagi (URL ikut tercatat di log/riwayat). App memakai header.
+  return null;
 }
 
 async function readJsonBody(request, maxBytes) {
+  const declared = Number(request.headers.get("content-length") || "0");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return { err: jsonError(413, "payload_too_large", "请求体积超出服务端限制") };
+  }
   let raw;
   try {
     raw = await request.text();
@@ -192,6 +217,7 @@ export class SyncHubDO {
     this.env = env || {};
     this.sql = ctx.storage.sql;
     this.schemaReady = false;
+    this.loginFailures = new Map();
   }
 
   ensureSchema() {
@@ -285,7 +311,7 @@ export class SyncHubDO {
     const tokenHash = await sha256HexText(token);
     const rows = this.sql
       .exec(
-        `SELECT d.id AS device_id, d.user_id AS user_id, u.username AS username
+        `SELECT d.id AS device_id, d.user_id AS user_id, u.username AS username, d.last_seen_ms AS last_seen_ms
          FROM devices d
          JOIN users u ON u.id = d.user_id
          WHERE d.token_hash = ?`,
@@ -296,7 +322,11 @@ export class SyncHubDO {
       return { err: jsonError(401, "invalid_token", "登录令牌已失效或设备已被下线") };
     }
     const row = rows[0];
-    this.sql.exec("UPDATE devices SET last_seen_ms = ? WHERE id = ?", Date.now(), row.device_id);
+    // Sinaps: tulis last_seen paling sering tiap 5 menit per perangkat (dulu tiap request = 1 baris tulis/request).
+    const nowMs = Date.now();
+    if (!(Number(row.last_seen_ms) > nowMs - LAST_SEEN_WRITE_INTERVAL_MS)) {
+      this.sql.exec("UPDATE devices SET last_seen_ms = ? WHERE id = ?", nowMs, row.device_id);
+    }
     return {
       userId: String(row.user_id),
       username: String(row.username),
@@ -469,8 +499,7 @@ export class SyncHubDO {
       }
 
       const pwdHash = await hashPassword(validPwd.password);
-      const countRow = this.sql.exec("SELECT COUNT(*) AS cnt FROM users").toArray()[0];
-      const userCount = Number(countRow?.cnt || 0);
+      const userCount = this.sql.exec("SELECT 1 AS one FROM users LIMIT 1").toArray().length;
       if (cfg.allowRegister === "false") {
         return jsonError(403, "register_disabled", "服务端已关闭注册");
       }
@@ -478,10 +507,10 @@ export class SyncHubDO {
         return jsonError(403, "register_locked", "已存在管理员账号，服务端已自动关闭公开注册");
       }
 
-      const existsRow = this.sql
-        .exec("SELECT COUNT(*) AS cnt FROM users WHERE username = ?", normUser.username)
-        .toArray()[0];
-      if (Number(existsRow?.cnt || 0) > 0) {
+      const taken = this.sql
+        .exec("SELECT 1 AS one FROM users WHERE username = ? LIMIT 1", normUser.username)
+        .toArray().length;
+      if (taken > 0) {
         return jsonError(409, "username_taken", "用户名已存在");
       }
 
@@ -513,10 +542,15 @@ export class SyncHubDO {
       const body = parsed.data;
       const normUser = normalizeUsername(body.username);
       if (normUser.err) return normUser.err;
+      const throttleKey = normUser.username;
+      if (loginBlocked(this.loginFailures, throttleKey, Date.now())) {
+        return jsonError(429, "too_many_attempts", "Too many failed logins; try again in 15 minutes");
+      }
       const rows = this.sql
         .exec("SELECT id, password_hash FROM users WHERE username = ?", normUser.username)
         .toArray();
       if (rows.length === 0) {
+        noteLoginFailure(this.loginFailures, throttleKey, Date.now());
         return jsonError(401, "invalid_credentials", "用户名或密码错误");
       }
       const user = rows[0];
@@ -525,8 +559,10 @@ export class SyncHubDO {
         String(user.password_hash)
       );
       if (!pwdOk) {
+        noteLoginFailure(this.loginFailures, throttleKey, Date.now());
         return jsonError(401, "invalid_credentials", "用户名或密码错误");
       }
+      this.loginFailures.delete(throttleKey);
       const userId = String(user.id);
       const session = await this.createDeviceSession(
         userId,
@@ -884,6 +920,10 @@ export class SyncHubDO {
       }
 
       if (method === "PUT") {
+        const declared = Number(request.headers.get("content-length") || "0");
+        if (Number.isFinite(declared) && declared > cfg.maxBlobBytes) {
+          return jsonError(413, "blob_too_large", "Blob 超出体积限制");
+        }
         const bytes = new Uint8Array(await request.arrayBuffer());
         if (bytes.length === 0) {
           return jsonError(400, "empty_blob", "Blob 内容不能为空");

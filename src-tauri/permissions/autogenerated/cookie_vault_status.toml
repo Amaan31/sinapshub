@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cookie-vault-status"
+description = "Enables the cookie_vault_status command without any pre-configured scope."
+commands.allow = ["cookie_vault_status"]
+
+[[permission]]
+identifier = "deny-cookie-vault-status"
+description = "Denies the cookie_vault_status command without any pre-configured scope."
+commands.deny = ["cookie_vault_status"]

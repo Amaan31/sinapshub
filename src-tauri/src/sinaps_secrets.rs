@@ -84,6 +84,17 @@ fn open(key: &[u8; 32], sealed: &str) -> Option<String> {
   String::from_utf8(plain).ok()
 }
 
+/// Enkripsi teks bebas dengan key yang sama (dipakai kunci adb milik app, lihat sinaps_adb).
+pub fn seal_text(store_path: &Path, plain: &str) -> Result<String, String> {
+  let key = load_or_create_key(store_path)?;
+  seal(&key, plain)
+}
+
+/// Kebalikan `seal_text`. None bila key file hilang/berubah atau isi rusak.
+pub fn open_text(store_path: &Path, sealed: &str) -> Option<String> {
+  open(&read_key(store_path)?, sealed)
+}
+
 /// Dipanggil sebelum menulis accounts.json (pada salinan store).
 pub fn seal_api_keys(store_path: &Path, agents: &mut [ExternalAgentRecord]) -> Result<(), String> {
   let key = load_or_create_key(store_path)?;

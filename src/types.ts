@@ -719,6 +719,8 @@ export interface SyncImportSummary {
   mergedGroups: number;
   mergedExternalAgents: number;
   mergedProxyPools?: number;
+  /** Sinaps Hub: rekaman Kantor (reaksi, Pustaka, dll.) yang ditambah/diperbarui. */
+  mergedKantorItems?: number;
 }
 
 export interface ImportSyncBundleResponse {

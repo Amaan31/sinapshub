@@ -1,7 +1,9 @@
 /// <reference types="vite/client" />
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./sinaps/invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
+import { english } from "./locales/en";
+import { indonesian } from "./locales/id";
 
 function localizeProviderName(prov: Pick<ProviderInfo, "name"> | null | undefined): string {
   const raw = prov?.name ?? "";
@@ -1842,11 +1844,18 @@ const PLATFORM_BADGE_COLORS: Record<string, string> = {
   poe: "#7a4ce0",
 };
 
-const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
+// Sinaps Hub: teks preset = kunci sumber (Mandarin); saat ditambahkan disimpan dalam
+// bahasa app aktif lewat t(). Preset "Jawab ringkas" menggantikan "极致简洁中文":
+// bahasa jawabannya ikut bahasa app (Rust juga menukar isinya saat prompt dibuat,
+// lihat localize_group_skill di session_manager.rs).
+type GroupSkillPreset = Omit<GroupSharedSkill, "id" | "enabled"> & { aliases?: string[] };
+
+const GROUP_SKILL_PRESETS: GroupSkillPreset[] = [
   {
-    name: "极致简洁中文",
-    description: "约束各成员直接给结论和关键点，禁止寒暄和铺垫。",
+    name: "简洁回答",
+    description: "约束各成员用当前界面语言直接给结论和关键点，禁止寒暄和铺垫。",
     content: "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。",
+    aliases: ["极致简洁中文", "Concise answers", "Jawab ringkas", "Concise Simplified Chinese"],
   },
   {
     name: "架构与风险评审",
@@ -1859,6 +1868,43 @@ const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
     content: "若共享上下文或前序成员发言存在矛盾、假设漏洞或遗漏，请先指出修正，再给出补充判断。",
   },
 ];
+
+function groupSkillPresetNames(preset: GroupSkillPreset): string[] {
+  return [preset.name, t(preset.name), ...(preset.aliases ?? [])];
+}
+
+// Isi preset dalam semua bahasa (zh sumber + en + id) supaya preset lama yang
+// belum diedit bisa dikenali lalu ditampilkan/disimpan dalam bahasa app aktif.
+function presetContentVariants(preset: GroupSkillPreset): string[] {
+  const variants = [preset.content, t(preset.content)];
+  const dictEn: Readonly<Record<string, string>> = english;
+  const dictId: Readonly<Record<string, string>> = indonesian;
+  if (Object.hasOwn(dictEn, preset.content)) variants.push(dictEn[preset.content]);
+  if (Object.hasOwn(dictId, preset.content)) variants.push(dictId[preset.content]);
+  return variants;
+}
+
+function localizeKnownGroupSkill(skill: GroupSharedSkill): GroupSharedSkill {
+  for (const preset of GROUP_SKILL_PRESETS) {
+    const content = skill.content.trim();
+    if (!presetContentVariants(preset).includes(content)) continue;
+    if (!groupSkillPresetNames(preset).includes(skill.name.trim())) {
+      // Nama sudah diganti pengguna: hanya isinya yang mengikuti bahasa app.
+      return { ...skill, content: t(preset.content) };
+    }
+    return { ...skill, name: t(preset.name), description: t(preset.description), content: t(preset.content) };
+  }
+  return skill;
+}
+
+// Template Prompt bawaan (storage.rs default_prompt_templates) yang belum diedit
+// ditampilkan & disisipkan dalam bahasa app aktif.
+const BUILTIN_PROMPT_TEMPLATE_IDS = new Set(["builtin-sum", "builtin-tr", "builtin-code", "builtin-polish"]);
+
+function localizePromptTemplate(tpl: PromptTemplate): PromptTemplate {
+  if (!BUILTIN_PROMPT_TEMPLATE_IDS.has(tpl.id)) return tpl;
+  return { ...tpl, title: t(tpl.title), content: t(tpl.content) };
+}
 
 const BUILTIN_BRAIN_AGENT_ID = "00000000-0000-4000-8000-000000000b01";
 const MOBILE_BRAIN_AGENT_ID = "00000000-0000-4000-8000-000000000b02";
@@ -3064,7 +3110,7 @@ function showInlineNotice(text: string): void {
 
 function scheduleDesktopNoticeDismiss(text: string): void {
   clearDesktopNoticeTimer();
-  const isErr = /失败|错误|异常|拒绝|无法|失效|超时|failed|error|denied|invalid|expired|timeout|forbidden/i.test(text);
+  const isErr = /失败|错误|异常|拒绝|无法|失效|超时|failed|error|denied|invalid|expired|timeout|forbidden|timed out|couldn't|can't|gagal|galat|ditolak|tidak bisa|tidak valid|kedaluwarsa|kelamaan|bermasalah/i.test(text);
   const delayMs = isErr ? 5000 : 2800;
   desktopNoticeTimer = window.setTimeout(() => {
     desktopNoticeTimer = undefined;
@@ -3094,7 +3140,7 @@ function renderDesktopNoticeToast(state: ManagerSnapshot): string {
   const rawText = state.notice?.trim();
   if (!rawText) return "";
   const text = tBackend(rawText);
-  const isErr = /失败|错误|异常|拒绝|无法|失效|超时|failed|error|denied|invalid|expired|timeout|forbidden/i.test(rawText);
+  const isErr = /失败|错误|异常|拒绝|无法|失效|超时|failed|error|denied|invalid|expired|timeout|forbidden|timed out|couldn't|can't|gagal|galat|ditolak|tidak bisa|tidak valid|kedaluwarsa|kelamaan|bermasalah/i.test(rawText);
   return `
     <div id="wx-top-toast" class="wx-top-toast ${isErr ? "is-error" : "is-info"}" role="status" aria-live="polite">
       <span class="wx-top-toast-dot" aria-hidden="true"></span>
@@ -6933,7 +6979,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${tabBody}
           ${
             summary
-              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个代理池", summary.mergedProxyPools ?? 0) : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
+              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", ((summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个代理池", summary.mergedProxyPools ?? 0) : "") + ((summary.mergedKantorItems ?? 0) > 0 ? t(", merged {0} Office items", summary.mergedKantorItems ?? 0) : ""), summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
               : ""
           }
           ${modal.copyHint ? `<div class="modal-hint">${escapeHtml(tBackend(modal.copyHint))}</div>` : ""}
@@ -7226,7 +7272,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               : st?.lastError
               ? t("启动失败")
               : t("未启用");
-            return `<span class="shortcut-status-pill ${badgeCls}" title="${escapeHtml(st?.lastError ?? "")}">${escapeHtml(badgeTxt)}</span>`;
+            return `<span class="shortcut-status-pill ${badgeCls}" title="${escapeHtml(tBackend(st?.lastError ?? ""))}">${escapeHtml(badgeTxt)}</span>`;
           })()}
         </div>
         <label class="setting-row" for="modal-bridge-enabled-checkbox">
@@ -7444,7 +7490,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   }
                 `
             }
-            ${testRes ? `<div id="proxy-test-result" class="proxy-test-box ${testRes.ok ? "ok" : "err"}">${escapeHtml(testRes.message)}</div>` : ""}
+            ${testRes ? `<div id="proxy-test-result" class="proxy-test-box ${testRes.ok ? "ok" : "err"}">${escapeHtml(tBackend(testRes.message))}</div>` : ""}
             ${
               !creating && (selectedPool || accLocked)
                 ? `
@@ -7714,7 +7760,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       `;
     } else if (kModal.tab === "skills") {
       const presetsHtml = GROUP_SKILL_PRESETS.map((p, idx) => {
-        const added = kModal.skillsDraft.some((s) => s.name === p.name);
+        const names = groupSkillPresetNames(p);
+        const added = kModal.skillsDraft.some((s) => names.includes(s.name.trim()));
         return `<button class="skill-preset-chip" data-add-skill-preset="${idx}" type="button" title="${escapeHtml(t(p.description))}" ${saving || added ? "disabled" : ""}>${added ? "✓" : "+"} ${escapeHtml(t(p.name))}</button>`;
       }).join("");
 
@@ -8038,7 +8085,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               const testBadge = testRes
                 ? testRes.ok
                   ? `<div class="mcp-test-ok">${tHtml("已发现 {0} 个工具：{1}", testRes.tools.length, escapeHtml(testRes.tools.map((x) => x.name).slice(0, 6).join(", ")))}</div>`
-                  : `<div class="mcp-test-err">${escapeHtml(testRes.error || t("连接失败"))}</div>`
+                  : `<div class="mcp-test-err">${escapeHtml(testRes.error ? tBackend(testRes.error) : t("连接失败"))}</div>`
                 : "";
               return `
                 <div class="ext-agent-card mcp-server-row">
@@ -8087,7 +8134,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <button id="mcp-local-regen-btn" class="mini-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("重置密钥")}</button>
           <button id="mcp-local-copy-cfg-btn" class="mini-btn" type="button">${tHtml("复制 Claude / Codex 配置")}</button>
         </div>
-        ${localMcpSt?.lastError ? `<div class="mcp-test-err">${escapeHtml(localMcpSt.lastError)}</div>` : ""}
+        ${localMcpSt?.lastError ? `<div class="mcp-test-err">${escapeHtml(tBackend(localMcpSt.lastError))}</div>` : ""}
       </div>
 
       <div class="mcp-section-box">
@@ -8400,7 +8447,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       if (!result) return "";
       if (result.ok) {
         const cls = result.latencyMs < 300 ? "fast" : result.latencyMs <= 1000 ? "medium" : "slow";
-        return `<span class="pool-sub-latency ${cls}" title="${escapeHtml(result.message || `${result.latencyMs}ms`)}">${result.latencyMs}ms</span>`;
+        return `<span class="pool-sub-latency ${cls}" title="${escapeHtml(result.message ? tBackend(result.message) : `${result.latencyMs}ms`)}">${result.latencyMs}ms</span>`;
       }
       const shortErr = /403|451|受限|封锁|拦截/.test(result.message)
         ? t("受限")
@@ -8411,7 +8458,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             : /\btimeout\b(?!\s*=)|超时/i.test(result.message)
               ? t("超时")
               : t("失败");
-      return `<span class="pool-sub-latency err" title="${escapeHtml(result.message)}">${shortErr}</span>`;
+      return `<span class="pool-sub-latency err" title="${escapeHtml(tBackend(result.message))}">${shortErr}</span>`;
     };
 
     const relayPool = ppModal.relayPoolIdDraft
@@ -8668,7 +8715,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               ${ppModal.testResults
                                 .map(
                                   (r) =>
-                                    `<div class="pool-test-item ${r.ok ? "ok" : "err"}"><span class="pool-test-url">${escapeHtml(r.proxy)}</span><span>${r.ok ? `${r.latencyMs}ms` : escapeHtml(r.message)}</span></div>`
+                                    `<div class="pool-test-item ${r.ok ? "ok" : "err"}"><span class="pool-test-url">${escapeHtml(r.proxy)}</span><span>${r.ok ? `${r.latencyMs}ms` : escapeHtml(tBackend(r.message))}</span></div>`
                                 )
                                 .join("")}
                             </div>`
@@ -8827,7 +8874,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   if (modal.kind === "prompt-templates") {
     const tModal = modal;
     const saving = Boolean(tModal.saving);
-    const templates: PromptTemplate[] = state.promptTemplates ?? [];
+    const templates: PromptTemplate[] = (state.promptTemplates ?? []).map(localizePromptTemplate);
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card group-knowledge-modal-card">
@@ -10260,7 +10307,7 @@ function renderDownloadToast(): string {
     ? t("正在下载：{0}", downloadToast.filename)
     : isDone
       ? t("下载完成：{0}", downloadToast.filename)
-      : t("下载失败：{0}{1}", downloadToast.filename, downloadToast.error ? `（${downloadToast.error}）` : "");
+      : t("下载失败：{0}{1}", downloadToast.filename, downloadToast.error ? `（${tBackend(downloadToast.error)}）` : "");
   return `
     <div id="download-toast" class="download-toast ${isFail ? "error" : isDone ? "success" : ""}" role="status" aria-live="polite">
       <span class="download-toast-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
@@ -10272,7 +10319,7 @@ function renderDownloadToast(): string {
 
 function formatDesktopControlLabel(p: DesktopControlProgressPayload): string {
   const name = p.targetName || t("助手");
-  const action = p.action || t("执行中");
+  const action = p.action ? tBackend(p.action) : t("执行中");
   return p.maxSteps > 0
     ? t("正在控制电脑（{0} · 第 {1}/{2} 步）：{3}", name, p.step, p.maxSteps, action)
     : t("正在控制电脑（{0} · 第 {1} 步）：{2}", name, p.step, action);
@@ -11475,7 +11522,7 @@ async function openGroupKnowledgeModal(
     group,
     tab,
     contextDraft: group.sharedContext ?? "",
-    skillsDraft: (group.sharedSkills ?? []).map((s) => ({ ...s })),
+    skillsDraft: (group.sharedSkills ?? []).map((s) => localizeKnownGroupSkill({ ...s })),
     rolesDraft: (group.memberRoles ?? []).map((r) => ({
       member: { ...r.member },
       role: r.role,
@@ -15076,7 +15123,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     menuEl: HTMLElement | null,
     onDraftChange: (nextVal: string) => void
   ): { isOpen: () => boolean; handleKeyDown: (ev: KeyboardEvent) => boolean } => {
-    const templates = state.promptTemplates ?? [];
+    const templates = (state.promptTemplates ?? []).map(localizePromptTemplate);
     let activeStart = -1;
     let activeIdx = 0;
     let filtered: PromptTemplate[] = [];
@@ -19767,7 +19814,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const idx = Number(btn.dataset.addSkillPreset ?? "-1");
       const preset = GROUP_SKILL_PRESETS[idx];
       if (!preset) return;
-      if (modal.skillsDraft.some((s) => s.name === preset.name)) return;
+      const presetNames = groupSkillPresetNames(preset);
+      if (modal.skillsDraft.some((s) => presetNames.includes(s.name.trim()))) return;
       if (modal.skillsDraft.length >= 30) {
         modal.error = t("单个群聊最多支持 30 个共享技能");
         render();
@@ -19775,9 +19823,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       modal.skillsDraft.push({
         id: `skill_${Date.now()}_${idx}`,
-        name: preset.name,
-        description: preset.description,
-        content: preset.content,
+        name: t(preset.name),
+        description: t(preset.description),
+        content: t(preset.content),
         enabled: true,
       });
       modal.error = undefined;
@@ -21447,7 +21495,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLButtonElement>("[data-edit-tpl-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (modal.kind !== "prompt-templates" || modal.saving) return;
-      const tpl = (state.promptTemplates ?? []).find((t) => t.id === btn.dataset.editTplId);
+      const rawTpl = (state.promptTemplates ?? []).find((t) => t.id === btn.dataset.editTplId);
+      const tpl = rawTpl ? localizePromptTemplate(rawTpl) : undefined;
       if (!tpl) return;
       modal.editingId = tpl.id;
       modal.shortcutDraft = tpl.shortcut;
@@ -22299,7 +22348,7 @@ function renderImChannelsSettingsCard(
           .map((ch) => {
             const st = statusMap.get(ch.id);
             const pillCls = st?.connected ? "ok" : st?.lastError ? "err" : "";
-            const pillTxt = st?.stateLabel || (ch.enabled ? t("正在运行") : t("已停用"));
+            const pillTxt = st?.stateLabel ? tBackend(st.stateLabel) : (ch.enabled ? t("正在运行") : t("已停用"));
             const kindLbl = ch.kind === "wechat_ilink" ? t("微信 iLink") : t("QQ 机器人");
             let targetDesc = t("绑定：未选择目标");
             if (ch.targetKind === "group" && ch.targetGroupId) {
@@ -22321,7 +22370,7 @@ function renderImChannelsSettingsCard(
                   <div class="im-channel-item-meta">
                     <strong>${escapeHtml(ch.name)}</strong>
                     <span class="shortcut-status-pill">${escapeHtml(kindLbl)}</span>
-                    <span class="shortcut-status-pill ${pillCls}" title="${escapeHtml(st?.lastError ?? "")}">${escapeHtml(pillTxt)}</span>
+                    <span class="shortcut-status-pill ${pillCls}" title="${escapeHtml(tBackend(st?.lastError ?? ""))}">${escapeHtml(pillTxt)}</span>
                   </div>
                   <div class="bridge-actions-row">
                     <button class="btn mini-test-btn" data-im-toggle-id="${escapeHtml(ch.id)}" type="button" ${saving ? "disabled" : ""}>${ch.enabled ? t("停用") : t("启用")}</button>
@@ -22344,7 +22393,7 @@ function renderImChannelsSettingsCard(
                       : ""
                   }
                 </div>
-                ${st?.lastError ? `<div class="modal-hint error-hint">${escapeHtml(st.lastError)}</div>` : ""}
+                ${st?.lastError ? `<div class="modal-hint error-hint">${escapeHtml(tBackend(st.lastError))}</div>` : ""}
               </div>
             `;
           })
@@ -22407,11 +22456,11 @@ function renderImChannelsSettingsCard(
               ? `<div class="im-qr-box">
                   <img src="${escapeHtml(m.imWechatQr.qrSvgDataUrl)}" alt="WeChat QR" />
                   <div>
-                    <div class="modal-hint">${escapeHtml(m.imWechatQrStatus || t("请使用微信扫描上方二维码"))}</div>
+                    <div class="modal-hint">${escapeHtml(m.imWechatQrStatus ? tBackend(m.imWechatQrStatus) : t("请使用微信扫描上方二维码"))}</div>
                   </div>
                 </div>`
               : m.imWechatQrStatus
-              ? `<div class="modal-hint ok-hint">${escapeHtml(m.imWechatQrStatus)}</div>`
+              ? `<div class="modal-hint ok-hint">${escapeHtml(tBackend(m.imWechatQrStatus))}</div>`
               : ""
           }
           <div>

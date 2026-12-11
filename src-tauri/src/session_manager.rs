@@ -29,12 +29,23 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
+
+// Sinaps Hub: format! tiga bahasa (zh/en/id) sesuai kode bahasa UI; placeholder ketiganya harus sama.
+macro_rules! lang_fmt {
+  ($lang:expr, $zh:literal, $en:literal, $id:literal $(, $arg:expr)* $(,)?) => {
+    match $lang {
+      crate::session_manager::UI_LANG_ZH => format!($zh $(, $arg)*),
+      crate::session_manager::UI_LANG_EN => format!($en $(, $arg)*),
+      _ => format!($id $(, $arg)*),
+    }
+  };
+}
 
 pub const APP_TITLE: &str = "Sinaps Hub";
 const MAX_GROUP_MEMBERS: usize = 30;
@@ -5173,6 +5184,29 @@ pub struct AccountPageError {
   pub message: String,
 }
 
+/// Sinaps Hub: sumber cookie untuk import (teks tempelan pengguna atau isi brankas).
+enum CookieImportInput<'a> {
+  Raw(&'a str),
+  Specs(Vec<platform::ImportedCookieSpec>),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieVaultStatusItem {
+  pub uuid: String,
+  pub saved_at_ms: i64,
+  /// "android-keystore" | "app-key-file"
+  pub backend: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSessionResult {
+  pub snapshot: ManagerSnapshot,
+  pub restored: usize,
+  pub expired: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagerSnapshot {
@@ -5949,7 +5983,8 @@ pub struct SessionManager {
   ui_zoom_percent: AtomicU16,
   protocol_capture: AtomicBool,
   main_window_focused: AtomicBool,
-  ui_english: AtomicBool,
+  // Sinaps Hub: bahasa UI native (UI_LANG_ZH / UI_LANG_EN / UI_LANG_ID).
+  ui_lang: AtomicU8,
   notification_seq: std::sync::atomic::AtomicI32,
   notification_targets: std::sync::Mutex<HashMap<i32, NotificationClickTarget>>,
   alerted_account_states: std::sync::Mutex<HashSet<(AccountKey, String)>>,
@@ -5989,6 +6024,9 @@ pub struct SessionManager {
   #[cfg(desktop)]
   im_channels: Arc<crate::im_channel::ImChannelRuntime>,
   self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+  /// Sinaps Hub: folder data app untuk brankas cookie (desktop/iOS) + kunci serialisasi tulis/hapus.
+  cookie_vault_root: PathBuf,
+  cookie_vault_lock: Mutex<()>,
   inner: Mutex<InnerState>,
 }
 
@@ -6042,6 +6080,8 @@ impl SessionManager {
     let self_hosted_rt = crate::self_hosted_sync::SelfHostedRealtimeRuntime::new();
 
     Self {
+      cookie_vault_root: app_data_dir.clone(),
+      cookie_vault_lock: Mutex::new(()),
       current_seq: Arc::new(AtomicU64::new(1)),
       active_view_id: Arc::new(AtomicU64::new(0)),
       view_counter: AtomicU64::new(1),
@@ -6051,7 +6091,8 @@ impl SessionManager {
       ui_zoom_percent: AtomicU16::new(initial_ui_zoom),
       protocol_capture: AtomicBool::new(false),
       main_window_focused: AtomicBool::new(true),
-      ui_english: AtomicBool::new(false),
+      // Instalasi baru = Bahasa Indonesia sampai frontend mengirim set_app_language.
+      ui_lang: AtomicU8::new(UI_LANG_ID),
       notification_seq: std::sync::atomic::AtomicI32::new(100),
       notification_targets: std::sync::Mutex::new(HashMap::new()),
       alerted_account_states: std::sync::Mutex::new(HashSet::new()),
@@ -6421,7 +6462,7 @@ impl SessionManager {
               .and_then(|v| v.as_str())
               .map(str::trim)
               .filter(|s| !s.is_empty())
-              .unwrap_or_else(|| mgr.notification_text("网页会话收到新回复", "New reply in the web session"))
+              .unwrap_or_else(|| mgr.notification_text("网页会话收到新回复", "New reply in the web session", "Balasan baru di sesi web"))
               .to_string();
             mgr
               .notify_ai_reply(
@@ -6452,24 +6493,31 @@ impl SessionManager {
     self.main_window_focused.store(focused, Ordering::SeqCst);
   }
 
-  pub fn set_ui_language(&self, english: bool) {
-    self.ui_english.store(english, Ordering::Relaxed);
+  /// `lang`: "zh-CN" | "en" | "id" (nilai lain dianggap Indonesia).
+  pub fn set_ui_language(&self, lang: &str) {
+    let code = ui_lang_code(lang);
+    self.ui_lang.store(code, Ordering::Relaxed);
+    set_current_ui_lang(code);
   }
 
-  fn notification_text<'a>(&self, chinese: &'a str, english: &'a str) -> &'a str {
-    if self.ui_english.load(Ordering::Relaxed) { english } else { chinese }
+  fn ui_lang(&self) -> u8 {
+    self.ui_lang.load(Ordering::Relaxed)
   }
 
-  fn format_notification_preview(content: &str, has_media: bool, english: bool) -> String {
+  fn notification_text<'a>(&self, chinese: &'a str, english: &'a str, indonesian: &'a str) -> &'a str {
+    pick_ui_text(self.ui_lang(), chinese, english, indonesian)
+  }
+
+  fn format_notification_preview(content: &str, has_media: bool, lang: u8) -> String {
     let collapsed = content.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim();
     if trimmed.is_empty() {
-      return match (has_media, english) {
-        (true, true) => "[Image or attachment received]",
-        (false, true) => "New reply received",
-        (true, false) => "[收到图片/附件回复]",
-        (false, false) => "收到新回复",
-      }.to_string();
+      return if has_media {
+        pick_ui_text(lang, "[收到图片/附件回复]", "[Image or attachment received]", "[Gambar atau lampiran diterima]")
+      } else {
+        pick_ui_text(lang, "收到新回复", "New reply received", "Balasan baru diterima")
+      }
+      .to_string();
     }
     let mut chars = trimmed.chars();
     let head: String = chars.by_ref().take(80).collect();
@@ -6661,6 +6709,7 @@ impl SessionManager {
           self.notification_text(
             "登录态已失效，请在看板中重新登录或切换其他可用账号",
             "Your session has expired. Sign in again or switch to another account.",
+            "Sesi login sudah kedaluwarsa. Masuk lagi atau ganti ke akun lain.",
           ),
         )
         .await;
@@ -6680,6 +6729,7 @@ impl SessionManager {
           self.notification_text(
             "当前账号额度已耗尽，建议在看板中一键切换到其他可用账号",
             "This account has reached its usage limit. Switch to another account.",
+            "Kuota akun ini sudah habis. Ganti ke akun lain.",
           ),
         )
         .await;
@@ -6694,11 +6744,13 @@ impl SessionManager {
           self.notification_text(
             "Cookie 已过期，请及时刷新或重新登录",
             "Your cookies have expired. Refresh or sign in again.",
+            "Cookie sudah kedaluwarsa. Segarkan atau masuk lagi.",
           )
         } else {
           self.notification_text(
             "Cookie 将在 24 小时内过期，建议提前续签",
             "Your cookies expire within 24 hours.",
+            "Cookie akan kedaluwarsa dalam 24 jam. Sebaiknya perbarui sekarang.",
           )
         };
         self
@@ -6727,16 +6779,18 @@ impl SessionManager {
       return Err(self.notification_text(
         "请至少开启「系统弹窗通知」或「提示音」中的一项",
         "Enable system notifications or a notification sound.",
+        "Aktifkan minimal salah satu: notifikasi sistem atau suara notifikasi.",
       ).to_string());
     }
-    let title = self.notification_text("Sinaps Hub · 通知测试", "Sinaps Hub · Test notification");
-    let body = self.notification_text("AI 回复通知已启用", "AI reply notifications are enabled.");
+    let title = self.notification_text("Sinaps Hub · 通知测试", "Sinaps Hub · Test notification", "Sinaps Hub · Tes notifikasi");
+    let body = self.notification_text("AI 回复通知已启用", "AI reply notifications are enabled.", "Notifikasi balasan AI sudah aktif.");
     let permission_error = self.notification_text(
       "系统通知权限未授予，请在系统设置中允许「Sinaps Hub」发送通知",
       "Allow notifications for Sinaps Hub in your system settings.",
+      "Izin notifikasi belum diberikan. Izinkan notifikasi untuk Sinaps Hub di pengaturan sistem.",
     );
-    let send_error = self.notification_text("发送测试通知失败", "Failed to send test notification");
-    let task_error = self.notification_text("通知任务异常", "Notification task failed");
+    let send_error = self.notification_text("发送测试通知失败", "Failed to send test notification", "Gagal mengirim notifikasi tes");
+    let task_error = self.notification_text("通知任务异常", "Notification task failed", "Tugas notifikasi bermasalah");
     let payload = AiReplyNotificationPayload {
       kind: "test".to_string(),
       title: title.to_string(),
@@ -7533,6 +7587,9 @@ impl SessionManager {
   }
 
   async fn delete_profile_for_key(&self, app: &AppHandle, uuid_str: &str) -> Result<(), String> {
+    // Sinaps Hub: cadangan sesi terenkripsi ikut dihapus saat akun dihapus / Keluar sesi.
+    // Gagal = cleanup dicoba ulang (pending_cleanup), bukan dibiarkan.
+    self.cookie_vault_delete(app, uuid_str).await?;
     #[cfg(desktop)]
     {
       let app_data_dir = {
@@ -9939,7 +9996,30 @@ impl SessionManager {
     result
   }
 
+  /// Sinaps Hub: tulis cookie ke penyimpanan WebView akun, lalu simpan salinan terenkripsi ke
+  /// brankas cookie akun (untuk "Pulihkan sesi"). Gagal simpan brankas tidak menggagalkan import.
   async fn write_imported_cookies_to_store(
+    &self,
+    app: &AppHandle,
+    key: &AccountKey,
+    url: &Url,
+    proxy_raw: &str,
+    profile_dir: &Path,
+    specs: &[platform::ImportedCookieSpec],
+  ) -> Result<Option<platform::CookieExpirySummary>, String> {
+    let res = self
+      .write_imported_cookies_to_store_raw(app, key, url, proxy_raw, profile_dir, specs)
+      .await?;
+    if !specs.is_empty() {
+      if let Err(err) = self.cookie_vault_save(app, key, specs, "import").await {
+        // Pesan error brankas tidak pernah memuat isi cookie.
+        eprintln!("[sinaps] cookie vault save skipped: {err}");
+      }
+    }
+    Ok(res)
+  }
+
+  async fn write_imported_cookies_to_store_raw(
     &self,
     app: &AppHandle,
     key: &AccountKey,
@@ -10076,12 +10156,254 @@ impl SessionManager {
     }
   }
 
+  // ------------------------------------------------------------ Sinaps Hub: brankas cookie
+
+  async fn cookie_vault_save(
+    &self,
+    app: &AppHandle,
+    key: &AccountKey,
+    specs: &[platform::ImportedCookieSpec],
+    source: &str,
+  ) -> Result<(), String> {
+    let now = (now_ms() / 1000) as i64;
+    let entry = crate::sinaps_cookie_vault::VaultEntry {
+      v: crate::sinaps_cookie_vault::ENTRY_VERSION,
+      provider_id: key.provider_id.as_str().to_string(),
+      uuid: key.uuid.clone(),
+      saved_at: now,
+      source: source.to_string(),
+      cookies: specs
+        .iter()
+        .map(|c| crate::sinaps_cookie_vault::VaultCookie {
+          name: c.name.clone(),
+          value: c.value.clone(),
+          domain: c.domain.clone(),
+          path: c.path.clone(),
+          secure: c.secure,
+          http_only: c.http_only,
+          same_site: c.same_site.clone(),
+          expires_at: crate::sinaps_cookie_vault::expires_at_from_max_age(c.max_age_secs, now),
+        })
+        .collect(),
+    };
+    let _guard = self.cookie_vault_lock.lock().await;
+    #[cfg(target_os = "android")]
+    {
+      let payload = serde_json::to_string(&entry).map_err(|_| "cookie vault encode failed".to_string())?;
+      platform::mobile::cookie_vault_put(app, &key.uuid, payload).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      let _ = app;
+      crate::sinaps_cookie_vault::FileVault::new(&self.cookie_vault_root).put(&entry)
+    }
+  }
+
+  async fn cookie_vault_load_json(&self, app: &AppHandle, uuid: &str) -> Result<Option<String>, String> {
+    let _guard = self.cookie_vault_lock.lock().await;
+    #[cfg(target_os = "android")]
+    {
+      platform::mobile::cookie_vault_get(app, uuid).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      let _ = app;
+      crate::sinaps_cookie_vault::FileVault::new(&self.cookie_vault_root).get(uuid)
+    }
+  }
+
+  async fn cookie_vault_delete(&self, app: &AppHandle, uuid: &str) -> Result<(), String> {
+    let _guard = self.cookie_vault_lock.lock().await;
+    #[cfg(target_os = "android")]
+    {
+      platform::mobile::cookie_vault_delete(app, uuid).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      let _ = app;
+      crate::sinaps_cookie_vault::FileVault::new(&self.cookie_vault_root).delete(uuid)
+    }
+  }
+
+  /// Daftar akun yang punya cadangan sesi (tanpa mendekripsi isinya).
+  pub async fn cookie_vault_status(&self, app: &AppHandle) -> Result<Vec<CookieVaultStatusItem>, String> {
+    let items: Vec<(String, i64)> = {
+      let _guard = self.cookie_vault_lock.lock().await;
+      #[cfg(target_os = "android")]
+      {
+        platform::mobile::cookie_vault_list(app)
+          .await?
+          .into_iter()
+          .map(|i| (i.uuid, i.saved_at_ms))
+          .collect()
+      }
+      #[cfg(not(target_os = "android"))]
+      {
+        let _ = app;
+        crate::sinaps_cookie_vault::FileVault::new(&self.cookie_vault_root).list()
+      }
+    };
+    #[cfg(target_os = "android")]
+    let backend = "android-keystore";
+    #[cfg(not(target_os = "android"))]
+    let backend = "app-key-file";
+    Ok(
+      items
+        .into_iter()
+        .map(|(uuid, saved_at_ms)| CookieVaultStatusItem {
+          uuid,
+          saved_at_ms,
+          backend: backend.to_string(),
+        })
+        .collect(),
+    )
+  }
+
+  fn cookie_vault_account_key(&self, raw_provider: &str, raw_uuid: &str) -> Result<AccountKey, String> {
+    let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
+    Ok(AccountKey { provider_id, uuid })
+  }
+
+  /// Tulis ulang cookie dari brankas ke penyimpanan cookie WebView akun.
+  pub async fn restore_account_session(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<RestoreSessionResult, String> {
+    let key = self.cookie_vault_account_key(raw_provider, raw_uuid)?;
+    let json = self
+      .cookie_vault_load_json(app, &key.uuid)
+      .await?
+      .ok_or_else(|| "No saved session backup for this account".to_string())?;
+    let entry = crate::sinaps_cookie_vault::parse_entry(&json, &key.uuid, Some(key.provider_id.as_str()))?;
+    drop(json);
+    let plan = crate::sinaps_cookie_vault::restore_plan(&entry, (now_ms() / 1000) as i64);
+    if plan.cookies.is_empty() {
+      return Err("Every cookie in the saved backup has expired. Sign in again or import fresh cookies.".to_string());
+    }
+    let restored = plan.cookies.len();
+    let specs = plan
+      .cookies
+      .into_iter()
+      .map(|c| platform::ImportedCookieSpec {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path,
+        secure: c.secure,
+        http_only: c.http_only,
+        same_site: c.same_site,
+        max_age_secs: c.max_age_secs,
+      })
+      .collect::<Vec<_>>();
+    let snapshot = self
+      .import_account_cookies_inner(app, raw_provider, raw_uuid, CookieImportInput::Specs(specs))
+      .await?;
+    Ok(RestoreSessionResult {
+      snapshot,
+      restored,
+      expired: plan.expired,
+    })
+  }
+
+  /// Simpan cookie akun yang sedang ada di WebView ke brankas ("Simpan cadangan sesi").
+  pub async fn backup_account_session(
+    &self,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<usize, String> {
+    let key = self.cookie_vault_account_key(raw_provider, raw_uuid)?;
+    {
+      let locked = self.inner.lock().await;
+      if locked.store.pending_cleanup.contains(&key)
+        || !locked
+          .store
+          .accounts
+          .iter()
+          .any(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+      {
+        return Err("账号归属核对失败，未找到可用的账号".to_string());
+      }
+    }
+    let spec = resolve_provider(&key.provider_id).ok_or_else(|| "未找到对应的服务配置".to_string())?;
+    #[cfg(target_os = "macos")]
+    let specs = {
+      let uuid = Uuid::parse_str(&key.uuid).map_err(|_| "账号资料标识无效".to_string())?;
+      platform::read_macos_cookie_specs_for_hosts(app, uuid, spec.cookie_hosts()).await?
+    };
+    #[cfg(windows)]
+    let specs = self
+      .read_windows_cookie_specs_for_hosts(app, &key, spec.cookie_hosts())
+      .await?;
+    #[cfg(mobile)]
+    let specs: Vec<platform::ImportedCookieSpec> = {
+      let urls = Self::collect_provider_cookie_urls(&spec)
+        .into_iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>();
+      platform::mobile::export_profile_cookies(app, &key.uuid, spec.cookie_hosts(), urls)
+        .await?
+        .into_iter()
+        .map(|c| platform::ImportedCookieSpec {
+          name: c.name,
+          value: c.value,
+          domain: c.domain,
+          path: c.path,
+          secure: c.secure,
+          http_only: c.http_only,
+          same_site: c.same_site,
+          max_age_secs: c.max_age_secs,
+        })
+        .collect()
+    };
+    #[cfg(not(any(target_os = "macos", windows, mobile)))]
+    let specs: Vec<platform::ImportedCookieSpec> = {
+      let _ = spec;
+      return Err("Saving a session backup is not supported on this platform yet".to_string());
+    };
+    let specs = specs
+      .into_iter()
+      .filter(|c| !c.name.trim().is_empty())
+      .collect::<Vec<_>>();
+    if specs.is_empty() {
+      return Err("该账号暂无可复制的 Cookie，请先登录".to_string());
+    }
+    self.cookie_vault_save(app, &key, &specs, "snapshot").await?;
+    Ok(specs.len())
+  }
+
+  /// Hapus cadangan sesi akun tanpa menyentuh login di WebView.
+  pub async fn delete_account_session_backup(
+    &self,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+  ) -> Result<(), String> {
+    let key = self.cookie_vault_account_key(raw_provider, raw_uuid)?;
+    self.cookie_vault_delete(app, &key.uuid).await
+  }
+
   pub async fn import_account_cookies(
     self: &Arc<Self>,
     app: &AppHandle,
     raw_provider: &str,
     raw_uuid: &str,
     raw_cookies: &str,
+  ) -> Result<ManagerSnapshot, String> {
+    self
+      .import_account_cookies_inner(app, raw_provider, raw_uuid, CookieImportInput::Raw(raw_cookies))
+      .await
+  }
+
+  async fn import_account_cookies_inner(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    raw_provider: &str,
+    raw_uuid: &str,
+    input: CookieImportInput<'_>,
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
@@ -10123,12 +10445,15 @@ impl SessionManager {
       )
     };
 
-    let specs = platform::parse_imported_cookies(
-      raw_cookies,
-      &default_host,
-      &spec.cookie_hosts(),
-      (now_ms() / 1000) as i64,
-    )?;
+    let specs = match input {
+      CookieImportInput::Raw(raw_cookies) => platform::parse_imported_cookies(
+        raw_cookies,
+        &default_host,
+        &spec.cookie_hosts(),
+        (now_ms() / 1000) as i64,
+      )?,
+      CookieImportInput::Specs(list) => list,
+    };
     let cookie_hint = platform::extract_identity_hint_from_cookies(&specs);
 
     let win_cold_summary = self
@@ -11594,7 +11919,7 @@ impl SessionManager {
                 .unwrap_or(0);
               if m.created_at_ms == 0 || m.created_at_ms + 5_000 >= prev_user_ts {
                 let preview = Self::format_notification_preview(
-                  &clean_text, !media.is_empty(), self.ui_english.load(Ordering::Relaxed),
+                  &clean_text, !media.is_empty(), self.ui_lang(),
                 );
                 if !clean_text.is_empty() || !media.is_empty() {
                   notify_msg = Some((format!("Cue · {alias}"), preview));
@@ -11617,7 +11942,7 @@ impl SessionManager {
             && (!clean_text.is_empty() || !media.is_empty())
           {
             let preview = Self::format_notification_preview(
-              &clean_text, !media.is_empty(), self.ui_english.load(Ordering::Relaxed),
+              &clean_text, !media.is_empty(), self.ui_lang(),
             );
             notify_msg = Some((format!("Cue · {alias}"), preview));
           }
@@ -12652,7 +12977,11 @@ impl SessionManager {
         &label,
         tauri::WebviewUrl::External(sso_url),
       )
-      .title("小豆 · 手机号验证码登录")
+      .title(self.notification_text(
+        "小豆 · 手机号验证码登录",
+        "Xiaodou · Phone code sign-in",
+        "Xiaodou · Login kode HP",
+      ))
       .inner_size(460.0, 660.0)
       .resizable(true)
       .center()
@@ -14041,7 +14370,7 @@ impl SessionManager {
         && has_content
       {
         let preview = Self::format_notification_preview(
-          &msg.content, !msg.media.is_empty(), self.ui_english.load(Ordering::Relaxed),
+          &msg.content, !msg.media.is_empty(), self.ui_lang(),
         );
         Some((format!("{provider_label} · {display_alias}"), preview))
       } else {
@@ -14573,7 +14902,12 @@ impl SessionManager {
                   let mid_ap = assistant_msg_id.clone();
                   let loop_res = crate::group_transport::execute_openai_computer_use_loop(
                     &ext,
-                    "你是运行在多智能体管理台中的直连单聊助手，可使用桌面工具协助用户操作电脑，并用清晰结构化的中文回复结果。",
+                    pick_ui_text(
+                      mgr.ui_lang(),
+                      "你是运行在多智能体管理台中的直连单聊助手，可使用桌面工具协助用户操作电脑，并用清晰结构化的中文回复结果。",
+                      "You are a direct-chat assistant running inside a multi-agent console. You can use desktop tools to help the user operate the computer; reply with clear, well-structured results in English unless the user writes in another language.",
+                      "Kamu asisten chat langsung yang berjalan di konsol multi-agen. Kamu bisa memakai alat desktop untuk membantu pengguna mengoperasikan komputer; balas hasilnya dengan jelas dan terstruktur dalam bahasa Indonesia, kecuali pengguna menulis dalam bahasa lain.",
+                    ),
                     &prompt_to_send,
                     &attachments,
                     &cu_settings,
@@ -14639,7 +14973,12 @@ impl SessionManager {
                 }
                 crate::group_transport::execute_openai_api_turn_with_attachments(
                   &ext,
-                  "你是运行在多智能体管理台中的直连单聊助手，请使用清晰结构化的中文或用户语言直接回复。",
+                  pick_ui_text(
+                    mgr.ui_lang(),
+                    "你是运行在多智能体管理台中的直连单聊助手，请使用清晰结构化的中文或用户语言直接回复。",
+                    "You are a direct-chat assistant running inside a multi-agent console. Reply directly and in a clear, well-structured way, in English or in the user's language.",
+                    "Kamu asisten chat langsung yang berjalan di konsol multi-agen. Balas langsung dengan jelas dan terstruktur, dalam bahasa Indonesia atau bahasa yang dipakai pengguna.",
+                  ),
                   &prompt_to_send,
                   &attachments,
                   |partial| {
@@ -19164,6 +19503,7 @@ impl SessionManager {
       notes,
       proxy_pools,
       provider_order,
+      sinaps_kantor: crate::sinaps_kantor_sync::export_part(),
     };
     Ok((payload, cookie_account_count))
   }
@@ -19171,9 +19511,10 @@ impl SessionManager {
   async fn apply_sync_bundle(
     self: &Arc<Self>,
     app: &AppHandle,
-    payload: crate::sync_bundle::SyncBundlePayload,
+    mut payload: crate::sync_bundle::SyncBundlePayload,
     include_proxy: bool,
   ) -> Result<ImportSyncBundleResponse, String> {
+    let kantor_part = payload.sinaps_kantor.take();
     let mut added_accounts = 0usize;
     let mut updated_accounts = 0usize;
     let mut merged_groups = 0usize;
@@ -20110,6 +20451,21 @@ impl SessionManager {
       }
     }
 
+    // Sinaps Hub: data Kantor digabung sesudah impor utama berhasil. Gagal di sini tidak
+    // membatalkan impor akun (hanya dicatat), supaya bundel tetap bisa dipakai.
+    let mut merged_kantor_items = 0usize;
+    if let Some(part) = kantor_part {
+      match crate::sinaps_kantor_sync::import_part(part, now_ms()) {
+        Ok(stats) => {
+          merged_kantor_items = stats.changed();
+          if merged_kantor_items > 0 {
+            let _ = app.emit("sinaps-kantor-changed", merged_kantor_items);
+          }
+        }
+        Err(err) => eprintln!("[sinaps] kantor sync import skipped: {err}"),
+      }
+    }
+
     let final_snap = self.get_snapshot().await;
 
     Ok(ImportSyncBundleResponse {
@@ -20122,6 +20478,7 @@ impl SessionManager {
         merged_groups,
         merged_external_agents,
         merged_proxy_pools,
+        merged_kantor_items,
       },
     })
   }
@@ -27067,8 +27424,10 @@ impl SessionManager {
     #[cfg(desktop)]
     if let Some(main_win) = app.get_window("main") {
       let title = match group_name {
-        Some(name) if !name.trim().is_empty() => format!("{APP_TITLE} · 群聊 · {}", name.trim()),
-        _ => format!("{APP_TITLE} · 群聊"),
+        Some(name) if !name.trim().is_empty() => {
+          format!("{APP_TITLE} · {} · {}", ui_text("群聊", "Group chat", "Grup"), name.trim())
+        }
+        _ => format!("{APP_TITLE} · {}", ui_text("群聊", "Group chat", "Grup")),
       };
       let _ = main_win.set_title(&title);
     }
@@ -27327,16 +27686,19 @@ impl SessionManager {
     }
   }
 
-  fn compute_group_knowledge_fingerprint(group: &GroupChatRecord, member: &AccountKey) -> u64 {
+  fn compute_group_knowledge_fingerprint(group: &GroupChatRecord, member: &AccountKey, ui_lang: u8) -> u64 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     group.shared_context.hash(&mut hasher);
     for skill in &group.shared_skills {
       if skill.enabled {
+        // Pakai teks yang benar-benar dikirim (preset ikut bahasa app), supaya
+        // ganti bahasa app memicu kirim ulang pengetahuan grup.
+        let (name, content) = localize_group_skill(ui_lang, skill.name.trim(), skill.content.trim());
         skill.id.hash(&mut hasher);
-        skill.name.hash(&mut hasher);
-        skill.content.hash(&mut hasher);
+        name.hash(&mut hasher);
+        content.hash(&mut hasher);
       }
     }
     if let Some(role_entry) = group.member_roles.iter().find(|r| &r.member == member) {
@@ -29385,9 +29747,10 @@ impl SessionManager {
             self.notification_text(
               "需要授权或输入确认信息以继续",
               "Approval or additional information is required.",
+              "Perlu persetujuan atau info tambahan untuk lanjut.",
             ).to_string()
           });
-        let status = self.notification_text("（待确认）", " (approval required)");
+        let status = self.notification_text("（待确认）", " (approval required)", " (perlu persetujuan)");
         Some((format!("{group_name} · {}{status}", m.sender_name), body))
       } else if prev_status != GroupReplyStatus::Done
         && status == GroupReplyStatus::Done
@@ -29395,7 +29758,7 @@ impl SessionManager {
         && has_content
       {
         let preview = Self::format_notification_preview(
-          &m.content, !m.media.is_empty(), self.ui_english.load(Ordering::Relaxed),
+          &m.content, !m.media.is_empty(), self.ui_lang(),
         );
         Some((format!("{group_name} · {}", m.sender_name), preview))
       } else {
@@ -30045,7 +30408,7 @@ impl SessionManager {
     let locked = self.inner.lock().await;
     let group = locked.store.group_chats.iter().find(|g| g.id == group_id)?;
 
-    let fingerprint = Self::compute_group_knowledge_fingerprint(group, member_key);
+    let fingerprint = Self::compute_group_knowledge_fingerprint(group, member_key, self.ui_lang());
     let synced_key = (group_id.to_string(), member_key.clone());
     let needs_full_sync = member_key.provider_id.is_external()
       || locked.group_context_synced.get(&synced_key) != Some(&(view_instance_id, fingerprint));
@@ -30107,6 +30470,7 @@ impl SessionManager {
 
     let enabled_skills: Vec<&GroupSharedSkill> =
       group.shared_skills.iter().filter(|s| s.enabled).collect();
+    let ui_lang = self.ui_lang();
     let has_shared_ctx = !group.shared_context.trim().is_empty();
     let stage_clean = stage_instruction.map(str::trim).filter(|s| !s.is_empty());
 
@@ -30114,7 +30478,8 @@ impl SessionManager {
       let mut skill_lines = Vec::new();
       let mut total_chars = 0usize;
       for sk in &enabled_skills {
-        let line = format!("- 《{}》：{}", sk.name.trim(), sk.content.trim());
+        let (sk_name, sk_content) = localize_group_skill(ui_lang, sk.name.trim(), sk.content.trim());
+        let line = format!("- 《{}》：{}", sk_name, sk_content);
         let count = line.chars().count();
         if total_chars + count > max_chars && !skill_lines.is_empty() {
           break;
@@ -30232,9 +30597,19 @@ impl SessionManager {
             seen_speakers.insert(base_mk);
             mentioned_msg_ids.insert(latest.id.clone());
             mentioned_blocks.push(if is_hark {
-              format!("{safe_alias} 刚才的回复：\n{full_text}")
+              lang_fmt!(
+                ui_lang,
+                "{safe_alias} 刚才的回复：\n{full_text}",
+                "{safe_alias}'s previous reply:\n{full_text}",
+                "Balasan {safe_alias} sebelumnya:\n{full_text}",
+              )
             } else {
-              format!("[提及成员「{safe_alias}」的最近回复]\n{full_text}")
+              lang_fmt!(
+                ui_lang,
+                "[提及成员「{safe_alias}」的最近回复]\n{full_text}",
+                "[Latest reply from mentioned member \"{safe_alias}\"]\n{full_text}",
+                "[Balasan terbaru anggota yang disebut \"{safe_alias}\"]\n{full_text}",
+              )
             });
           }
         }
@@ -30267,20 +30642,31 @@ impl SessionManager {
           }
           if !peer_labels.is_empty() {
             let topic = group.name.trim();
-            let peers_joined = peer_labels.join("、");
+            let peers_joined = peer_labels.join(pick_ui_text(ui_lang, "、", ", ", ", "));
             if is_hark {
-              sys_sections.push(format!(
-                "当前为话题「{topic}」的多方讨论（其余参与方：{peers_joined}），请直接给出你的独立观点。"
+              sys_sections.push(lang_fmt!(
+                ui_lang,
+                "当前为话题「{topic}」的多方讨论（其余参与方：{peers_joined}），请直接给出你的独立观点。",
+                "This is a multi-party discussion on \"{topic}\" (other participants: {peers_joined}). Give your own independent view.",
+                "Ini diskusi banyak pihak soal \"{topic}\" (peserta lain: {peers_joined}). Langsung berikan pendapatmu sendiri.",
               ));
             } else {
-              sys_sections.push(format!(
-                "[多方讨论背景] 讨论主题：{topic}；同组其他参与方：{peers_joined}（后续如有其他参与方回复会一并附带供参考）。"
+              sys_sections.push(lang_fmt!(
+                ui_lang,
+                "[多方讨论背景] 讨论主题：{topic}；同组其他参与方：{peers_joined}（后续如有其他参与方回复会一并附带供参考）。",
+                "[Discussion context] Topic: {topic}; other participants in the group: {peers_joined} (their replies will be attached for reference later).",
+                "[Konteks diskusi] Topik: {topic}; peserta lain di grup: {peers_joined} (balasan mereka nanti ikut dilampirkan sebagai referensi).",
               ));
             }
           }
         }
         if let Some(role) = my_role {
-          sys_sections.push(format!("请侧重从「{role}」视角回答。"));
+          sys_sections.push(lang_fmt!(
+            ui_lang,
+            "请侧重从「{role}」视角回答。",
+            "Please answer mainly from the \"{role}\" perspective.",
+            "Tolong jawab terutama dari sudut pandang \"{role}\".",
+          ));
         }
         if let Some(ref cue_rp) = cue_agent_role_prompt {
           sys_sections.push(format!("[角色设定]\n{cue_rp}"));
@@ -30291,12 +30677,23 @@ impl SessionManager {
           } else {
             Self::sanitize_shared_context_for_prompt(&group.shared_context)
           };
-          sys_sections.push(format!("参考背景：\n{ctx_snip}"));
+          sys_sections.push(lang_fmt!(
+            ui_lang,
+            "参考背景：\n{ctx_snip}",
+            "Background:\n{ctx_snip}",
+            "Latar belakang:\n{ctx_snip}",
+          ));
         }
         if !enabled_skills.is_empty() {
           let skill_lines = format_skill_lines(4000);
           if !skill_lines.is_empty() {
-            sys_sections.push(format!("回答要求：\n{}", skill_lines.join("\n")));
+            sys_sections.push(lang_fmt!(
+              ui_lang,
+              "回答要求：\n{}",
+              "Answer requirements:\n{}",
+              "Ketentuan jawaban:\n{}",
+              skill_lines.join("\n")
+            ));
           }
         }
       }
@@ -30348,9 +30745,9 @@ impl SessionManager {
           .collect::<Vec<_>>();
         if !delta_lines.is_empty() {
           let header = if is_hark {
-            "群内其他成员最近回复："
+            pick_ui_text(ui_lang, "群内其他成员最近回复：", "Latest replies from other group members:", "Balasan terbaru anggota grup lain:")
           } else {
-            "[其他成员增量回复]"
+            pick_ui_text(ui_lang, "[其他成员增量回复]", "[New replies from other members]", "[Balasan baru dari anggota lain]")
           };
           user_sections.push(format!("{header}\n{}", delta_lines.join("\n")));
         }
@@ -30365,7 +30762,12 @@ impl SessionManager {
         ));
       }
 
-      user_sections.push(format!("问题：\n{clean_question}"));
+      user_sections.push(lang_fmt!(
+        ui_lang,
+        "问题：\n{clean_question}",
+        "Question:\n{clean_question}",
+        "Pertanyaan:\n{clean_question}",
+      ));
       let system_section = sys_sections.join("\n\n");
       let user_section = user_sections.join("\n\n");
       let full_prompt = if system_section.is_empty() {
@@ -30405,7 +30807,7 @@ impl SessionManager {
             if snip.is_empty() {
               None
             } else {
-              Some(format!("- 提问: {snip}"))
+              Some(lang_fmt!(ui_lang, "- 提问: {snip}", "- Question: {snip}", "- Pertanyaan: {snip}"))
             }
           } else {
             let snip = Self::sanitize_history_assistant_text_with_limit(&m.content, 400)?;
@@ -30436,10 +30838,18 @@ impl SessionManager {
     if needs_full_sync {
       if let Some(role) = my_role {
         if is_commander_stage && is_hark {
-          sys_sections.push(format!("请侧重从「{role}」视角处理。"));
+          sys_sections.push(lang_fmt!(
+            ui_lang,
+            "请侧重从「{role}」视角处理。",
+            "Please handle this mainly from the \"{role}\" perspective.",
+            "Tolong kerjakan terutama dari sudut pandang \"{role}\".",
+          ));
         } else {
-          sys_sections.push(format!(
-            "[回答视角偏好]\n请重点从「{role}」视角进行分析与解答。"
+          sys_sections.push(lang_fmt!(
+            ui_lang,
+            "[回答视角偏好]\n请重点从「{role}」视角进行分析与解答。",
+            "[Perspective preference]\nFocus your analysis and answer on the \"{role}\" perspective.",
+            "[Sudut pandang jawaban]\nFokuskan analisis dan jawabanmu dari sudut pandang \"{role}\".",
           ));
         }
       }
@@ -30453,23 +30863,53 @@ impl SessionManager {
           Self::sanitize_shared_context_for_prompt(&group.shared_context)
         };
         if is_commander_stage && is_hark {
-          sys_sections.push(format!("参考背景：\n{ctx_snip}"));
+          sys_sections.push(lang_fmt!(
+            ui_lang,
+            "参考背景：\n{ctx_snip}",
+            "Background:\n{ctx_snip}",
+            "Latar belakang:\n{ctx_snip}",
+          ));
         } else {
-          sys_sections.push(format!("[背景资料]\n{ctx_snip}"));
+          sys_sections.push(lang_fmt!(
+            ui_lang,
+            "[背景资料]\n{ctx_snip}",
+            "[Background]\n{ctx_snip}",
+            "[Latar belakang]\n{ctx_snip}",
+          ));
         }
       }
       if !enabled_skills.is_empty() {
         let skill_lines = format_skill_lines(4000);
         if !skill_lines.is_empty() {
           if is_commander_stage && is_hark {
-            sys_sections.push(format!("输出要求：\n{}", skill_lines.join("\n")));
+            sys_sections.push(lang_fmt!(
+              ui_lang,
+              "输出要求：\n{}",
+              "Output requirements:\n{}",
+              "Ketentuan output:\n{}",
+              skill_lines.join("\n")
+            ));
           } else {
-            sys_sections.push(format!("[输出规范]\n{}", skill_lines.join("\n")));
+            sys_sections.push(lang_fmt!(
+              ui_lang,
+              "[输出规范]\n{}",
+              "[Output rules]\n{}",
+              "[Aturan output]\n{}",
+              skill_lines.join("\n")
+            ));
           }
         }
       }
     } else if has_shared_ctx || !enabled_skills.is_empty() || my_role.is_some() {
-      sys_sections.push("（请继续遵循本会话已提供的背景资料与输出规范）".to_string());
+      sys_sections.push(
+        pick_ui_text(
+          ui_lang,
+          "（请继续遵循本会话已提供的背景资料与输出规范）",
+          "(Keep following the background and output rules already given in this conversation)",
+          "(Tetap ikuti latar belakang dan aturan output yang sudah diberikan di percakapan ini)",
+        )
+        .to_string(),
+      );
     }
 
     if !is_commander_stage {
@@ -30496,11 +30936,29 @@ impl SessionManager {
       }
       if !history_lines.is_empty() && (!is_commander_stage || hop_depth == 0) {
         if is_commander_stage && is_hark {
-          user_sections.push(format!("此前讨论背景：\n{}", history_lines.join("\n")));
+          user_sections.push(lang_fmt!(
+            ui_lang,
+            "此前讨论背景：\n{}",
+            "Earlier discussion background:\n{}",
+            "Latar diskusi sebelumnya:\n{}",
+            history_lines.join("\n")
+          ));
         } else if is_hark {
-          user_sections.push(format!("此前讨论参考：\n{}", history_lines.join("\n")));
+          user_sections.push(lang_fmt!(
+            ui_lang,
+            "此前讨论参考：\n{}",
+            "Earlier discussion for reference:\n{}",
+            "Referensi diskusi sebelumnya:\n{}",
+            history_lines.join("\n")
+          ));
         } else {
-          user_sections.push(format!("[上文纪要]\n{}", history_lines.join("\n")));
+          user_sections.push(lang_fmt!(
+            ui_lang,
+            "[上文纪要]\n{}",
+            "[Earlier summary]\n{}",
+            "[Ringkasan sebelumnya]\n{}",
+            history_lines.join("\n")
+          ));
         }
       }
     }
@@ -30515,10 +30973,13 @@ impl SessionManager {
             .map(|a| format!("@{}", Self::format_disambiguated_member_mention_token(m, &a, &member_pairs)))
         })
         .collect::<Vec<_>>()
-        .join("、");
+        .join(pick_ui_text(ui_lang, "、", ", ", ", "));
       if !other_names.is_empty() {
-        user_sections.push(format!(
-          "[接力标记说明]\n如需接力给其他成员继续处理，请在回答末尾原样附上完整 @标记（可选：{other_names}，同名成员需保留括号后缀）；无需接力则不要写 @。"
+        user_sections.push(lang_fmt!(
+          ui_lang,
+          "[接力标记说明]\n如需接力给其他成员继续处理，请在回答末尾原样附上完整 @标记（可选：{other_names}，同名成员需保留括号后缀）；无需接力则不要写 @。",
+          "[Relay tag guide]\nTo hand off to another member, add their full @tag exactly as written at the end of your answer (options: {other_names}; keep the bracket suffix for members with the same name). If no handoff is needed, don't write any @.",
+          "[Panduan tag estafet]\nKalau mau diteruskan ke anggota lain, tulis @tag lengkapnya persis di akhir jawaban (pilihan: {other_names}; anggota dengan nama sama tetap pakai akhiran kurungnya). Kalau tidak perlu diteruskan, jangan tulis @ sama sekali.",
         ));
       }
     }
@@ -31847,7 +32308,7 @@ impl SessionManager {
                   let preview = Self::format_notification_preview(
                     &clean_text,
                     false,
-                    mgr.ui_english.load(Ordering::Relaxed),
+                    mgr.ui_lang(),
                   );
                   notify_info = Some((format!("Dot · {alias}"), preview));
                 }
@@ -35735,10 +36196,10 @@ impl SessionManager {
       .iter()
       .map(|g| {
         let mode = match g.workflow_mode {
-          GroupWorkflowMode::Parallel => "并发问答",
-          GroupWorkflowMode::Review => "协作评审",
-          GroupWorkflowMode::A2aRelay => "AI互传接力",
-          GroupWorkflowMode::Commander => "指挥官统筹",
+          GroupWorkflowMode::Parallel => ui_text("并发问答", "Parallel Q&A", "Tanya jawab paralel"),
+          GroupWorkflowMode::Review => ui_text("协作评审", "Collaborative review", "Review bersama"),
+          GroupWorkflowMode::A2aRelay => ui_text("AI互传接力", "AI relay", "Estafet antar-AI"),
+          GroupWorkflowMode::Commander => ui_text("指挥官统筹", "Commander-led", "Dipimpin komandan"),
         };
         (g.id.clone(), g.name.clone(), mode)
       })
@@ -35785,14 +36246,21 @@ impl SessionManager {
             .find(|g| g.name.to_ascii_lowercase().contains(&needle))
         })
         .map(|g| (g.id.clone(), g.name.clone()))
-        .ok_or_else(|| format!("未找到包含「{}」的群聊", keyword.trim()))?;
+        .ok_or_else(|| {
+          let kw = keyword.trim();
+          match current_ui_lang() {
+            UI_LANG_ZH => format!("未找到包含「{kw}」的群聊"),
+            UI_LANG_EN => format!("No group matching \"{kw}\""),
+            _ => format!("Tidak ada grup yang cocok dengan \"{kw}\""),
+          }
+        })?;
       let ch = locked
         .store
         .settings
         .im_channels
         .iter_mut()
         .find(|c| c.id == channel_id)
-        .ok_or_else(|| "未找到对应的消息通道".to_string())?;
+        .ok_or_else(|| ui_text("未找到对应的消息通道", "Message channel not found", "Saluran pesan tidak ditemukan").to_string())?;
       ch.target_kind = crate::storage::ImChannelTargetKind::Group;
       ch.target_group_id = Some(matched.0.clone());
       save_store_atomic(&locked.store_path, &locked.store)?;
@@ -35843,7 +36311,9 @@ impl SessionManager {
     let raw_kw = keyword.trim();
     let needle = raw_kw.to_ascii_lowercase();
     if needle.is_empty() {
-      return Err("请指定账号别名或平台名".to_string());
+      return Err(
+        ui_text("请指定账号别名或平台名", "Give an account alias or platform name", "Sebutkan alias akun atau nama platform").to_string(),
+      );
     }
     let (acc_key, display, snap) = {
       let mut locked = self.inner.lock().await;
@@ -35888,7 +36358,11 @@ impl SessionManager {
       let (key, display, _, _) = candidates
         .into_iter()
         .next()
-        .ok_or_else(|| format!("未找到包含「{raw_kw}」的账号"))?;
+        .ok_or_else(|| match current_ui_lang() {
+          UI_LANG_ZH => format!("未找到包含「{raw_kw}」的账号"),
+          UI_LANG_EN => format!("No account matching \"{raw_kw}\""),
+          _ => format!("Tidak ada akun yang cocok dengan \"{raw_kw}\""),
+        })?;
 
       let ch = locked
         .store
@@ -35896,7 +36370,7 @@ impl SessionManager {
         .im_channels
         .iter_mut()
         .find(|c| c.id == channel_id)
-        .ok_or_else(|| "未找到对应的消息通道".to_string())?;
+        .ok_or_else(|| ui_text("未找到对应的消息通道", "Message channel not found", "Saluran pesan tidak ditemukan").to_string())?;
       ch.target_kind = crate::storage::ImChannelTargetKind::Direct;
       ch.target_account = Some(key.clone());
       save_store_atomic(&locked.store_path, &locked.store)?;
@@ -35918,7 +36392,7 @@ impl SessionManager {
       .group_chats
       .iter()
       .find(|g| g.id == group_id)
-      .ok_or_else(|| "目标群聊不存在".to_string())?;
+      .ok_or_else(|| ui_text("目标群聊不存在", "Target group doesn't exist", "Grup tujuan tidak ada").to_string())?;
     let mut rows = Vec::with_capacity(grp.members.len());
     for (idx, mk) in grp.members.iter().enumerate() {
       let pname = if mk.provider_id.as_str() == "api" {
@@ -35962,7 +36436,7 @@ impl SessionManager {
         .group_chats
         .iter()
         .find(|g| g.id == group_id)
-        .ok_or_else(|| "目标群聊不存在".to_string())?;
+        .ok_or_else(|| ui_text("目标群聊不存在", "Target group doesn't exist", "Grup tujuan tidak ada").to_string())?;
       (grp.name.clone(), grp.max_relay_hops)
     };
     let snap = self
@@ -35970,10 +36444,10 @@ impl SessionManager {
       .await?;
     self.emit_snapshot(app, &snap);
     let label = match mode {
-      GroupWorkflowMode::Parallel => "并发问答",
-      GroupWorkflowMode::Review => "协作评审",
-      GroupWorkflowMode::A2aRelay => "AI互传接力",
-      GroupWorkflowMode::Commander => "指挥官统筹",
+      GroupWorkflowMode::Parallel => ui_text("并发问答", "Parallel Q&A", "Tanya jawab paralel"),
+      GroupWorkflowMode::Review => ui_text("协作评审", "Collaborative review", "Review bersama"),
+      GroupWorkflowMode::A2aRelay => ui_text("AI互传接力", "AI relay", "Estafet antar-AI"),
+      GroupWorkflowMode::Commander => ui_text("指挥官统筹", "Commander-led", "Dipimpin komandan"),
     };
     Ok((gname, label))
   }
@@ -35987,7 +36461,14 @@ impl SessionManager {
   ) -> Result<(String, String), String> {
     let trimmed = selector.trim();
     if trimmed.is_empty() {
-      return Err("请指定指挥官编号或名称，例如 `/commander 1`".to_string());
+      return Err(
+        ui_text(
+          "请指定指挥官编号或名称，例如 `/commander 1`",
+          "Give the commander's number or name, e.g. `/commander 1`",
+          "Sebutkan nomor atau nama komandan, contoh: `/commander 1`",
+        )
+        .to_string(),
+      );
     }
     let (gname, hops, members) = {
       let locked = self.inner.lock().await;
@@ -35996,7 +36477,7 @@ impl SessionManager {
         .group_chats
         .iter()
         .find(|g| g.id == group_id)
-        .ok_or_else(|| "目标群聊不存在".to_string())?;
+        .ok_or_else(|| ui_text("目标群聊不存在", "Target group doesn't exist", "Grup tujuan tidak ada").to_string())?;
       let mut list = Vec::with_capacity(grp.members.len());
       for (idx, mk) in grp.members.iter().enumerate() {
         let pname = resolve_provider(&mk.provider_id)
@@ -36023,7 +36504,11 @@ impl SessionManager {
           })
         })
     }
-    .ok_or_else(|| format!("群聊中未找到成员「{trimmed}」，发送 `/m` 可查看编号"))?
+    .ok_or_else(|| match current_ui_lang() {
+      UI_LANG_ZH => format!("群聊中未找到成员「{trimmed}」，发送 `/m` 可查看编号"),
+      UI_LANG_EN => format!("Member \"{trimmed}\" not found in the group. Send `/m` to see the numbers."),
+      _ => format!("Anggota \"{trimmed}\" tidak ada di grup. Kirim `/m` untuk lihat nomornya."),
+    })?
     .clone();
 
     let snap = self
@@ -36138,7 +36623,8 @@ impl SessionManager {
               .as_deref()
               .is_some_and(|s| s.starts_with("指挥汇总") || s == "综合定稿")
           }) {
-            return Ok(format!("[{speaker} · 汇总]\n{text}"));
+            let summary_tag = ui_text("汇总", "Summary", "Ringkasan");
+            return Ok(format!("[{speaker} · {summary_tag}]\n{text}"));
           }
           if finished_replies.len() == 1 {
             return Ok(finished_replies[0].2.clone());
@@ -36935,6 +37421,8 @@ mod tests {
     save_store_atomic(&store_path, &initial).unwrap();
 
     let mgr = SessionManager::new(temp_dir.clone());
+    // Tes ini memeriksa pembungkus prompt versi Mandarin.
+    mgr.set_ui_language("zh-CN");
 
     let (_, _, p1, fp1) = mgr
       .build_turn_prompt_for_member(
@@ -37070,6 +37558,8 @@ mod tests {
     let temp_dir = std::env::temp_dir().join(format!("maam-hybrid-group-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&temp_dir).unwrap();
     let mgr = SessionManager::new(temp_dir.clone());
+    // Tes ini memeriksa pembungkus prompt versi Mandarin.
+    mgr.set_ui_language("zh-CN");
 
     let api_snap = mgr
       .upsert_external_agent(
@@ -38567,6 +39057,8 @@ mod tests {
     save_store_atomic(&store_path, &initial).unwrap();
 
     let mgr = SessionManager::new(temp_dir.clone());
+    // Tes ini memeriksa pembungkus prompt versi Mandarin.
+    mgr.set_ui_language("zh-CN");
 
     let (_, _, p_delta, fp_delta) = mgr
       .build_turn_prompt_for_member(&group_id, &k_hark, 1, "a2-hark", "u2-ask", "@Hark1 请看下", None, 0)
@@ -38662,4 +39154,69 @@ mod tests {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
   }
+}
+
+// Sinaps Hub: kode bahasa UI native, ikut pilihan bahasa app (set_app_language).
+pub const UI_LANG_ZH: u8 = 0;
+pub const UI_LANG_EN: u8 = 1;
+pub const UI_LANG_ID: u8 = 2;
+
+pub fn ui_lang_code(lang: &str) -> u8 {
+  match lang {
+    "zh-CN" | "zh" => UI_LANG_ZH,
+    "en" => UI_LANG_EN,
+    _ => UI_LANG_ID,
+  }
+}
+
+// Salinan global bahasa UI untuk kode native yang tidak memegang SessionManager
+// (judul jendela, dialog, balasan saluran pesan eksternal). Diisi set_ui_language.
+static CURRENT_UI_LANG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(UI_LANG_ID);
+
+pub fn current_ui_lang() -> u8 {
+  CURRENT_UI_LANG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_current_ui_lang(lang: u8) {
+  CURRENT_UI_LANG.store(lang, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Pilih teks sesuai bahasa UI global saat ini.
+pub fn ui_text<'a>(chinese: &'a str, english: &'a str, indonesian: &'a str) -> &'a str {
+  pick_ui_text(current_ui_lang(), chinese, english, indonesian)
+}
+
+pub fn pick_ui_text<'a>(lang: u8, chinese: &'a str, english: &'a str, indonesian: &'a str) -> &'a str {
+  match lang {
+    UI_LANG_ZH => chinese,
+    UI_LANG_EN => english,
+    _ => indonesian,
+  }
+}
+
+// Sinaps Hub: preset skill grup "Jawab ringkas" (dulu "极致简洁中文"). Isi preset yang
+// belum diedit pengguna — dalam bahasa apa pun — ditukar ke bahasa app aktif saat
+// prompt dibuat, jadi bahasa jawaban AI mengikuti bahasa app (zh = perilaku lama).
+// Teks ini HARUS sama persis dengan en.ts / id.ts untuk kunci isi preset di main.ts.
+const CONCISE_SKILL_NAMES: [&str; 5] =
+  ["极致简洁中文", "简洁回答", "Concise answers", "Jawab ringkas", "Concise Simplified Chinese"];
+const CONCISE_SKILL_CONTENT_ZH: &str = "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。";
+const CONCISE_SKILL_CONTENT_EN: &str =
+  "Always reply in English; lead with the conclusion, key reasoning and an actionable plan, with no pleasantries or filler.";
+const CONCISE_SKILL_CONTENT_ID: &str = "Selalu jawab dalam bahasa Indonesia; langsung beri kesimpulan, alasan utama, dan langkah yang bisa dijalankan, tanpa basa-basi atau pengantar bertele-tele.";
+
+pub fn localize_group_skill<'a>(lang: u8, name: &'a str, content: &'a str) -> (&'a str, &'a str) {
+  let is_preset_content = [CONCISE_SKILL_CONTENT_ZH, CONCISE_SKILL_CONTENT_EN, CONCISE_SKILL_CONTENT_ID]
+    .iter()
+    .any(|c| *c == content);
+  if !is_preset_content {
+    return (name, content);
+  }
+  let localized_content = pick_ui_text(lang, CONCISE_SKILL_CONTENT_ZH, CONCISE_SKILL_CONTENT_EN, CONCISE_SKILL_CONTENT_ID);
+  let localized_name = if CONCISE_SKILL_NAMES.contains(&name) {
+    pick_ui_text(lang, "简洁回答", "Concise answers", "Jawab ringkas")
+  } else {
+    name
+  };
+  (localized_name, localized_content)
 }

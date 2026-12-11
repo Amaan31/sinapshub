@@ -1,5 +1,6 @@
 import { english } from "./locales/en";
 import { indonesian } from "./locales/id";
+import { BACKEND_GEN_EXACT, BACKEND_GEN_TEMPLATES } from "./locales/backend";
 
 export type AppLanguage = "zh-CN" | "en" | "id";
 
@@ -718,121 +719,188 @@ const BACKEND_EXACT_ID: Readonly<Record<string, string>> = {
   "拉取订阅超时，请检查网络连接或代理设置": "Ambil langganan kelamaan. Cek koneksi internet atau setelan proxy.",
 };
 
+// Pilih teks sesuai bahasa aktif (tBackend tidak dipanggil untuk zh-CN).
+function L(en: string, id: string): string {
+  return language === "id" ? id : en;
+}
+
+function phaseLabel(phase: string): string {
+  if (phase === "启动") return L("Startup", "Saat mulai");
+  return L("Resume", "Saat lanjut");
+}
+
 const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[]) => string]> = [
-  [/^(.+?)\s*·\s*每日$/, (_, p) => `${tBackend(p)} · Daily`],
-  [/^(.+?)\s*·\s*每月$/, (_, p) => `${tBackend(p)} · Monthly`],
-  [/^(?:已使用|已用)\s*(\d+(?:\.\d+)?)%$/, (_, pct) => `Used ${pct}%`],
-  [/^已用\s*(.+?)\s*\/\s*(.+)$/, (_, u, total) => `Used ${u} / ${total}`],
-  [/^(\d+(?:\.\d+)?)%（剩余\s*(.+?)）$/, (_, pct, rem) => `${pct}% (${rem} left)`],
-  [/^剩余\s*(\d+(?:\.\d+)?)%$/, (_, pct) => `${pct}% left`],
-  [/^剩余(?:额度)?\s*(.+)$/, (_, rem) => `${rem} left`],
-  [/^余\s*(.+?)\s*积分$/, (_, rem) => `${rem} credits left`],
-  [/^余\s*(.+)$/, (_, rem) => `${rem} left`],
-  [/^(.+?)\s*积分$/, (_, n) => `${n} credits`],
-  [/^Credits 余额\s*(.+)$/, (_, bal) => `Credits: ${bal}`],
+  [/^(.+?)\s*·\s*每日$/, (_, p) => L(`${tBackend(p)} · Daily`, `${tBackend(p)} · Harian`)],
+  [/^(.+?)\s*·\s*每月$/, (_, p) => L(`${tBackend(p)} · Monthly`, `${tBackend(p)} · Bulanan`)],
+  [/^(?:已使用|已用)\s*(\d+(?:\.\d+)?)%$/, (_, pct) => L(`Used ${pct}%`, `Terpakai ${pct}%`)],
+  [/^已用\s*(.+?)\s*\/\s*(.+)$/, (_, u, total) => L(`Used ${u} / ${total}`, `Terpakai ${u} / ${total}`)],
+  [/^(\d+(?:\.\d+)?)%（剩余\s*(.+?)）$/, (_, pct, rem) => L(`${pct}% (${rem} left)`, `${pct}% (sisa ${rem})`)],
+  [/^剩余\s*(\d+(?:\.\d+)?)%$/, (_, pct) => L(`${pct}% left`, `Sisa ${pct}%`)],
+  [/^剩余(?:额度)?\s*(.+)$/, (_, rem) => L(`${rem} left`, `Sisa ${rem}`)],
+  [/^余\s*(.+?)\s*积分$/, (_, rem) => L(`${rem} credits left`, `Sisa ${rem} kredit`)],
+  [/^余\s*(.+)$/, (_, rem) => L(`${rem} left`, `Sisa ${rem}`)],
+  [/^(.+?)\s*积分$/, (_, n) => L(`${n} credits`, `${n} kredit`)],
+  [/^Credits 余额\s*(.+)$/, (_, bal) => L(`Credits: ${bal}`, `Kredit: ${bal}`)],
   [/^当前\s*(.+?)\s*\/\s*(.+)$/, (_, cur, max) => `${cur} / ${max}`],
-  [/^今天\s*(.+?)\s*重置$/, (_, tm) => `Resets today ${tm}`],
-  [/^明天\s*(.+?)\s*重置$/, (_, tm) => `Resets tomorrow ${tm}`],
-  [/^(?:将在\s*)?(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*([0-9:]+))?\s*重置$/, (_, y, m, d, tm) => (tm ? `Resets ${y}-${m}-${d} ${tm}` : `Resets ${y}-${m}-${d}`)],
-  [/^(?:将在\s*)?(\d{1,2})月(\d{1,2})日(?:\s*([0-9:]+))?\s*重置$/, (_, m, d, tm) => (tm ? `Resets ${m}/${d} ${tm}` : `Resets ${m}/${d}`)],
-  [/^(?:每周限额将在|周限额重置时间[:：]?|将在)\s*(.+?)\s*重置$/, (_, val) => `Resets ${val}`],
-  [/^(?:每周限额将在|周限额重置时间[:：]?|将在)\s*(.+)$/, (_, val) => `Resets ${val}`],
-  [/^约\s*(\d+)\s*天后重置$/, (_, d) => `Resets in ~${d}d`],
-  [/^约\s*(\d+)\s*小时\s*(\d+)\s*分\s*后重置$/, (_, h, m) => `Resets in ~${h}h ${m}m`],
-  [/^约\s*(\d+)\s*小时后重置$/, (_, h) => `Resets in ~${h}h`],
-  [/^约\s*(\d+)\s*分钟后重置$/, (_, m) => `Resets in ~${m}m`],
-  [/^(.+?)\s*重置$/, (_, tm) => `Resets ${tm}`],
-  [/^周期[:：]\s*(.+)$/, (_, period) => `Period: ${period}`],
-  [/^有效期至\s*(.+)$/, (_, d) => `Valid until ${d}`],
-  [/^(.+?)额度$/, (_, name) => `${tBackend(name)} quota`],
-  [/^已开启自动同步（每\s*(\d+)\s*分钟\s*\/\s*登录变更即时触发）$/, (_, mins) => `Auto sync on (every ${mins} min / instant on sign-in)`],
-  [/^已开启自动同步（每\s*(\d+)\s*分钟）$/, (_, mins) => `Auto sync on (every ${mins} min)`],
-  [/^(启动|恢复)检查：本地已是最新$/, (_, phase) => `${phase === "启动" ? "Startup" : "Resume"} check: up to date`],
+  [/^今天\s*(.+?)\s*重置$/, (_, tm) => L(`Resets today ${tm}`, `Reset hari ini ${tm}`)],
+  [/^明天\s*(.+?)\s*重置$/, (_, tm) => L(`Resets tomorrow ${tm}`, `Reset besok ${tm}`)],
+  [
+    /^(?:将在\s*)?(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*([0-9:]+))?\s*重置$/,
+    (_, y, m, d, tm) =>
+      tm ? L(`Resets ${y}-${m}-${d} ${tm}`, `Reset ${d}/${m}/${y} ${tm}`) : L(`Resets ${y}-${m}-${d}`, `Reset ${d}/${m}/${y}`),
+  ],
+  [
+    /^(?:将在\s*)?(\d{1,2})月(\d{1,2})日(?:\s*([0-9:]+))?\s*重置$/,
+    (_, m, d, tm) => (tm ? L(`Resets ${m}/${d} ${tm}`, `Reset ${d}/${m} ${tm}`) : L(`Resets ${m}/${d}`, `Reset ${d}/${m}`)),
+  ],
+  [/^(?:每周限额将在|周限额重置时间[:：]?|将在)\s*(.+?)\s*重置$/, (_, val) => L(`Resets ${val}`, `Reset ${val}`)],
+  [/^(?:每周限额将在|周限额重置时间[:：]?|将在)\s*(.+)$/, (_, val) => L(`Resets ${val}`, `Reset ${val}`)],
+  [/^约\s*(\d+)\s*天后重置$/, (_, d) => L(`Resets in ~${d}d`, `Reset dalam ~${d} hr`)],
+  [/^约\s*(\d+)\s*小时\s*(\d+)\s*分\s*后重置$/, (_, h, m) => L(`Resets in ~${h}h ${m}m`, `Reset dalam ~${h} j ${m} mnt`)],
+  [/^约\s*(\d+)\s*小时后重置$/, (_, h) => L(`Resets in ~${h}h`, `Reset dalam ~${h} jam`)],
+  [/^约\s*(\d+)\s*分钟后重置$/, (_, m) => L(`Resets in ~${m}m`, `Reset dalam ~${m} mnt`)],
+  [/^(.+?)\s*重置$/, (_, tm) => L(`Resets ${tm}`, `Reset ${tm}`)],
+  [/^周期[:：]\s*(.+)$/, (_, period) => L(`Period: ${period}`, `Periode: ${period}`)],
+  [/^有效期至\s*(.+)$/, (_, d) => L(`Valid until ${d}`, `Berlaku sampai ${d}`)],
+  [/^(.+?)额度$/, (_, name) => L(`${tBackend(name)} quota`, `Kuota ${tBackend(name)}`)],
+  [
+    /^已开启自动同步（每\s*(\d+)\s*分钟\s*\/\s*登录变更即时触发）$/,
+    (_, mins) =>
+      L(`Auto sync on (every ${mins} min / instant on sign-in)`, `Sinkron otomatis aktif (tiap ${mins} menit / langsung saat login berubah)`),
+  ],
+  [/^已开启自动同步（每\s*(\d+)\s*分钟）$/, (_, mins) => L(`Auto sync on (every ${mins} min)`, `Sinkron otomatis aktif (tiap ${mins} menit)`)],
+  [/^(启动|恢复)检查：本地已是最新$/, (_, phase) => L(`${phaseLabel(phase)} check: up to date`, `Cek ${phaseLabel(phase).toLowerCase()}: data lokal sudah terbaru`)],
   [
     /^(启动|恢复)已自动合并（新增\s*(\d+)\s*\/\s*更新\s*(\d+)\s*账号(?:\s*\/\s*同步\s*(\d+)\s*登录态)?）$/,
     (_, phase, a, u, c) =>
-      `${phase === "启动" ? "Startup" : "Resume"} auto-merged (+${a} added, ${u} updated${c ? `, ${c} sessions` : ""})`,
+      L(
+        `${phaseLabel(phase)} auto-merged (+${a} added, ${u} updated${c ? `, ${c} sessions` : ""})`,
+        `${phaseLabel(phase)}: digabung otomatis (+${a} akun baru, ${u} diperbarui${c ? `, ${c} sesi login` : ""})`
+      ),
   ],
-  [/^已注册并登录自建账号\s+(.+)$/, (_, u) => `Registered and signed in as ${u}`],
-  [/^已登录自建账号\s+(.+)$/, (_, u) => `Signed in as ${u}`],
-  [/^已同步\s*(\d+)\s*条最新消息与变更$/, (_, n) => `Synced ${n} new message(s) and update(s)`],
-  [/^自建同步连接成功，云端已有快照（版本\s*#(\d+)）$/, (_, rev) => `Self-hosted sync connected; remote snapshot found (v${rev})`],
-  [/^Muse VM 状态异常 \(([^)]+)\)，回退 WebView$/, (_, s) => `Muse VM abnormal state (${s}); fell back to WebView`],
-  [/^(启动|恢复)自动拉取跳过：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-pull skipped: ${tBackend(reason)}`],
-  [/^(启动|恢复)自动合并失败：(.*)$/, (_, phase, reason) => `${phase === "启动" ? "Startup" : "Resume"} auto-merge failed: ${tBackend(reason)}`],
+  [/^已注册并登录自建账号\s+(.+)$/, (_, u) => L(`Registered and signed in as ${u}`, `Terdaftar dan masuk sebagai ${u}`)],
+  [/^已登录自建账号\s+(.+)$/, (_, u) => L(`Signed in as ${u}`, `Masuk sebagai ${u}`)],
+  [/^已同步\s*(\d+)\s*条最新消息与变更$/, (_, n) => L(`Synced ${n} new message(s) and update(s)`, `${n} pesan & perubahan baru disinkronkan`)],
+  [
+    /^自建同步连接成功，云端已有快照（版本\s*#(\d+)）$/,
+    (_, rev) => L(`Self-hosted sync connected; remote snapshot found (v${rev})`, `Sinkron mandiri terhubung; snapshot di cloud ditemukan (v${rev})`),
+  ],
+  [
+    /^Muse VM 状态异常 \(([^)]+)\)，回退 WebView$/,
+    (_, s) => L(`Muse VM abnormal state (${s}); fell back to WebView`, `Status Muse VM tidak normal (${s}); kembali ke WebView`),
+  ],
+  [
+    /^(启动|恢复)自动拉取跳过：(.*)$/,
+    (_, phase, reason) => L(`${phaseLabel(phase)} auto-pull skipped: ${tBackend(reason)}`, `${phaseLabel(phase)}: ambil otomatis dilewati: ${tBackend(reason)}`),
+  ],
+  [
+    /^(启动|恢复)自动合并失败：(.*)$/,
+    (_, phase, reason) => L(`${phaseLabel(phase)} auto-merge failed: ${tBackend(reason)}`, `${phaseLabel(phase)}: gabung otomatis gagal: ${tBackend(reason)}`),
+  ],
   [
     /^同步完成：新增\s*(\d+)\s*个账号，更新\s*(\d+)\s*个账号，写入\s*(\d+)\s*个账号登录态(?:，合并\s*(\d+)\s*个代理池)?(?:，代理池启动失败（(.*?)）)?(?:，(\d+)\s*个账号登录态写入失败（(.*)）)?$/,
     (_, a, u, c, pools, proxyErr, failCnt, failErr) =>
-      `Synced: +${a} added, ${u} updated, ${c} sessions written${pools ? `, ${pools} proxy pools merged` : ""}${proxyErr ? `, proxy pool start failed (${tBackend(proxyErr)})` : ""}${failCnt ? `, ${failCnt} failed (${tBackend(failErr || "")})` : ""}`,
+      L(
+        `Synced: +${a} added, ${u} updated, ${c} sessions written${pools ? `, ${pools} proxy pools merged` : ""}${proxyErr ? `, proxy pool start failed (${tBackend(proxyErr)})` : ""}${failCnt ? `, ${failCnt} failed (${tBackend(failErr || "")})` : ""}`,
+        `Sinkron selesai: +${a} akun baru, ${u} diperbarui, ${c} sesi login ditulis${pools ? `, ${pools} kumpulan proxy digabung` : ""}${proxyErr ? `, kumpulan proxy gagal dijalankan (${tBackend(proxyErr)})` : ""}${failCnt ? `, ${failCnt} sesi gagal ditulis (${tBackend(failErr || "")})` : ""}`
+      ),
   ],
   [/^自动(上传|加密|解密|同步打包)失败：(.*)$/, (_, kind, reason) => {
-    const map: Record<string, string> = { "上传": "upload", "加密": "encryption", "解密": "decryption", "同步打包": "packaging" };
-    return `Auto-${map[kind] ?? "sync"} failed: ${tBackend(reason)}`;
+    const mapEn: Record<string, string> = { "上传": "upload", "加密": "encryption", "解密": "decryption", "同步打包": "packaging" };
+    const mapId: Record<string, string> = { "上传": "Unggah", "加密": "Enkripsi", "解密": "Dekripsi", "同步打包": "Pengemasan sinkron" };
+    return L(`Auto-${mapEn[kind] ?? "sync"} failed: ${tBackend(reason)}`, `${mapId[kind] ?? "Sinkron"} otomatis gagal: ${tBackend(reason)}`);
   }],
-  [/^已同步 Cue Agent\/角色列表（共\s*(\d+)\s*个）$/, (_, count) => `Synced Cue roles (${count} total)`],
-  [/^已为「(.+?)」开启原生轻量单聊，已释放网页视图$/, (_, alias) => `Enabled lightweight chat for "${alias}" and released webview`],
-  [/^已将「(.+?)」切换回网页端模式$/, (_, alias) => `Switched "${alias}" back to web view`],
-  [/^已为「(.+?)」刷新代理会话 IP$/, (_, alias) => `Rotated proxy session IP for "${alias}"`],
-  [/^已切换 Cue 角色：(.+)$/, (_, name) => `Switched Cue role: ${name}`],
-  [/^已切换到话题：(.+)$/, (_, title) => `Switched topic: ${title}`],
-  [/^已归档并开启新的\s*(.+?)\s*对话$/, (_, name) => `Archived and started a new ${tBackend(name)} chat`],
-  [/^已添加自定义隔离站点「(.+?)」$/, (_, name) => `Added custom site "${name}"`],
-  [/^已删除自定义站点「(.+?)」$/, (_, name) => `Deleted custom site "${name}"`],
-  [/^已导出对话记录至下载目录：(.+)$/, (_, file) => `Exported chat to Downloads: ${file}`],
-  [/^已导出抓包诊断（(\d+)\s*条请求\/帧，(\d+)\s*条脚本线索）：(.+)$/, (_, r, s, p) => `Exported diagnostics (${r} requests/frames, ${s} script hints): ${p}`],
-  [/^Cloudflare 槽位 \[(.+?)\] 连接成功，已检测到云端备份$/, (_, slot) => `Connected to Cloudflare slot [${slot}]; remote backup found`],
-  [/^Cloudflare 槽位 \[(.+?)\] 可用（尚无数据，上传后将自动绑定此口令）$/, (_, slot) => `Cloudflare slot [${slot}] ready (empty; first upload binds this token)`],
-  [/^GitHub Gist 连接成功，已检测到文件\s*(.+)$/, (_, file) => `Connected to GitHub Gist; found file ${file}`],
-  [/^GitHub Gist 连接成功（尚未包含\s*(.+?)，上传后将写入）$/, (_, file) => `Connected to GitHub Gist (${file} not found yet; will create on upload)`],
-  [/^GitHub Token 验证通过（(.+?)），首次上传将自动创建私有 Gist$/, (_, login) => `GitHub Token verified (${login}); first upload will create a private Gist`],
+  [/^已同步 Cue Agent\/角色列表（共\s*(\d+)\s*个）$/, (_, count) => L(`Synced Cue roles (${count} total)`, `Daftar agen/peran Cue disinkronkan (${count} total)`)],
+  [
+    /^已为「(.+?)」开启原生轻量单聊，已释放网页视图$/,
+    (_, alias) => L(`Enabled lightweight chat for "${alias}" and released webview`, `Chat ringan native untuk "${alias}" aktif, tampilan web dilepas`),
+  ],
+  [/^已将「(.+?)」切换回网页端模式$/, (_, alias) => L(`Switched "${alias}" back to web view`, `"${alias}" dikembalikan ke mode web`)],
+  [/^已为「(.+?)」刷新代理会话 IP$/, (_, alias) => L(`Rotated proxy session IP for "${alias}"`, `IP sesi proxy untuk "${alias}" diganti`)],
+  [/^已切换 Cue 角色：(.+)$/, (_, name) => L(`Switched Cue role: ${name}`, `Peran Cue diganti: ${name}`)],
+  [/^已切换到话题：(.+)$/, (_, title) => L(`Switched topic: ${title}`, `Pindah ke topik: ${title}`)],
+  [/^已归档并开启新的\s*(.+?)\s*对话$/, (_, name) => L(`Archived and started a new ${tBackend(name)} chat`, `Diarsipkan, chat ${tBackend(name)} baru dimulai`)],
+  [/^已添加自定义隔离站点「(.+?)」$/, (_, name) => L(`Added custom site "${name}"`, `Situs kustom "${name}" ditambahkan`)],
+  [/^已删除自定义站点「(.+?)」$/, (_, name) => L(`Deleted custom site "${name}"`, `Situs kustom "${name}" dihapus`)],
+  [/^已导出对话记录至下载目录：(.+)$/, (_, file) => L(`Exported chat to Downloads: ${file}`, `Riwayat chat diekspor ke folder Unduhan: ${file}`)],
+  [
+    /^已导出抓包诊断（(\d+)\s*条请求\/帧，(\d+)\s*条脚本线索）：(.+)$/,
+    (_, r, s, p) => L(`Exported diagnostics (${r} requests/frames, ${s} script hints): ${p}`, `Diagnostik diekspor (${r} request/frame, ${s} petunjuk skrip): ${p}`),
+  ],
+  [
+    /^Cloudflare 槽位 \[(.+?)\] 连接成功，已检测到云端备份$/,
+    (_, slot) => L(`Connected to Cloudflare slot [${slot}]; remote backup found`, `Terhubung ke slot Cloudflare [${slot}]; backup di cloud ditemukan`),
+  ],
+  [
+    /^Cloudflare 槽位 \[(.+?)\] 可用（尚无数据，上传后将自动绑定此口令）$/,
+    (_, slot) =>
+      L(`Cloudflare slot [${slot}] ready (empty; first upload binds this token)`, `Slot Cloudflare [${slot}] siap (masih kosong; unggahan pertama mengikat token ini)`),
+  ],
+  [/^GitHub Gist 连接成功，已检测到文件\s*(.+)$/, (_, file) => L(`Connected to GitHub Gist; found file ${file}`, `Terhubung ke GitHub Gist; file ${file} ditemukan`)],
+  [
+    /^GitHub Gist 连接成功（尚未包含\s*(.+?)，上传后将写入）$/,
+    (_, file) => L(`Connected to GitHub Gist (${file} not found yet; will create on upload)`, `Terhubung ke GitHub Gist (${file} belum ada; dibuat saat unggah)`),
+  ],
+  [
+    /^GitHub Token 验证通过（(.+?)），首次上传将自动创建私有 Gist$/,
+    (_, login) =>
+      L(`GitHub Token verified (${login}); first upload will create a private Gist`, `Token GitHub valid (${login}); unggahan pertama akan membuat Gist privat`),
+  ],
   [/^(打开独立会话页面失败|连接云同步服务失败|页面加载失败|OpenAI 授权失败|拉起系统浏览器完成 Google 授权失败|拉起系统浏览器失败|Hark 授权失败|写入 Cookie 失败|读取账号 Cookie 失败|访问 Windows WebView2 失败|提交账号记录写盘失败|下载更新包失败|网络请求失败|拉取交流群配置失败|加密上传失败|上传到 Cloudflare 槽位失败|上传到 GitHub Gist 失败|上传到 HTTP 端点失败|从 GitHub Gist 拉取失败|从 Cloudflare 槽位拉取失败|从 HTTP 端点拉取失败|构造 WS 请求失败|连接实时同步通道失败|创建媒体缓存目录失败|写入下载媒体失败|序列化增量事件失败|编码增量事件失败|编码加密附件失败|Muse lease-vm 失败|无法创建临时下载目录|代理配置未就绪)[:：]?\s*(.*)$/, (_, prefix, rest) => {
-    const labelMap: Record<string, string> = {
-      "打开独立会话页面失败": "Failed to open session",
-      "连接云同步服务失败": "Cloud sync connection failed",
-      "页面加载失败": "Page load failed",
-      "OpenAI 授权失败": "OpenAI auth failed",
-      "拉起系统浏览器完成 Google 授权失败": "Failed to open system browser for Google sign-in",
-      "拉起系统浏览器失败": "Failed to open system browser",
-      "Hark 授权失败": "Hark authorization failed",
-      "写入 Cookie 失败": "Failed to write cookies",
-      "读取账号 Cookie 失败": "Failed to read account cookies",
-      "访问 Windows WebView2 失败": "Failed to access Windows WebView2",
-      "提交账号记录写盘失败": "Failed to save account record",
-      "下载更新包失败": "Failed to download update",
-      "网络请求失败": "Network request failed",
-      "拉取交流群配置失败": "Failed to fetch community info",
-      "加密上传失败": "Encrypted upload failed",
-      "上传到 Cloudflare 槽位失败": "Cloudflare upload failed",
-      "上传到 GitHub Gist 失败": "GitHub Gist upload failed",
-      "上传到 HTTP 端点失败": "HTTP endpoint upload failed",
-      "从 GitHub Gist 拉取失败": "GitHub Gist pull failed",
-      "从 Cloudflare 槽位拉取失败": "Cloudflare pull failed",
-      "从 HTTP 端点拉取失败": "HTTP endpoint pull failed",
-      "构造 WS 请求失败": "Failed to build WebSocket request",
-      "连接实时同步通道失败": "Failed to connect realtime sync channel",
-      "创建媒体缓存目录失败": "Failed to create media cache directory",
-      "写入下载媒体失败": "Failed to write downloaded media",
-      "序列化增量事件失败": "Failed to serialize incremental event",
-      "编码增量事件失败": "Failed to encode incremental event",
-      "编码加密附件失败": "Failed to encode encrypted attachment",
-      "Muse lease-vm 失败": "Muse lease-vm failed",
-      "无法创建临时下载目录": "Failed to create temporary download directory",
-      "代理配置未就绪": "Proxy configuration is not ready",
+    const labelMap: Record<string, readonly [string, string]> = {
+      "打开独立会话页面失败": ["Failed to open session", "Gagal membuka sesi"],
+      "连接云同步服务失败": ["Cloud sync connection failed", "Gagal terhubung ke layanan sinkron cloud"],
+      "页面加载失败": ["Page load failed", "Halaman gagal dimuat"],
+      "OpenAI 授权失败": ["OpenAI auth failed", "Izin OpenAI gagal"],
+      "拉起系统浏览器完成 Google 授权失败": ["Failed to open system browser for Google sign-in", "Gagal membuka browser sistem untuk login Google"],
+      "拉起系统浏览器失败": ["Failed to open system browser", "Gagal membuka browser sistem"],
+      "Hark 授权失败": ["Hark authorization failed", "Izin Hark gagal"],
+      "写入 Cookie 失败": ["Failed to write cookies", "Gagal menulis cookie"],
+      "读取账号 Cookie 失败": ["Failed to read account cookies", "Gagal membaca cookie akun"],
+      "访问 Windows WebView2 失败": ["Failed to access Windows WebView2", "Gagal mengakses Windows WebView2"],
+      "提交账号记录写盘失败": ["Failed to save account record", "Gagal menyimpan data akun"],
+      "下载更新包失败": ["Failed to download update", "Gagal mengunduh pembaruan"],
+      "网络请求失败": ["Network request failed", "Permintaan jaringan gagal"],
+      "拉取交流群配置失败": ["Failed to fetch community info", "Gagal mengambil info komunitas"],
+      "加密上传失败": ["Encrypted upload failed", "Unggah terenkripsi gagal"],
+      "上传到 Cloudflare 槽位失败": ["Cloudflare upload failed", "Unggah ke Cloudflare gagal"],
+      "上传到 GitHub Gist 失败": ["GitHub Gist upload failed", "Unggah ke GitHub Gist gagal"],
+      "上传到 HTTP 端点失败": ["HTTP endpoint upload failed", "Unggah ke endpoint HTTP gagal"],
+      "从 GitHub Gist 拉取失败": ["GitHub Gist pull failed", "Ambil dari GitHub Gist gagal"],
+      "从 Cloudflare 槽位拉取失败": ["Cloudflare pull failed", "Ambil dari Cloudflare gagal"],
+      "从 HTTP 端点拉取失败": ["HTTP endpoint pull failed", "Ambil dari endpoint HTTP gagal"],
+      "构造 WS 请求失败": ["Failed to build WebSocket request", "Gagal menyusun request WebSocket"],
+      "连接实时同步通道失败": ["Failed to connect realtime sync channel", "Gagal terhubung ke kanal sinkron real-time"],
+      "创建媒体缓存目录失败": ["Failed to create media cache directory", "Gagal membuat folder cache media"],
+      "写入下载媒体失败": ["Failed to write downloaded media", "Gagal menulis media unduhan"],
+      "序列化增量事件失败": ["Failed to serialize incremental event", "Gagal menyerialkan event perubahan"],
+      "编码增量事件失败": ["Failed to encode incremental event", "Gagal mengodekan event perubahan"],
+      "编码加密附件失败": ["Failed to encode encrypted attachment", "Gagal mengodekan lampiran terenkripsi"],
+      "Muse lease-vm 失败": ["Muse lease-vm failed", "Muse lease-vm gagal"],
+      "无法创建临时下载目录": ["Failed to create temporary download directory", "Gagal membuat folder unduhan sementara"],
+      "代理配置未就绪": ["Proxy configuration is not ready", "Konfigurasi proxy belum siap"],
     };
-    const head = labelMap[prefix] ?? "Operation failed";
+    const pair = labelMap[prefix];
+    const head = pair ? L(pair[0], pair[1]) : L("Operation failed", "Operasi gagal");
     return rest ? `${head}: ${tBackend(rest)}` : head;
   }],
-  [/^(?:ChatGPT|Cue) 登录已失效 \(HTTP (\d+)\)$/, (_, code) => `Sign-in expired (HTTP ${code})`],
-  [/^小豆(?:会话|登录态)已失效\s*\(([^)]+)\)$/, (_, code) => `Xiaodou session expired (${code})`],
+  [/^(?:ChatGPT|Cue) 登录已失效 \(HTTP (\d+)\)$/, (_, code) => L(`Sign-in expired (HTTP ${code})`, `Login kedaluwarsa (HTTP ${code})`)],
+  [/^小豆(?:会话|登录态)已失效\s*\(([^)]+)\)$/, (_, code) => L(`Xiaodou session expired (${code})`, `Sesi Xiaodou kedaluwarsa (${code})`)],
   [/^(.+?)（HTTP\s*(\d+)）$/, (_, msg, code) => `${tBackend(msg)} (HTTP ${code})`],
   [/^(.+?)\s*\(HTTP\s*(\d+)\)$/, (_, msg, code) => `${tBackend(msg)} (HTTP ${code})`],
-  [/^解析上传附件「(.+?)」失败[:：]\s*(.*)$/, (_, name, err) => `Failed to parse attachment "${name}": ${tBackend(err)}`],
-  [/^缓存上传附件「(.+?)」失败[:：]\s*(.*)$/, (_, name, err) => `Failed to cache attachment "${name}": ${tBackend(err)}`],
-  [/^读取缓存媒体失败[:：]\s*(.*)$/, (_, err) => `Failed to read cached media: ${tBackend(err)}`],
-  [/^保存文件失败[:：]\s*(.*)$/, (_, err) => `Failed to save file: ${tBackend(err)}`],
-  [/^指挥派单\s*·\s*R(\d+)$/, (_, r) => `Commander Dispatch · R${r}`],
-  [/^已将\s*(\d+)\s*个账号切换为原生轻量模式$/, (_, n) => `Switched ${n} accounts to native lightweight mode`],
-  [/^已将\s*(\d+)\s*个账号切回网页端模式$/, (_, n) => `Switched ${n} accounts back to web view mode`],
+  [
+    /^解析上传附件「(.+?)」失败[:：]\s*(.*)$/,
+    (_, name, err) => L(`Failed to parse attachment "${name}": ${tBackend(err)}`, `Gagal membaca lampiran "${name}": ${tBackend(err)}`),
+  ],
+  [
+    /^缓存上传附件「(.+?)」失败[:：]\s*(.*)$/,
+    (_, name, err) => L(`Failed to cache attachment "${name}": ${tBackend(err)}`, `Gagal menyimpan cache lampiran "${name}": ${tBackend(err)}`),
+  ],
+  [/^读取缓存媒体失败[:：]\s*(.*)$/, (_, err) => L(`Failed to read cached media: ${tBackend(err)}`, `Gagal membaca cache media: ${tBackend(err)}`)],
+  [/^保存文件失败[:：]\s*(.*)$/, (_, err) => L(`Failed to save file: ${tBackend(err)}`, `Gagal menyimpan file: ${tBackend(err)}`)],
+  [/^指挥派单\s*·\s*R(\d+)$/, (_, r) => L(`Commander Dispatch · R${r}`, `Pembagian Tugas Komandan · R${r}`)],
+  [/^已将\s*(\d+)\s*个账号切换为原生轻量模式$/, (_, n) => L(`Switched ${n} accounts to native lightweight mode`, `${n} akun dipindah ke mode ringan native`)],
+  [/^已将\s*(\d+)\s*个账号切回网页端模式$/, (_, n) => L(`Switched ${n} accounts back to web view mode`, `${n} akun dikembalikan ke mode web`)],
 ];
 
 export function tBackend(source: string): string {
@@ -850,6 +918,10 @@ export function tBackend(source: string): string {
   if (Object.hasOwn(BACKEND_EXACT_EN, trimmed)) {
     return BACKEND_EXACT_EN[trimmed];
   }
+  const generated = translateGenerated(trimmed);
+  if (generated !== undefined) {
+    return generated;
+  }
   for (const [re, formatter] of BACKEND_PATTERN_RULES) {
     const match = trimmed.match(re);
     if (match) {
@@ -858,6 +930,76 @@ export function tBackend(source: string): string {
   }
   return source;
 }
+
+// --- Kamus hasil generator (src/locales/backend.ts) ---------------------------------
+// Kunci = literal Mandarin asli dari kode Rust; {0},{1},.. = bagian dinamis.
+type GenTemplate = { prefix: string; re: RegExp; en: string; id: string; tailIsLast: boolean };
+let genExactMap: Map<string, readonly [string, string]> | null = null;
+let genTemplates: GenTemplate[] | null = null;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildGenTables(): void {
+  genExactMap = new Map();
+  for (const [zh, en, id] of BACKEND_GEN_EXACT) genExactMap.set(zh, [en, id]);
+  genTemplates = [];
+  for (const [zh, en, id] of BACKEND_GEN_TEMPLATES) {
+    const parts = zh.split(/\{\d+\}/);
+    const count = parts.length - 1;
+    let pattern = "^";
+    parts.forEach((lit, i) => {
+      pattern += escapeRegExp(lit);
+      if (i < count) pattern += i === count - 1 && parts[count] === "" ? "([\\s\\S]*)" : "([\\s\\S]*?)";
+    });
+    pattern += "$";
+    genTemplates.push({ prefix: parts[0], re: new RegExp(pattern), en, id, tailIsLast: parts[count] === "" });
+  }
+}
+
+function fillTemplate(template: string, values: string[]): string {
+  return template.replace(/\{(\d+)\}/g, (whole, n) => {
+    const v = values[Number(n)];
+    return v === undefined ? whole : v;
+  });
+}
+
+function translateGenerated(text: string): string | undefined {
+  if (!genExactMap || !genTemplates) buildGenTables();
+  const exact = genExactMap!.get(text);
+  if (exact) return L(exact[0], exact[1]);
+  for (const tpl of genTemplates!) {
+    if (tpl.prefix && !text.startsWith(tpl.prefix)) continue;
+    const m = tpl.re.exec(text);
+    if (!m) continue;
+    const values = m.slice(1);
+    // Detail di ujung (biasanya sub-error {e}) ikut diterjemahkan kalau dikenal;
+    // nilai di tengah (nama akun, path, angka) dibiarkan apa adanya.
+    if (tpl.tailIsLast && values.length > 0) {
+      const tail = values[values.length - 1];
+      const lead = tail.match(/^\s*/)![0];
+      let translated = tBackend(tail.slice(lead.length));
+      // Kurung lebar Mandarin "（" tidak pakai spasi; versi Latin "(" perlu spasi di depannya.
+      if (!lead && translated.startsWith("(") && tail.startsWith("（")) translated = " " + translated;
+      values[values.length - 1] = lead + translated;
+    }
+    // Kata awalan dari Rust (mis. "{prefix}检查…" dengan prefix 启动/恢复) ikut diterjemahkan.
+    const out = L(tpl.en, tpl.id);
+    if (values.length > 0 && out.startsWith("{0}")) {
+      const lead = GEN_LEAD_WORDS[values[0]];
+      if (lead) values[0] = L(lead[0], lead[1]);
+    }
+    return fillTemplate(out, values);
+  }
+  return undefined;
+}
+
+// Awalan pendek yang diisi Rust di posisi {0} (session_manager: sinkron WebDAV saat mulai/dibuka lagi).
+const GEN_LEAD_WORDS: Record<string, [string, string]> = {
+  "启动": ["On startup · ", "Saat mulai · "],
+  "恢复": ["On resume · ", "Saat dibuka lagi · "],
+};
 
 export function tError(err: unknown): string {
   return tBackend(String(err));

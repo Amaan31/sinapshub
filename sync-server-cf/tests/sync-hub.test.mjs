@@ -411,3 +411,20 @@ test("login reuses requested deviceId and cleans offline duplicate same-platform
   const devs = await (await req("GET", "/v1/auth/devices", { token: relogin.accessToken })).json();
   assert.equal(devs.devices.length, 4);
 });
+
+test("Sinaps hardening: token in query rejected, login brute force throttled", async () => {
+  const { req } = createMockHarness();
+  const reg = await req("POST", "/v1/auth/register", { json: { username: "owner", password: "password123" } });
+  assert.equal(reg.status, 200);
+  const token = (await reg.json()).accessToken;
+
+  assert.equal((await req("GET", "/v1/auth/devices", { token })).status, 200);
+  assert.equal((await req("GET", `/v1/auth/devices?token=${encodeURIComponent(token)}`)).status, 401);
+
+  for (let i = 0; i < 10; i += 1) {
+    const bad = await req("POST", "/v1/auth/login", { json: { username: "owner", password: "wrong-pass" } });
+    assert.equal(bad.status, 401);
+  }
+  const blocked = await req("POST", "/v1/auth/login", { json: { username: "owner", password: "password123" } });
+  assert.equal(blocked.status, 429);
+});

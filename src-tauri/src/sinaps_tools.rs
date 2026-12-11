@@ -24,6 +24,10 @@ const ALLOWED_HOSTS: &[&str] = &[
   "api.x.ai",
 ];
 
+/// Server Kantor milik pengguna sendiri (Supabase + Worker cermin di akun Cloudflare terpisah).
+/// Hanya subdomain: "supabase.co" / "workers.dev" polos tidak diizinkan.
+const ALLOWED_HOST_SUFFIXES: &[&str] = &[".supabase.co", ".workers.dev"];
+
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -52,7 +56,13 @@ pub fn host_allowed(url: &str) -> bool {
     return false;
   }
   match parsed.host_str() {
-    Some(h) => ALLOWED_HOSTS.iter().any(|a| a.eq_ignore_ascii_case(h)),
+    Some(h) => {
+      let h = h.to_ascii_lowercase();
+      ALLOWED_HOSTS.iter().any(|a| a.eq_ignore_ascii_case(&h))
+        || ALLOWED_HOST_SUFFIXES
+          .iter()
+          .any(|s| h.len() > s.len() && h.ends_with(s))
+    }
     None => false,
   }
 }
@@ -201,5 +211,16 @@ mod tests {
     assert!(!host_allowed("https://evil.example.com/"));
     assert!(!host_allowed("https://api.instabox.sh.evil.com/"));
     assert!(!host_allowed("not a url"));
+  }
+
+  #[test]
+  fn office_server_suffixes() {
+    assert!(host_allowed("https://abcd.supabase.co/rest/v1/rpc/kantor_ping"));
+    assert!(host_allowed("https://sinaps-kantor-mirror.akun.workers.dev/health"));
+    assert!(!host_allowed("http://abcd.supabase.co/"));
+    assert!(!host_allowed("https://supabase.co/"));
+    assert!(!host_allowed("https://.workers.dev/"));
+    assert!(!host_allowed("https://evilsupabase.co/"));
+    assert!(!host_allowed("https://abcd.supabase.co.evil.com/"));
   }
 }

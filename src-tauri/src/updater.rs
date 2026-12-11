@@ -824,6 +824,139 @@ async fn install_windows_update(
   })
 }
 
+// ======================= Sinaps Hub: updater bertanda tangan =======================
+// Kunci publik ditanam saat build (env SINAPS_UPDATE_PUBKEY, lihat update_signature.rs).
+// Ada kunci → `<aset>.minisig` wajib ada dan cocok sebelum dipasang. Tidak ada kunci → perilaku
+// lama (SHA-256 dari manifest saja) dan kartu Keamanan menulis "Belum diatur".
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+const MSG_SIG_VERIFYING: &str = "正在校验更新包签名...";
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+const MSG_SIG_OK: &str = "更新包签名校验通过";
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+const ERR_SIG_DOWNLOAD: &str = "下载更新包签名文件失败，已停止更新";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureVerifyRecord {
+  pub at_ms: u64,
+  pub ok: bool,
+  pub filename: String,
+  pub message: String,
+  #[serde(default)]
+  pub key_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSigningStatus {
+  pub configured: bool,
+  pub pubkey_valid: bool,
+  pub key_id: Option<String>,
+  pub last: Option<SignatureVerifyRecord>,
+}
+
+static SIGNING_LOG_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Dipanggil sekali di setup() dengan app_data_dir.
+pub fn init_signing_log(app_data_dir: &std::path::Path) {
+  let _ = SIGNING_LOG_PATH.set(app_data_dir.join("sinaps-update-signature.json"));
+}
+
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+fn now_ms_local() -> u64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_millis() as u64)
+    .unwrap_or(0)
+}
+
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+fn record_signature_check(ok: bool, filename: &str, message: &str, key_id: Option<String>) {
+  let Some(path) = SIGNING_LOG_PATH.get() else { return };
+  let rec = SignatureVerifyRecord {
+    at_ms: now_ms_local(),
+    ok,
+    filename: filename.to_string(),
+    message: message.to_string(),
+    key_id,
+  };
+  if let Ok(raw) = serde_json::to_vec(&rec) {
+    if let Some(dir) = path.parent() {
+      let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, raw);
+  }
+}
+
+pub fn signing_status() -> UpdateSigningStatus {
+  let embedded = crate::update_signature::embedded_public_key_text();
+  let parsed = embedded.and_then(|t| crate::update_signature::parse_public_key(t).ok());
+  let last = SIGNING_LOG_PATH
+    .get()
+    .and_then(|p| std::fs::read(p).ok())
+    .and_then(|raw| serde_json::from_slice::<SignatureVerifyRecord>(&raw).ok());
+  UpdateSigningStatus {
+    configured: embedded.is_some(),
+    pubkey_valid: parsed.is_some(),
+    key_id: parsed.map(|k| k.key_id_hex()),
+    last,
+  }
+}
+
+/// Ambil `<aset>.minisig`. Ok(None) = file tidak ada di rilis (HTTP 404).
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+async fn fetch_update_signature(app: &AppHandle, asset_url: &str, user_agent: &str) -> Result<Option<String>, String> {
+  let sig_url = crate::update_signature::signature_url_for(asset_url);
+  validate_download_url(&sig_url)?;
+  let (status, body) = fetch_text_with_status(app, &sig_url, user_agent, None)
+    .await
+    .map_err(|_| ERR_SIG_DOWNLOAD.to_string())?;
+  match status {
+    200..=299 => Ok(Some(body)),
+    404 => Ok(None),
+    _ => Err(ERR_SIG_DOWNLOAD.to_string()),
+  }
+}
+
+/// Wajib dipanggil sebelum memasang bila kunci publik tertanam. Gagal → file dihapus.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+fn enforce_update_signature(
+  pubkey_text: &str,
+  signature_text: Option<&str>,
+  file_path: &std::path::Path,
+  filename: &str,
+) -> Result<(), String> {
+  match crate::update_signature::verify_update_file(pubkey_text, signature_text, file_path) {
+    Ok(v) => {
+      record_signature_check(true, filename, MSG_SIG_OK, Some(v.key_id_hex));
+      Ok(())
+    }
+    Err(err) => {
+      let _ = std::fs::remove_file(file_path);
+      let key_id = crate::update_signature::parse_public_key(pubkey_text).ok().map(|k| k.key_id_hex());
+      record_signature_check(false, filename, err, key_id);
+      Err(err.to_string())
+    }
+  }
+}
+
+/// Tolak lebih awal bila `.minisig` tidak ada, supaya tidak mengunduh file besar sia-sia.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+async fn require_signature_text(app: &AppHandle, asset_url: &str, user_agent: &str, filename: &str) -> Result<String, String> {
+  match fetch_update_signature(app, asset_url, user_agent).await {
+    Ok(Some(text)) if !text.trim().is_empty() => Ok(text),
+    Ok(_) => {
+      record_signature_check(false, filename, crate::update_signature::ERR_SIG_MISSING, None);
+      Err(crate::update_signature::ERR_SIG_MISSING.to_string())
+    }
+    Err(err) => {
+      record_signature_check(false, filename, &err, None);
+      Err(err)
+    }
+  }
+}
+
 pub async fn download_and_install_update(
   app: &AppHandle,
   req: InstallUpdateRequest,
@@ -838,6 +971,24 @@ pub async fn download_and_install_update(
   #[cfg(target_os = "android")]
   {
     let sha = extract_sha256_digest(req.sha256.as_deref());
+    if let Some(pubkey) = crate::update_signature::embedded_public_key_text() {
+      let sig_text = require_signature_text(app, validated_url.as_str(), &user_agent, &filename).await?;
+      let downloaded = crate::platform::mobile::download_apk_only(
+        app,
+        validated_url.as_str(),
+        sha.as_deref(),
+        &filename,
+        &user_agent,
+      )
+      .await?;
+      let apk_path = std::path::PathBuf::from(&downloaded.path);
+      enforce_update_signature(pubkey, Some(&sig_text), &apk_path, &filename)?;
+      let res = crate::platform::mobile::install_downloaded_apk(app, &downloaded.path).await?;
+      return Ok(InstallUpdateOutcome {
+        status: res.status,
+        message: res.message,
+      });
+    }
     let res = crate::platform::mobile::download_and_install_apk(
       app,
       validated_url.as_str(),
@@ -864,6 +1015,17 @@ pub async fn download_and_install_update(
 
   #[cfg(desktop)]
   {
+    let pubkey = crate::update_signature::embedded_public_key_text();
+    let sig_text = match pubkey {
+      Some(_) => match require_signature_text(app, validated_url.as_str(), &user_agent, &filename).await {
+        Ok(text) => Some(text),
+        Err(err) => {
+          emit_progress(app, "error", 0, None, None, &err);
+          return Err(err);
+        }
+      },
+      None => None,
+    };
     let (dest_path, downloaded) = match download_to_updates_cache(
       app,
       validated_url.as_str(),
@@ -879,6 +1041,14 @@ pub async fn download_and_install_update(
         return Err(err);
       }
     };
+
+    if let Some(pubkey) = pubkey {
+      emit_progress(app, "verifying", downloaded, Some(downloaded), Some(100), MSG_SIG_VERIFYING);
+      if let Err(err) = enforce_update_signature(pubkey, sig_text.as_deref(), &dest_path, &filename) {
+        emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
+        return Err(err);
+      }
+    }
 
     #[cfg(target_os = "macos")]
     {

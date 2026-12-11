@@ -1,5 +1,5 @@
 // Sinaps Hub — avatar akun: dari akun, upload + crop, pilih galeri, bikinan AI, bisa bergerak.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./invoke-i18n";
 import { escapeHtml, t } from "../i18n";
 import type { AccountRecord } from "../types";
 import { deleteBlob, getBlob, loadJson, putBlob, saveJson, uid } from "./store";

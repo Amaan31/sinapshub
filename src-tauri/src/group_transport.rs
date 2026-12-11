@@ -727,8 +727,13 @@ where
     for tc in tool_calls {
       if is_emergency_stopped() {
         return Ok(format!(
-          "{}\n\n已触发急停，桌面控制任务已中止。",
-          trace_log.join("\n")
+          "{}\n\n{}",
+          trace_log.join("\n"),
+          crate::session_manager::ui_text(
+            "已触发急停，桌面控制任务已中止。",
+            "Emergency stop triggered. The desktop control task was stopped.",
+            "Tombol darurat ditekan. Tugas kontrol desktop dihentikan.",
+          )
         )
         .trim()
         .to_string());
@@ -825,8 +830,13 @@ where
 
       if is_emergency_stopped() {
         return Ok(format!(
-          "{}\n\n已触发急停，桌面控制任务已中止。",
-          trace_log.join("\n")
+          "{}\n\n{}",
+          trace_log.join("\n"),
+          crate::session_manager::ui_text(
+            "已触发急停，桌面控制任务已中止。",
+            "Emergency stop triggered. The desktop control task was stopped.",
+            "Tombol darurat ditekan. Tugas kontrol desktop dihentikan.",
+          )
         )
         .trim()
         .to_string());
@@ -867,9 +877,13 @@ where
       }
       if repeat_count >= 4 {
         return Ok(format!(
-          "{}\n\n检测到连续 4 次重复调用同一动作（{}），已自动熔断防止死循环，请检查目标窗口状态或给出进一步指示。",
+          "{}\n\n{}",
           trace_log.join("\n"),
-          compact_summary
+          match crate::session_manager::current_ui_lang() {
+            crate::session_manager::UI_LANG_ZH => format!("检测到连续 4 次重复调用同一动作（{compact_summary}），已自动熔断防止死循环，请检查目标窗口状态或给出进一步指示。"),
+            crate::session_manager::UI_LANG_EN => format!("The same action was called 4 times in a row ({compact_summary}), so it was stopped automatically to avoid a loop. Check the target window or give further instructions."),
+            _ => format!("Aksi yang sama dipanggil 4 kali berturut-turut ({compact_summary}), jadi dihentikan otomatis supaya tidak berputar terus. Cek jendela tujuan atau beri instruksi lanjutan."),
+          }
         )
         .trim()
         .to_string());
@@ -924,8 +938,13 @@ where
           trace_log.push(format!("• [步骤 {step}] 失败：{compact_summary} ({err})"));
           if consecutive_failures >= 5 {
             return Ok(format!(
-              "{}\n\n连续 5 次工具执行失败（最近一次：{err}），已自动停下等待你的指示。",
-              trace_log.join("\n")
+              "{}\n\n{}",
+              trace_log.join("\n"),
+              match crate::session_manager::current_ui_lang() {
+                crate::session_manager::UI_LANG_ZH => format!("连续 5 次工具执行失败（最近一次：{err}），已自动停下等待你的指示。"),
+                crate::session_manager::UI_LANG_EN => format!("Tools failed 5 times in a row (last: {err}). Stopped automatically, waiting for your instructions."),
+                _ => format!("Alat gagal 5 kali berturut-turut (terakhir: {err}). Dihentikan otomatis, menunggu instruksimu."),
+              }
             )
             .trim()
             .to_string());
@@ -998,9 +1017,13 @@ where
         }
         _ => {
           return Ok(format!(
-            "{}\n\n已在第 {} 步暂停任务。",
+            "{}\n\n{}",
             trace_log.join("\n"),
-            step
+            match crate::session_manager::current_ui_lang() {
+              crate::session_manager::UI_LANG_ZH => format!("已在第 {step} 步暂停任务。"),
+              crate::session_manager::UI_LANG_EN => format!("Task paused at step {step}."),
+              _ => format!("Tugas dijeda di langkah {step}."),
+            }
           )
           .trim()
           .to_string());

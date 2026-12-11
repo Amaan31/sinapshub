@@ -2,9 +2,9 @@
 // Semua aksi memakai perintah Tauri asli (send_direct_message, prewarm_account, switch_account, dst.).
 // Tidak ada data contoh / tombol pajangan: kalau sesuatu butuh server atau key yang belum diatur,
 // UI menulis "belum diatur" dengan jujur.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
-import { escapeHtml, t, tHtml } from "../i18n";
+import { escapeHtml, t, tBackend, tHtml } from "../i18n";
 import type {
   AccountKey,
   AccountRecord,
@@ -44,7 +44,17 @@ import {
   vaultUnlocked,
   verifyPin,
 } from "./store";
+import {
+  applyKantorMerged,
+  buildKantorPart,
+  emptyKantorMeta,
+  kantorFingerprint,
+  otherReactionCount,
+  type KantorSyncMeta,
+  type KantorSyncPart,
+} from "./kantor-sync";
 import "./sinaps.css";
+import { adbErrorText, openAdbControl } from "./adbControl";
 
 // ======================= Status & data lokal =======================
 type Page =
@@ -107,6 +117,7 @@ interface TaskItem {
   doneAt?: number;
   reply?: string;
   error?: string;
+  createdAt?: number;
 }
 
 type ContentStage = "idea" | "script" | "review" | "ready" | "posted";
@@ -169,6 +180,10 @@ interface SavedDevice {
   name: string;
   kind: "mi9se" | "laptop" | "other";
   address: string;
+  /** Alamat adb TCP (host:port, mis. 100.x.y.z:5555) untuk tombol Kendalikan. */
+  adb?: string;
+  /** Pengguna sudah menyetujui mengendalikan perangkat ini sekali. */
+  adbConfirmed?: boolean;
 }
 
 const metas: Record<string, AccountMeta> = loadJson("accountMeta", {});
@@ -213,6 +228,8 @@ let library: LibraryItem[] = loadJson("library", []);
 const officePrefs: { builder: string } = Object.assign({ builder: "" }, loadJson<Partial<{ builder: string }>>("officePrefs", {}));
 const roomSearch: Record<string, string> = {};
 let librarySearch = "";
+// Data Kantor ikut bundel sinkron terenkripsi (lihat kantor-sync.ts).
+let kantorMeta: KantorSyncMeta = Object.assign(emptyKantorMeta(), loadJson<Partial<KantorSyncMeta>>("kantorSyncMeta", {}));
 let devices: SavedDevice[] = loadJson("devices", []);
 const lastActive: Record<string, number> = loadJson("lastActive", {});
 const tokenRefreshAt: Record<string, number> = loadJson("tokenRefreshAt", {});
@@ -232,6 +249,7 @@ function persist(): void {
   saveJson("devices", devices);
   saveJson("lastActive", lastActive);
   saveJson("tokenRefreshAt", tokenRefreshAt);
+  scheduleKantorSync();
 }
 
 let snap: ManagerSnapshot | null = null;
@@ -240,6 +258,7 @@ let open = false;
 let flash = "";
 let busy = "";
 let officeTab: "rooms" | "tasks" | "review" | "library" | "server" = "rooms";
+let officeTestLines: Array<{ ok: boolean; text: string }> = [];
 let broadcastStatus: Record<string, string> = {};
 let broadcastRunning = false;
 let wakeStatus = "";
@@ -357,6 +376,14 @@ function val(id: string): string {
 
 function checked(id: string): boolean {
   return Boolean((document.getElementById(id) as HTMLInputElement | null)?.checked);
+}
+
+function atobSafe(b64url: string): string {
+  try {
+    return atob(b64url.replace(/-/g, "+").replace(/_/g, "/"));
+  } catch {
+    return "";
+  }
 }
 
 function errText(e: unknown): string {
@@ -748,6 +775,10 @@ const PAGES: Array<{ id: Page; label: string }> = [
 
 let avatarEditor: { key: string; tab: "account" | "upload" | "gallery" | "ai"; preview?: string; videoBlob?: Blob; videoMime?: string; zoom: number; offX: number; offY: number; motion: boolean; srcUrl?: string; isVideo?: boolean } | null = null;
 let cookieImportKey: string | null = null;
+// Brankas cookie (cadangan sesi terenkripsi): uuid -> waktu simpan (ms). Hanya metadata, tanpa isi cookie.
+let vaultStatus: Record<string, number> = {};
+let vaultBackend = "";
+let vaultLoading = false;
 let selectedBroadcast = new Set<string>();
 let selectedTransfer = new Set<string>();
 
@@ -760,8 +791,8 @@ function root(): HTMLElement {
     el.setAttribute("role", "dialog");
     el.setAttribute("aria-modal", "true");
     document.body.appendChild(el);
-    el.addEventListener("click", (ev) => void onClick(ev));
-    el.addEventListener("change", (ev) => void onChange(ev));
+    el.addEventListener("click", (ev) => void onClick(ev).finally(() => scheduleKantorSync()));
+    el.addEventListener("change", (ev) => void onChange(ev).finally(() => scheduleKantorSync()));
   }
   return el;
 }
@@ -898,8 +929,9 @@ function pageAccounts(): string {
         <dl class="sx-kv">
           <dt>${tHtml("Last active")}</dt><dd>${escapeHtml(fmtTime(computeLastActive(a)))}</dd>
           <dt>${tHtml("Waiting messages")}</dt><dd>${waitingCount(a)}</dd>
-          <dt>${tHtml("Quota")}</dt><dd>${escapeHtml(a.quotaText ?? (a.quotaPercent !== null ? `${a.quotaPercent}%` : t("unknown")))}</dd>
+          <dt>${tHtml("Quota")}</dt><dd>${escapeHtml(a.quotaText ? tBackend(a.quotaText) : (a.quotaPercent !== null ? `${a.quotaPercent}%` : t("unknown")))}</dd>
           <dt>${tHtml("Session")}</dt><dd>${warm ? tHtml("warm") : tHtml("sleeping")}</dd>
+          <dt>${tHtml("Session backup")}</dt><dd>${escapeHtml(vaultLabel(a))}</dd>
         </dl>
         <label class="sx-field"><span>${tHtml("Role label")}</span><input data-meta="role" data-key="${key}" value="${escapeHtml(m.role ?? "")}" maxlength="40" placeholder="${tHtml("e.g. Researcher")}"/></label>
         ${checkbox(`emp-${key}`, Boolean(m.employee), t("Employee mode (this account can receive coded tasks on the Office board)"), `data-meta="employee" data-key="${key}"`)}
@@ -910,6 +942,7 @@ function pageAccounts(): string {
           <button class="sx-btn" data-act="rename" data-key="${key}">${tHtml("Rename")}</button>
           <button class="sx-btn" data-act="avatar" data-key="${key}">${tHtml("Avatar")}</button>
           <button class="sx-btn" data-act="cookie" data-key="${key}">${tHtml("Import cookie")}</button>
+          ${vaultButtonsHtml(a, key)}
           <button class="sx-btn" data-act="reload-acc" data-key="${key}">${tHtml("Reload")}</button>
           <button class="sx-btn sx-warn" data-act="logout-acc" data-key="${key}">${tHtml("Sign out session")}</button>
           <button class="sx-btn sx-danger" data-act="remove-acc" data-key="${key}">${tHtml("Delete")}</button>
@@ -945,9 +978,10 @@ function pageHealth(): string {
         <td><span class="sx-score ${score >= 80 ? "ok" : score >= 50 ? "warn" : "bad"}">${score}</span></td>
         <td>${escapeHtml(a.authState)}</td>
         <td>${warm ? tHtml("warm") : "—"}</td>
-        <td>${escapeHtml(a.quotaText ?? (a.quotaPercent !== null ? `${a.quotaPercent}%` : "—"))}</td>
+        <td>${escapeHtml(a.quotaText ? tBackend(a.quotaText) : (a.quotaPercent !== null ? `${a.quotaPercent}%` : "—"))}</td>
         <td>${escapeHtml(exp)}</td>
-        <td>${err ? escapeHtml(err.message) : ""}</td>
+        <td>${escapeHtml(vaultLabel(a))}</td>
+        <td>${err ? escapeHtml(tBackend(err.message)) : ""}</td>
       </tr>`;
     })
     .join("");
@@ -973,9 +1007,17 @@ function pageHealth(): string {
        <p class="sx-muted">${tHtml("Warm now")}: ${escapeHtml((snap?.warmAccounts ?? []).map((w) => findAcc(k(w))?.alias ?? w.uuid.slice(0, 6)).join(", ") || "—")}</p>`
     )}
     ${card(
+      t("Session backup"),
+      `<p class="sx-muted">${tHtml("Cookies you import (or save with Save session backup) are kept as an encrypted copy per account, so Restore session can put them back if the in-app browser loses or expires them.")}</p>
+       <p class="sx-muted">${vaultBackend === "android-keystore"
+         ? tHtml("On Android the copy is encrypted with AES-256-GCM using a key held in Android Keystore that cannot be exported.")
+         : tHtml("On this device the copy is encrypted with AES-256-GCM using a random key file in the app data folder (readable only by your user). Someone who can read the app data folder can also read the key.")}</p>
+       <p class="sx-muted">${tHtml("Honest limit: the in-app browser keeps its own cookie database, which is managed by the system WebView and is not encrypted by Sinaps Hub. Signing out or deleting an account also deletes its backup.")}</p>`
+    )}
+    ${card(
       t("Account health"),
       `<div class="sx-table-wrap"><table class="sx-table"><thead><tr>
-        <th>${tHtml("Account")}</th><th>${tHtml("Score")}</th><th>${tHtml("Login")}</th><th>${tHtml("Session")}</th><th>${tHtml("Quota")}</th><th>${tHtml("Cookie expires")}</th><th>${tHtml("Error")}</th>
+        <th>${tHtml("Account")}</th><th>${tHtml("Score")}</th><th>${tHtml("Login")}</th><th>${tHtml("Session")}</th><th>${tHtml("Quota")}</th><th>${tHtml("Cookie expires")}</th><th>${tHtml("Session backup")}</th><th>${tHtml("Error")}</th>
       </tr></thead><tbody>${rows}</tbody></table></div>`
     )}`;
 }
@@ -1149,9 +1191,10 @@ function memberChip(mk: AccountKey, gid: string): string {
 
 function roomMessageHtml(m: GroupChatMessage): string {
   const mine = reactions[m.id] ?? [];
-  const btns = REACTIONS.map(
-    (r) => `<button class="sx-react ${mine.includes(r) ? "is-on" : ""}" data-act="react" data-id="${escapeHtml(m.id)}" data-r="${r}" aria-pressed="${mine.includes(r)}">${r}</button>`,
-  ).join("");
+  const btns = REACTIONS.map((r) => {
+    const others = otherReactionCount(kantorMeta, m.id, r);
+    return `<button class="sx-react ${mine.includes(r) ? "is-on" : ""}" data-act="react" data-id="${escapeHtml(m.id)}" data-r="${r}" aria-pressed="${mine.includes(r)}">${r}${others > 0 ? ` <span class="sx-muted">${others + (mine.includes(r) ? 1 : 0)}</span>` : ""}</button>`;
+  }).join("");
   return `<div class="sx-msg"><div><b>${escapeHtml(m.senderName || m.role)}</b> <span class="sx-muted">${escapeHtml(fmtTime(m.createdAtMs))}</span>: ${escapeHtml(m.content.slice(0, 400))}</div><div class="sx-reacts">${btns}</div></div>`;
 }
 
@@ -1178,6 +1221,7 @@ function officeLibrary(): string {
     ${card(
       t("Library"),
       `<p class="sx-muted">${tHtml("Shared references for the office: guides, prompts, links, brand rules. Saved on this device and can be sent to a room.")}</p>
+       <p class="sx-muted">${tHtml("Library, reactions, decisions, room summaries and coded tasks also travel inside the encrypted sync bundle (.maam file, LAN QR, relay, WebDAV/cloud). Importing merges them and never deletes data on this device.")}${kantorMeta.lastSyncAt ? ` ${tHtml("Last merged {0}", fmtTime(kantorMeta.lastSyncAt))}` : ""}</p>
        <input id="lib-title" class="sx-input" maxlength="120" placeholder="${tHtml("Title")}"/>
        <textarea id="lib-body" class="sx-textarea" rows="4" maxlength="20000" placeholder="${tHtml("Content or link")}"></textarea>
        <input id="lib-tags" class="sx-input" maxlength="120" placeholder="${tHtml("Tags (comma separated)")}"/>
@@ -1212,7 +1256,7 @@ function officeTasks(): string {
         <div class="sx-muted">${escapeHtml(who ? accLabel(who) : t("Not assigned"))}${x.sentAt ? ` · ${tHtml("sent")} ${escapeHtml(fmtTime(x.sentAt))}` : ""}</div>
         ${x.detail ? `<div class="sx-note-b">${escapeHtml(x.detail)}</div>` : ""}
         ${x.reply ? `<details><summary>${tHtml("Reply")}</summary><div class="sx-pre">${escapeHtml(x.reply)}</div></details>` : ""}
-        ${x.error ? `<div class="sx-bad">${escapeHtml(x.error)}</div>` : ""}
+        ${x.error ? `<div class="sx-bad">${escapeHtml(tBackend(x.error))}</div>` : ""}
         <div class="sx-row">
           ${x.status === "queued" && x.assignee ? `<button class="sx-btn sx-primary" data-act="task-send" data-id="${escapeHtml(x.id)}">${tHtml("Send task")}</button>` : ""}
           ${x.status !== "done" ? `<button class="sx-btn" data-act="task-done" data-id="${escapeHtml(x.id)}">${tHtml("Mark done")}</button>` : ""}
@@ -1256,6 +1300,98 @@ function officeReview(): string {
   );
 }
 
+const OFFICE_SUPA_KEY = "office.supabaseKey";
+const OFFICE_CF_TOKEN = "office.cfToken";
+
+function officeKeyState(name: string): string {
+  if (!vaultUnlocked()) return tHtml("Vault locked.");
+  return vaultGet(name) ? tHtml("Saved") : tHtml("Not set up yet");
+}
+
+function officeBase(raw: string, suffix: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== "https:" || host.length <= suffix.length || !host.endsWith(suffix)) return null;
+    return `https://${host}`;
+  } catch {
+    return null;
+  }
+}
+
+async function officeHttp(method: string, url: string, headers: Record<string, string>, body?: string): Promise<{ status: number; body: string }> {
+  const request: Record<string, unknown> = { method, url, headers };
+  if (body !== undefined) request.body = body;
+  return invoke<{ status: number; body: string }>("sinaps_http_request", { request });
+}
+
+function parseJson(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function testSupabase(): Promise<{ ok: boolean; text: string }> {
+  if (!officeServer.supabaseUrl.trim()) return { ok: false, text: t("Supabase: not set up yet") };
+  const base = officeBase(officeServer.supabaseUrl, ".supabase.co");
+  if (!base) return { ok: false, text: t("Supabase: the address must look like https://xxxx.supabase.co") };
+  const key = vaultUnlocked() ? vaultGet(OFFICE_SUPA_KEY) : null;
+  if (!key) return { ok: false, text: t("Supabase: publishable key not saved in the vault") };
+  try {
+    const res = await officeHttp("POST", `${base}/rest/v1/rpc/kantor_ping`, { apikey: key, "content-type": "application/json" }, "{}");
+    const body = parseJson(res.body);
+    if (res.status === 200 && body && body.service === "sinaps-kantor") return { ok: true, text: t("Supabase: connected, office schema found") };
+    if (res.status === 404) return { ok: false, text: t("Supabase: reachable, but schema.sql has not been run yet (HTTP 404)") };
+    if (res.status === 401 || res.status === 403) return { ok: false, text: t("Supabase: key rejected (HTTP {0})", res.status) };
+    return { ok: false, text: t("Supabase: unexpected answer (HTTP {0})", res.status) };
+  } catch (e) {
+    return { ok: false, text: `${t("Supabase: not reachable")}: ${errText(e)}` };
+  }
+}
+
+async function testMirror(): Promise<Array<{ ok: boolean; text: string }>> {
+  if (!officeServer.cloudflareUrl.trim()) return [{ ok: false, text: t("Cloudflare mirror: not set up yet") }];
+  const base = officeBase(officeServer.cloudflareUrl, ".workers.dev");
+  if (!base) return [{ ok: false, text: t("Cloudflare mirror: the address must look like https://name.account.workers.dev") }];
+  const out: Array<{ ok: boolean; text: string }> = [];
+  try {
+    const res = await officeHttp("GET", `${base}/health`, {});
+    const body = parseJson(res.body);
+    if (res.status !== 200 || !body || body.service !== "sinaps-kantor-mirror") {
+      return [{ ok: false, text: t("Cloudflare mirror: this address is not the office mirror Worker (HTTP {0})", res.status) }];
+    }
+    out.push({ ok: true, text: t("Cloudflare mirror: Worker found (version {0})", String(body.version ?? "?")) });
+  } catch (e) {
+    return [{ ok: false, text: `${t("Cloudflare mirror: not reachable")}: ${errText(e)}` }];
+  }
+  const token = vaultUnlocked() ? vaultGet(OFFICE_CF_TOKEN) : null;
+  if (!token) {
+    out.push({ ok: false, text: t("Cloudflare mirror: device token not saved in the vault") });
+    return out;
+  }
+  try {
+    const res = await officeHttp("GET", `${base}/v1/status`, { authorization: `Bearer ${token}` });
+    const body = parseJson(res.body);
+    if (res.status === 401) {
+      out.push({ ok: false, text: t("Cloudflare mirror: device token rejected (HTTP 401)") });
+    } else if (res.status === 200 && body) {
+      const mode = String(body.mode ?? "");
+      const pct = String(body.percent ?? "?");
+      const modeText = mode === "normal" ? t("normal") : mode === "save" ? t("brake on (saving mode)") : t("stopped until the daily reset");
+      out.push({ ok: mode === "normal", text: t("Cloudflare mirror: token accepted, mode {0}, about {1}% of today's free quota (estimate)", modeText, pct) });
+      if (body.supabaseConfigured !== true) out.push({ ok: false, text: t("Cloudflare mirror: Supabase secret not set in the Worker, so reconcile and ping are off") });
+    } else {
+      out.push({ ok: false, text: t("Cloudflare mirror: unexpected answer (HTTP {0})", res.status) });
+    }
+  } catch (e) {
+    out.push({ ok: false, text: `${t("Cloudflare mirror: not reachable")}: ${errText(e)}` });
+  }
+  return out;
+}
+
 function officeServerPage(): string {
   const configured = Boolean(officeServer.supabaseUrl.trim() && officeServer.cloudflareUrl.trim());
   const flags: Array<[keyof OfficeServer, string]> = [
@@ -1277,6 +1413,15 @@ function officeServerPage(): string {
        <label class="sx-field"><span>${tHtml("Automatic brake at % of the free quota")}</span><input id="srv-brake" class="sx-input" type="number" min="10" max="95" value="${officeServer.brakePercent}"/></label>
        ${flags.map(([key, label]) => checkbox(`srv-${key}`, Boolean(officeServer[key]), t(label), `data-srv="${key}"`)).join("")}
        <div class="sx-row"><button class="sx-btn sx-primary" data-act="srv-save">${tHtml("Save settings")}</button></div>`
+    )}
+    ${card(
+      t("Server keys and connection test"),
+      `<p class="sx-muted">${tHtml("Keys are stored only in this device's PIN vault. Use the Supabase publishable key (sb_publishable_…), never the secret or service_role key.")}</p>
+       ${vaultUnlocked() ? "" : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}
+       <div class="sx-row"><span>${tHtml("Supabase publishable key")}: ${officeKeyState(OFFICE_SUPA_KEY)}</span><button class="sx-btn" data-act="srv-key" data-name="${OFFICE_SUPA_KEY}">${tHtml("Set key")}</button></div>
+       <div class="sx-row"><span>${tHtml("Cloudflare mirror device token")}: ${officeKeyState(OFFICE_CF_TOKEN)}</span><button class="sx-btn" data-act="srv-key" data-name="${OFFICE_CF_TOKEN}">${tHtml("Set key")}</button></div>
+       <div class="sx-row"><button class="sx-btn" data-act="srv-test">${tHtml("Test connection")}</button></div>
+       ${officeTestLines.map((l) => `<div class="sx-status ${l.ok ? "ok" : "warn"}">${escapeHtml(l.text)}</div>`).join("")}`
     )}
     ${card(
       t("Backup"),
@@ -1448,13 +1593,17 @@ function pageDevices(): string {
        <div class="sx-row">
          <input id="dev-name" class="sx-input" maxlength="40" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
          <input id="dev-addr" class="sx-input" maxlength="120" placeholder="http://100.x.y.z:8080"/>
+         <input id="dev-adb" class="sx-input" maxlength="120" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
          <select id="dev-kind" class="sx-select"><option value="mi9se">Mi 9 SE</option><option value="laptop">${tHtml("Laptop")}</option><option value="other">${tHtml("Other")}</option></select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
+       <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Pairing with a 6-digit code (Wireless debugging) is not supported yet. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
+       <div class="sx-row"><button class="sx-btn" data-act="adb-key-show">${tHtml("Show ADB key")}</button><button class="sx-btn sx-danger" data-act="adb-key-reset">${tHtml("Reset ADB key")}</button></div>
+       ${deviceStatus["adb-key"] ? `<div class="sx-muted">${escapeHtml(deviceStatus["adb-key"])}</div>` : ""}
        ${devices
          .map(
-           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(d.address)}</span></div>
-             <div class="sx-row"><button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button><button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
+           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}</span></div>
+             <div class="sx-row"><button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
              ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
          )
          .join("")}`
@@ -1503,7 +1652,7 @@ function pageSecurity(): string {
     ${card(
       t("Local MCP"),
       `${mcp
-        ? `<p>${mcp.supported ? (mcp.running ? tHtml("Running on port {0}", mcp.port) : tHtml("Not running")) : tHtml("Not supported on this device")}</p>${mcp.lastError ? `<p class="sx-bad">${escapeHtml(mcp.lastError)}</p>` : ""}`
+        ? `<p>${mcp.supported ? (mcp.running ? tHtml("Running on port {0}", mcp.port) : tHtml("Not running")) : tHtml("Not supported on this device")}</p>${mcp.lastError ? `<p class="sx-bad">${escapeHtml(tBackend(mcp.lastError))}</p>` : ""}`
         : `<div class="sx-row"><button class="sx-btn" data-act="mcp-status">${tHtml("Check status")}</button></div>`}
        ${mcpPairingHtml()}`
     )}
@@ -1560,6 +1709,7 @@ function renderCookieImport(): string {
   return `<div class="sx-modal" role="dialog" aria-modal="true"><div class="sx-modal-card">
     <h3 class="sx-h">${tHtml("Import cookie")} · ${escapeHtml(acc ? accLabel(acc) : "")}</h3>
     <p class="sx-muted">${tHtml("Paste cookies as JSON (browser extension export) or as a Cookie header. They go straight into this account's own isolated browser profile.")}</p>
+    <p class="sx-muted">${tHtml("An encrypted copy is kept as this account's session backup so you can restore the session later. The text you paste is not saved anywhere else.")}</p>
     <textarea id="ck-raw" class="sx-textarea" rows="6" maxlength="200000"></textarea>
     <div class="sx-row sx-end"><button class="sx-btn" data-act="ck-cancel">${tHtml("Cancel")}</button><button class="sx-btn sx-primary" data-act="ck-save">${tHtml("Import")}</button></div>
   </div></div>`;
@@ -1890,11 +2040,13 @@ async function onClick(ev: Event): Promise<void> {
     case "logout-acc":
       if (!window.confirm(t("Sign out this account? Its cookies and site data on this device are cleared."))) return;
       await guard("logout", async () => applySnapshot(await invoke("clear_account_data", { ...accFromKey(key) })));
+      void loadVaultStatus();
       return;
     case "remove-acc":
       if (!window.confirm(t("Delete this account from the app?"))) return;
       if (!(await askPin(t("Deleting an account")))) return;
       await guard("remove", async () => applySnapshot(await invoke("remove_account", { ...accFromKey(key) })));
+      void loadVaultStatus();
       return;
     case "avatar": {
       const o = getAvatarOverride(accFromKey(key));
@@ -1933,6 +2085,52 @@ async function onClick(ev: Event): Promise<void> {
       cookieImportKey = key;
       render();
       return;
+    case "vault-restore": {
+      const acc = accFromKey(key);
+      if (!window.confirm(t("Restore this account's session from the encrypted backup? Cookies in the in-app browser are overwritten with the saved ones."))) return;
+      await guard("vault", async () => {
+        try {
+          const r = await invoke<{ snapshot: ManagerSnapshot; restored: number; expired: number }>("restore_account_session", { ...acc });
+          applySnapshot(r.snapshot);
+          flash = r.expired
+            ? t("Session restored: {0} cookies written back, {1} expired ones skipped.", r.restored, r.expired)
+            : t("Session restored: {0} cookies written back.", r.restored);
+        } catch (e) {
+          throw new Error(t(errText(e)));
+        }
+      });
+      void loadVaultStatus();
+      return;
+    }
+    case "vault-backup": {
+      const acc = accFromKey(key);
+      await guard("vault", async () => {
+        try {
+          const n = await invoke<number>("backup_account_session", { ...acc });
+          flash = isAndroid()
+            ? t("Session backup saved ({0} cookies). On Android the system only hands over cookie names and values, so restored cookies get a 7-day lifetime and lose HttpOnly.", n)
+            : t("Session backup saved ({0} cookies).", n);
+        } catch (e) {
+          throw new Error(t(errText(e)));
+        }
+      });
+      void loadVaultStatus();
+      return;
+    }
+    case "vault-delete": {
+      const acc = accFromKey(key);
+      if (!window.confirm(t("Delete this account's encrypted session backup? The login in the in-app browser is not touched."))) return;
+      await guard("vault", async () => {
+        try {
+          await invoke("delete_account_session_backup", { ...acc });
+          flash = t("Session backup deleted");
+        } catch (e) {
+          throw new Error(t(errText(e)));
+        }
+      });
+      void loadVaultStatus();
+      return;
+    }
     case "ck-cancel":
       cookieImportKey = null;
       render();
@@ -1946,6 +2144,7 @@ async function onClick(ev: Event): Promise<void> {
         cookieImportKey = null;
         flash = t("Cookies imported");
       });
+      void loadVaultStatus();
       return;
     }
     case "proxy-check": {
@@ -2280,10 +2479,17 @@ async function onClick(ev: Event): Promise<void> {
         detail: val("task-detail").trim(),
         assignee: accStr ? accFromKey(accStr) : null,
         status: "queued",
+        createdAt: Date.now(),
       };
       tasks.unshift(task);
       persist();
       await guard("task", () => sendTask(task, checked("task-memory")));
+      return;
+    }
+    case "updater-status": {
+      updaterStatus = null;
+      updaterStatusError = "";
+      await loadUpdaterStatus();
       return;
     }
     case "task-send": {
@@ -2332,6 +2538,34 @@ async function onClick(ev: Event): Promise<void> {
       persist();
       setFlash(t("Saved"));
       return;
+    case "srv-key": {
+      const name = btn.dataset.name;
+      if (name !== OFFICE_SUPA_KEY && name !== OFFICE_CF_TOKEN) return;
+      if (!vaultUnlocked()) {
+        page = "security";
+        setFlash(t("Unlock the vault first"));
+        return;
+      }
+      const value = window.prompt(t("Paste the key"))?.trim();
+      if (value === undefined) return;
+      const isSecret = value.startsWith("sb_secret_") || /"role"\s*:\s*"service_role"/.test(atobSafe(value.split(".")[1] ?? ""));
+      if (name === OFFICE_SUPA_KEY && isSecret) {
+        setFlash(t("That is a secret key. Do not put it in the app; use the publishable key."));
+        return;
+      }
+      await guard("vault", () => vaultSet(name, value || null));
+      render();
+      return;
+    }
+    case "srv-test": {
+      officeTestLines = [{ ok: false, text: t("Checking…") }];
+      render();
+      const supa = await testSupabase();
+      const mirror = await testMirror();
+      officeTestLines = [supa, ...mirror];
+      render();
+      return;
+    }
     case "export-backup":
       await guard("backup", exportBackup);
       return;
@@ -2434,11 +2668,63 @@ async function onClick(ev: Event): Promise<void> {
     case "dev-add": {
       const address = val("dev-addr").trim();
       if (!address) return;
-      devices.push({ id: uid("dv-"), name: val("dev-name").trim() || address, kind: val("dev-kind") as SavedDevice["kind"], address });
+      const adb = val("dev-adb").trim();
+      devices.push({ id: uid("dv-"), name: val("dev-name").trim() || address, kind: val("dev-kind") as SavedDevice["kind"], address, ...(adb ? { adb } : {}) });
       persist();
       render();
       return;
     }
+    case "dev-adb": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      const value = window.prompt(t("ADB address (IP:5555 or name.ts.net:5555). Leave empty to remove."), d.adb ?? "");
+      if (value === null) return;
+      const adb = value.trim();
+      if (adb && !/^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(:\d{1,5})?$/.test(adb)) {
+        setFlash(adbErrorText("ADB_BAD_ADDRESS"));
+        return;
+      }
+      if (adb !== (d.adb ?? "")) d.adbConfirmed = false;
+      d.adb = adb || undefined;
+      persist();
+      render();
+      return;
+    }
+    case "dev-control": {
+      const d = devices.find((x) => x.id === id);
+      if (!d?.adb) return;
+      if (!d.adbConfirmed) {
+        if (!window.confirm(t("Control {0} from this app? You will see its screen and can tap, swipe and type on it. The first time, the device asks you to allow this app's ADB key.", d.name))) return;
+        if (!(await askPin(t("Controlling a device")))) return;
+        d.adbConfirmed = true;
+        persist();
+      }
+      openAdbControl(d.name, d.adb);
+      return;
+    }
+    case "adb-key-show":
+      try {
+        const st = await invoke<{ exists: boolean; fingerprint: string | null; error: string | null }>("sinaps_adb_key_status");
+        deviceStatus["adb-key"] = st.error
+          ? t("ADB key cannot be opened: {0}", adbErrorText(st.error))
+          : st.exists && st.fingerprint
+            ? t("This app's ADB key: {0}", st.fingerprint)
+            : t("No ADB key yet. It is created on the first Control.");
+      } catch (e) {
+        deviceStatus["adb-key"] = errText(e);
+      }
+      render();
+      return;
+    case "adb-key-reset":
+      if (!window.confirm(t("Delete this app's ADB key? Every device will ask you to allow the new key again."))) return;
+      if (!(await askPin(t("Resetting the ADB key")))) return;
+      await guard("adb-key", async () => {
+        await invoke("sinaps_adb_key_reset");
+        devices.forEach((x) => (x.adbConfirmed = false));
+        persist();
+        deviceStatus["adb-key"] = t("ADB key deleted");
+      });
+      return;
     case "dev-del":
       devices = devices.filter((d) => d.id !== id);
       persist();
@@ -2679,6 +2965,36 @@ function isAndroid(): boolean {
 }
 
 let desktopModesLoading = false;
+async function loadVaultStatus(): Promise<void> {
+  if (vaultLoading) return;
+  vaultLoading = true;
+  try {
+    const list = await invoke<Array<{ uuid: string; savedAtMs: number; backend: string }>>("cookie_vault_status");
+    const next: Record<string, number> = {};
+    for (const it of list) next[it.uuid] = it.savedAtMs;
+    vaultStatus = next;
+    vaultBackend = list[0]?.backend ?? (isAndroid() ? "android-keystore" : "app-key-file");
+    if (open) render();
+  } catch {
+    vaultStatus = {};
+  } finally {
+    vaultLoading = false;
+  }
+}
+
+function vaultLabel(a: AccountRecord): string {
+  const at = vaultStatus[a.uuid];
+  if (at === undefined) return t("none");
+  return t("saved {0}", at ? fmtTime(at) : "");
+}
+
+function vaultButtonsHtml(a: AccountRecord, key: string): string {
+  const has = vaultStatus[a.uuid] !== undefined;
+  return `${has ? `<button class="sx-btn" data-act="vault-restore" data-key="${key}">${tHtml("Restore session")}</button>` : ""}
+          <button class="sx-btn" data-act="vault-backup" data-key="${key}">${tHtml("Save session backup")}</button>
+          ${has ? `<button class="sx-btn" data-act="vault-delete" data-key="${key}">${tHtml("Delete backup")}</button>` : ""}`;
+}
+
 async function loadDesktopModes(): Promise<void> {
   if (!isAndroid() || desktopModesLoading) return;
   desktopModesLoading = true;
@@ -2959,12 +3275,123 @@ async function rumahAsk(q: string, accKey: string): Promise<void> {
   setFlash(t("Sent to {0}", accLabel(acc)));
 }
 
+// ======================= Sinkron data Kantor =======================
+function roomOfMessage(messageId: string): string {
+  for (const g of snap?.groupChats ?? []) if (g.messages.some((m) => m.id === messageId)) return g.id;
+  return "";
+}
+
+function kantorLocalState() {
+  return { reactions, library, decisions, roomSummaries, tasks };
+}
+
+let kantorTimer: number | null = null;
+let kantorBusy = false;
+function scheduleKantorSync(delayMs = 1500): void {
+  if (kantorTimer !== null) window.clearTimeout(kantorTimer);
+  kantorTimer = window.setTimeout(() => {
+    kantorTimer = null;
+    void runKantorSync();
+  }, delayMs);
+}
+
+async function runKantorSync(): Promise<void> {
+  if (kantorBusy) {
+    scheduleKantorSync();
+    return;
+  }
+  kantorBusy = true;
+  try {
+    const before = kantorFingerprint(kantorLocalState());
+    const part = buildKantorPart(kantorLocalState(), kantorMeta, Date.now(), roomOfMessage);
+    saveJson("kantorSyncMeta", kantorMeta);
+    const merged = await invoke<KantorSyncPart>("sinaps_kantor_exchange", { local: part });
+    if (kantorFingerprint(kantorLocalState()) !== before) {
+      // Pengguna mengubah sesuatu selama exchange: ulangi supaya perubahan itu ikut.
+      scheduleKantorSync(300);
+      return;
+    }
+    const next = applyKantorMerged(merged, kantorMeta, roomOfMessage);
+    const changed = kantorFingerprint(next) !== before;
+    for (const key of Object.keys(reactions)) delete reactions[key];
+    Object.assign(reactions, next.reactions);
+    library = next.library;
+    decisions = next.decisions;
+    for (const key of Object.keys(roomSummaries)) delete roomSummaries[key];
+    Object.assign(roomSummaries, next.roomSummaries);
+    tasks = next.tasks as TaskItem[];
+    kantorMeta.lastSyncAt = Date.now();
+    kantorMeta.lastError = undefined;
+    saveJson("kantorSyncMeta", kantorMeta);
+    if (changed) {
+      saveJson("reactions", reactions);
+      saveJson("library", library);
+      saveJson("decisions", decisions);
+      saveJson("roomSummaries", roomSummaries);
+      saveJson("tasks", tasks);
+      if (open && page === "office" && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea")) render();
+    }
+  } catch (err) {
+    // Di luar app Tauri (mis. pratinjau web) perintah ini tidak ada; data lokal tetap utuh.
+    kantorMeta.lastError = String(err).slice(0, 300);
+    saveJson("kantorSyncMeta", kantorMeta);
+  } finally {
+    kantorBusy = false;
+  }
+}
+
 // ======================= Updater bertanda tangan =======================
-// Saat ini pembaruan diverifikasi dengan SHA-256 dari manifest rilis GitHub (sumbernya sama dengan
-// unduhannya). Tanda tangan butuh kunci publik + langkah tanda tangan di workflow rilis, yang belum ada.
+// Kunci publik ditanam saat build (env SINAPS_UPDATE_PUBKEY). Ada kunci → app wajib menemukan
+// `<aset>.minisig` yang cocok sebelum memasang. Tidak ada kunci → hanya SHA-256 (jujur "Belum diatur").
+interface UpdateSigningStatus {
+  configured: boolean;
+  pubkeyValid: boolean;
+  keyId: string | null;
+  last: { atMs: number; ok: boolean; filename: string; message: string; keyId: string | null } | null;
+}
+let updaterStatus: UpdateSigningStatus | null = null;
+let updaterStatusError = "";
+let updaterStatusLoading = false;
+
+async function loadUpdaterStatus(): Promise<void> {
+  if (updaterStatusLoading) return;
+  updaterStatusLoading = true;
+  try {
+    updaterStatus = await invoke<UpdateSigningStatus>("sinaps_update_signing_status");
+    updaterStatusError = "";
+  } catch (err) {
+    updaterStatusError = String(err).slice(0, 300);
+  } finally {
+    updaterStatusLoading = false;
+    if (open && page === "security") render();
+  }
+}
+
 function updaterSignatureHtml(): string {
-  return `<p><span class="sx-tag">${tHtml("Not set up yet")}</span></p>
-    <p class="sx-muted">${tHtml("Updates are now checked only with the SHA-256 listed in the GitHub release. Signature checking needs a signing key and a signing step in the release workflow; neither exists yet, so this app does not claim signed updates.")}</p>`;
+  if (!updaterStatus && !updaterStatusError) {
+    void loadUpdaterStatus();
+    return `<p class="sx-muted">${tHtml("Checking…")}</p>`;
+  }
+  const st = updaterStatus;
+  const refresh = `<div class="sx-row"><button class="sx-btn" data-act="updater-status">${tHtml("Check status")}</button></div>`;
+  if (!st) return `<p class="sx-bad">${escapeHtml(updaterStatusError)}</p>${refresh}`;
+  const last = st.last
+    ? `<p>${tHtml("Last check")}: <span class="sx-tag ${st.last.ok ? "ok" : ""}">${st.last.ok ? tHtml("Signature valid") : tHtml("Rejected")}</span> ${escapeHtml(st.last.filename)} · ${escapeHtml(fmtTime(st.last.atMs))}</p>
+       ${st.last.ok ? "" : `<p class="sx-bad">${escapeHtml(tBackend(st.last.message))}</p>`}`
+    : `<p class="sx-muted">${tHtml("No update has been checked with a signature on this device yet.")}</p>`;
+  if (!st.configured) {
+    return `<p><span class="sx-tag">${tHtml("Not set up yet")}</span></p>
+      <p class="sx-muted">${tHtml("This build has no update public key (SINAPS_UPDATE_PUBKEY was not set when the app was built). Updates are checked only with the SHA-256 listed in the GitHub release, which comes from the same place as the download, so this app does not claim signed updates. The setup guide is PANDUAN-UPDATER-BERTANDA-TANGAN.md.")}</p>
+      ${last}${refresh}`;
+  }
+  if (!st.pubkeyValid) {
+    return `<p><span class="sx-tag">${tHtml("Key invalid")}</span></p>
+      <p class="sx-bad">${tHtml("The update public key built into this app is not a valid minisign public key, so every update will be rejected. Rebuild the app with the correct SINAPS_UPDATE_PUBKEY value.")}</p>
+      ${last}${refresh}`;
+  }
+  return `<p><span class="sx-tag ok">${tHtml("Set up")}</span> ${tHtml("Key ID")}: <code>${escapeHtml(st.keyId ?? "")}</code></p>
+    <p class="sx-muted">${tHtml("Every update file must come with a matching .minisig signature from the release. A missing or wrong signature stops the update before anything is installed. iOS updates only open the download page, so they are not checked here.")}</p>
+    ${last}${refresh}`;
 }
 
 // ======================= Buka/tutup & inisialisasi =======================
@@ -2973,6 +3400,7 @@ export function openHub(target: Page = "home"): void {
   page = target;
   document.documentElement.classList.add("sx-open");
   render();
+  void loadVaultStatus();
   void loadDesktopModes(); // segarkan mode desktop + URL video avatar tiap Hub dibuka (Android saja)
   if (!snap) void invoke<ManagerSnapshot>("get_manager_state").then((s) => onSnapshot(s, true)).catch(() => undefined);
 }
@@ -3014,6 +3442,10 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
     }).observe(app, { childList: true, subtree: true });
   }
   await listen<ManagerSnapshot>("manager-state-changed", (event) => onSnapshot(event.payload, true));
+  // Impor bundel (file, LAN, relay, WebDAV/cloud, termasuk tarik otomatis) menggabung data Kantor
+  // di Rust lalu memancarkan event ini; ambil hasil gabungannya.
+  await listen<number>("sinaps-kantor-changed", () => scheduleKantorSync(0));
+  scheduleKantorSync(0);
   await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
     if (p.kind === "test") return;

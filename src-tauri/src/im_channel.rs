@@ -1,4 +1,17 @@
 use crate::session_manager::SessionManager;
+use crate::session_manager::ui_text;
+
+// Sinaps Hub: balasan ke WeChat/QQ ikut bahasa app. Ketiga string format harus memakai
+// placeholder yang sama; hanya satu cabang yang dievaluasi.
+macro_rules! ui_fmt {
+  ($zh:literal, $en:literal, $id:literal $(, $arg:expr)* $(,)?) => {
+    match crate::session_manager::current_ui_lang() {
+      crate::session_manager::UI_LANG_ZH => format!($zh $(, $arg)*),
+      crate::session_manager::UI_LANG_EN => format!($en $(, $arg)*),
+      _ => format!($id $(, $arg)*),
+    }
+  };
+}
 use crate::storage::{
   AccountKey, GroupWorkflowMode, ImChannelConfig, ImChannelKind, ImChannelReplyMode,
   ImChannelRuntimeStatus, ImChannelTargetKind, ImWechatQrPollResult, ImWechatQrStartResult,
@@ -171,7 +184,11 @@ pub fn split_text_chunks(text: &str, max_chars: usize, max_chunks: usize) -> Vec
       break;
     }
     if chunks.len() + 1 == cap {
-      let suffix = "\n…（回复过长已截断，请在Sinaps Hub桌面端查看全文）";
+      let suffix = ui_text(
+        "\n…（回复过长已截断，请在Sinaps Hub桌面端查看全文）",
+        "\n… (Reply too long, truncated. See the full text in Sinaps Hub desktop)",
+        "\n… (Balasan terlalu panjang, dipotong. Lihat teks lengkapnya di Sinaps Hub desktop)",
+      );
       let take_len = limit.saturating_sub(suffix.chars().count()).max(80);
       let mut s: String = chars[idx..(idx + take_len).min(chars.len())]
         .iter()
@@ -847,10 +864,10 @@ pub fn parse_workflow_mode_arg(raw: &str) -> Option<GroupWorkflowMode> {
 
 pub fn workflow_mode_label(mode: GroupWorkflowMode) -> &'static str {
   match mode {
-    GroupWorkflowMode::Parallel => "并发问答",
-    GroupWorkflowMode::Review => "协作评审",
-    GroupWorkflowMode::A2aRelay => "AI互传接力",
-    GroupWorkflowMode::Commander => "指挥官统筹",
+    GroupWorkflowMode::Parallel => ui_text("并发问答", "Parallel Q&A", "Tanya jawab paralel"),
+    GroupWorkflowMode::Review => ui_text("协作评审", "Collaborative review", "Review bersama"),
+    GroupWorkflowMode::A2aRelay => ui_text("AI互传接力", "AI relay", "Estafet antar-AI"),
+    GroupWorkflowMode::Commander => ui_text("指挥官统筹", "Commander-led", "Dipimpin komandan"),
   }
 }
 
@@ -1153,8 +1170,10 @@ async fn handle_inbound_message(
   }
 
   if !is_sender_allowed(&cfg, &msg.sender_id) {
-    let reject = format!(
+    let reject = ui_fmt!(
       "未授权访问（你的发送者 ID：{}）。\n请先在Sinaps Hub桌面端「设置 → 外部消息通道」把该 ID 加入白名单。",
+      "Unauthorized (your sender ID: {}).\nAdd this ID to the allowlist first in Sinaps Hub desktop under \"Settings → External message channels\".",
+      "Akses ditolak (ID pengirimmu: {}).\nTambahkan ID ini ke daftar izin dulu di Sinaps Hub desktop, menu \"Pengaturan → Saluran pesan eksternal\".",
       msg.sender_id
     );
     let _ = sink.send_text(&reject).await;
@@ -1162,7 +1181,11 @@ async fn handle_inbound_message(
   }
 
   if let Some(cmd) = parse_im_command(&msg.text) {
-    let help_text = "Sinaps Hub控制指令：\n• /m：查看当前群成员与编号（配合 @1 或 @平台名 点名）\n• /mode [并行|评审|接力|指挥官]：查看或切换群聊模式\n• /commander 编号或名称：指定群指挥官\n• /group [群名]：查看全部群聊 / 切换目标群\n• /accounts：查看全部账号，/chat 账号名：切单聊\n• /status：查看当前绑定目标与模式\n• @1 @3 问题 或 @muse 问题：指定 1 个或多个成员回复";
+    let help_text = ui_text(
+      "Sinaps Hub控制指令：\n• /m：查看当前群成员与编号（配合 @1 或 @平台名 点名）\n• /mode [并行|评审|接力|指挥官]：查看或切换群聊模式\n• /commander 编号或名称：指定群指挥官\n• /group [群名]：查看全部群聊 / 切换目标群\n• /accounts：查看全部账号，/chat 账号名：切单聊\n• /status：查看当前绑定目标与模式\n• @1 @3 问题 或 @muse 问题：指定 1 个或多个成员回复",
+      "Sinaps Hub commands:\n• /m: list current group members and their numbers (use with @1 or @platform name)\n• /mode [parallel|review|relay|commander]: view or switch the group mode\n• /commander number or name: set the group commander\n• /group [group name]: list all groups / switch target group\n• /accounts: list all accounts; /chat account name: switch to a direct chat\n• /status: show the current target and mode\n• @1 @3 question or @muse question: ask one or more specific members",
+      "Perintah Sinaps Hub:\n• /m: lihat anggota grup sekarang beserta nomornya (pakai dengan @1 atau @nama platform)\n• /mode [parallel|review|relay|commander]: lihat atau ganti mode grup\n• /commander nomor atau nama: tentukan komandan grup\n• /group [nama grup]: lihat semua grup / ganti grup tujuan\n• /accounts: lihat semua akun; /chat nama akun: pindah ke chat pribadi\n• /status: lihat tujuan dan mode sekarang\n• @1 @3 pertanyaan atau @muse pertanyaan: tanya satu atau beberapa anggota tertentu",
+    );
     let needs_admin = matches!(
       cmd,
       ImCommand::ListMembers
@@ -1175,16 +1198,30 @@ async fn handle_inbound_message(
         | ImCommand::UseTarget(_)
     );
     let reply = if needs_admin && !is_im_admin(&cfg, &msg.sender_id) {
-      "仅管理员白名单内的发送者可执行管理指令（开启“允许所有人”时普通成员仅可正常提问）。".to_string()
+      ui_text(
+        "仅管理员白名单内的发送者可执行管理指令（开启“允许所有人”时普通成员仅可正常提问）。",
+        "Only senders on the admin allowlist can run management commands (with \"Allow everyone\" on, regular members can only ask questions).",
+        "Hanya pengirim di daftar admin yang bisa menjalankan perintah pengelolaan (kalau \"Izinkan semua orang\" aktif, anggota biasa cuma bisa bertanya).",
+      )
+      .to_string()
     } else {
       match cmd {
       ImCommand::Help => help_text.to_string(),
       ImCommand::Unknown(raw_cmd) => {
-        format!("未知指令：{raw_cmd}\n（以 `/` 开头为Sinaps Hub控制命令，不会发给 AI）\n\n{help_text}")
+        ui_fmt!(
+          "未知指令：{raw_cmd}\n（以 `/` 开头为Sinaps Hub控制命令，不会发给 AI）\n\n{help_text}",
+          "Unknown command: {raw_cmd}\n(Messages starting with `/` are Sinaps Hub commands and aren't sent to the AI)\n\n{help_text}",
+          "Perintah tidak dikenal: {raw_cmd}\n(Pesan yang diawali `/` adalah perintah Sinaps Hub dan tidak dikirim ke AI)\n\n{help_text}",
+        )
       }
       ImCommand::ListMembers => {
         if cfg.target_kind != ImChannelTargetKind::Group || cfg.target_group_id.is_none() {
-          "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊。".to_string()
+          ui_text(
+            "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊。",
+            "You're in direct-chat mode. Send `/group group name` to switch to a group first.",
+            "Sekarang mode chat pribadi. Kirim `/group nama grup` dulu untuk pindah ke grup.",
+          )
+          .to_string()
         } else {
           let gid = cfg.target_group_id.as_deref().unwrap_or("");
           match mgr.list_im_group_members(gid).await {
@@ -1194,10 +1231,10 @@ async fn handle_inbound_message(
                 .map(|(num, _, pname, alias, is_cmd, avail)| {
                   let mut tags = Vec::new();
                   if is_cmd {
-                    tags.push("指挥官");
+                    tags.push(ui_text("指挥官", "Commander", "Komandan"));
                   }
                   if !avail {
-                    tags.push("未登录");
+                    tags.push(ui_text("未登录", "Signed out", "Belum login"));
                   }
                   let tag_str = if tags.is_empty() {
                     String::new()
@@ -1208,8 +1245,10 @@ async fn handle_inbound_message(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-              format!(
+              ui_fmt!(
                 "群聊「{gname}」（模式：{}）：\n{lines}\n\n支持发 `@1 @2 问题` 或 `@muse 问题` 指定成员回复。",
+                "Group \"{gname}\" (mode: {}):\n{lines}\n\nSend `@1 @2 question` or `@muse question` to ask specific members.",
+                "Grup \"{gname}\" (mode: {}):\n{lines}\n\nKirim `@1 @2 pertanyaan` atau `@muse pertanyaan` untuk tanya anggota tertentu.",
                 workflow_mode_label(gmode)
               )
             }
@@ -1219,37 +1258,60 @@ async fn handle_inbound_message(
       }
       ImCommand::Mode(arg) => {
         if cfg.target_kind != ImChannelTargetKind::Group || cfg.target_group_id.is_none() {
-          "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊后再切模式。".to_string()
+          ui_text(
+            "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊后再切模式。",
+            "You're in direct-chat mode. Send `/group group name` to switch to a group, then change the mode.",
+            "Sekarang mode chat pribadi. Kirim `/group nama grup` untuk pindah ke grup, baru ganti mode.",
+          )
+          .to_string()
         } else {
           let gid = cfg.target_group_id.as_deref().unwrap_or("");
           if arg.is_empty() {
             match mgr.list_im_group_members(gid).await {
-              Ok((gname, gmode, _)) => format!(
+              Ok((gname, gmode, _)) => ui_fmt!(
                 "群聊「{gname}」当前模式：{}\n\n发送 `/mode <模式>` 切换：\n1. 并行（并发问答）\n2. 评审（协作评审）\n3. 接力（AI互传接力）\n4. 指挥官（指挥官统筹）",
+                "Group \"{gname}\" current mode: {}\n\nSend `/mode <mode>` to switch:\n1. parallel (Parallel Q&A)\n2. review (Collaborative review)\n3. relay (AI relay)\n4. commander (Commander-led)",
+                "Mode grup \"{gname}\" sekarang: {}\n\nKirim `/mode <mode>` untuk ganti:\n1. parallel (Tanya jawab paralel)\n2. review (Review bersama)\n3. relay (Estafet antar-AI)\n4. commander (Dipimpin komandan)",
                 workflow_mode_label(gmode)
               ),
               Err(err) => err,
             }
           } else if let Some(next_mode) = parse_workflow_mode_arg(&arg) {
             match mgr.set_im_group_workflow(&app, gid, next_mode).await {
-              Ok((gname, label)) => format!("群聊「{gname}」已切换为：{label}"),
+              Ok((gname, label)) => ui_fmt!(
+                "群聊「{gname}」已切换为：{label}",
+                "Group \"{gname}\" switched to: {label}",
+                "Grup \"{gname}\" diganti ke: {label}",
+              ),
               Err(err) => err,
             }
           } else {
-            "未识别的模式「".to_string()
-              + &arg
-              + "」。可选：并行 / 评审 / 接力 / 指挥官（或数字 1~4）。"
+            ui_fmt!(
+              "未识别的模式「{}」。可选：并行 / 评审 / 接力 / 指挥官（或数字 1~4）。",
+              "Unknown mode \"{}\". Options: parallel / review / relay / commander (or numbers 1–4).",
+              "Mode tidak dikenal \"{}\". Pilihan: parallel / review / relay / commander (atau angka 1–4).",
+              arg
+            )
           }
         }
       }
       ImCommand::Commander(arg) => {
         if cfg.target_kind != ImChannelTargetKind::Group || cfg.target_group_id.is_none() {
-          "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊。".to_string()
+          ui_text(
+            "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊。",
+            "You're in direct-chat mode. Send `/group group name` to switch to a group first.",
+            "Sekarang mode chat pribadi. Kirim `/group nama grup` dulu untuk pindah ke grup.",
+          )
+          .to_string()
         } else {
           let gid = cfg.target_group_id.as_deref().unwrap_or("");
           match mgr.set_im_group_commander(&app, gid, &arg).await {
             Ok((gname, label)) => {
-              format!("群聊「{gname}」已切换为指挥官模式，指挥官：{label}")
+              ui_fmt!(
+                "群聊「{gname}」已切换为指挥官模式，指挥官：{label}",
+                "Group \"{gname}\" switched to commander mode. Commander: {label}",
+                "Grup \"{gname}\" diganti ke mode komandan. Komandan: {label}",
+              )
             }
             Err(err) => err,
           }
@@ -1258,7 +1320,12 @@ async fn handle_inbound_message(
       ImCommand::ListGroups => {
         let groups = mgr.list_im_group_summaries().await;
         if groups.is_empty() {
-          "当前Sinaps Hub中暂无群聊，请先在桌面端创建一个群聊。".to_string()
+          ui_text(
+            "当前Sinaps Hub中暂无群聊，请先在桌面端创建一个群聊。",
+            "There are no groups in Sinaps Hub yet. Create one on the desktop app first.",
+            "Belum ada grup di Sinaps Hub. Buat grup dulu di app desktop.",
+          )
+          .to_string()
         } else {
           let lines = groups
             .into_iter()
@@ -1266,7 +1333,7 @@ async fn handle_inbound_message(
               let active_mark = if cfg.target_kind == ImChannelTargetKind::Group
                 && cfg.target_group_id.as_deref() == Some(gid.as_str())
               {
-                " [当前]"
+                ui_text(" [当前]", " [current]", " [aktif]")
               } else {
                 ""
               };
@@ -1274,13 +1341,22 @@ async fn handle_inbound_message(
             })
             .collect::<Vec<_>>()
             .join("\n");
-          format!("可用群聊：\n{lines}\n\n发送 `/group 群名` 或 `/use 群名` 可切换目标群。")
+          ui_fmt!(
+            "可用群聊：\n{lines}\n\n发送 `/group 群名` 或 `/use 群名` 可切换目标群。",
+            "Available groups:\n{lines}\n\nSend `/group group name` or `/use group name` to switch the target group.",
+            "Grup yang tersedia:\n{lines}\n\nKirim `/group nama grup` atau `/use nama grup` untuk ganti grup tujuan.",
+          )
         }
       }
       ImCommand::ListAccounts => {
         let accounts = mgr.list_im_account_summaries().await;
         if accounts.is_empty() {
-          "当前Sinaps Hub中暂无账号，请先在桌面端添加或登录账号。".to_string()
+          ui_text(
+            "当前Sinaps Hub中暂无账号，请先在桌面端添加或登录账号。",
+            "There are no accounts in Sinaps Hub yet. Add or sign in to an account on the desktop app first.",
+            "Belum ada akun di Sinaps Hub. Tambah atau login akun dulu di app desktop.",
+          )
+          .to_string()
         } else {
           let lines = accounts
             .into_iter()
@@ -1288,22 +1364,26 @@ async fn handle_inbound_message(
               let active_mark = if cfg.target_kind == ImChannelTargetKind::Direct
                 && cfg.target_account.as_ref() == Some(&key)
               {
-                " [当前]"
+                ui_text(" [当前]", " [current]", " [aktif]")
               } else {
                 ""
               };
-              let auth_tag = if authed { "" } else { "（未登录）" };
+              let auth_tag = if authed { "" } else { ui_text("（未登录）", " (signed out)", " (belum login)") };
               format!("• {pname} · {alias}{auth_tag}{active_mark}")
             })
             .collect::<Vec<_>>()
             .join("\n");
-          format!("可用账号：\n{lines}\n\n发送 `/chat 账号名` 可切换到该账号单聊。")
+          ui_fmt!(
+            "可用账号：\n{lines}\n\n发送 `/chat 账号名` 可切换到该账号单聊。",
+            "Available accounts:\n{lines}\n\nSend `/chat account name` to switch to a direct chat with that account.",
+            "Akun yang tersedia:\n{lines}\n\nKirim `/chat nama akun` untuk pindah ke chat pribadi dengan akun itu.",
+          )
         }
       }
       ImCommand::Status => {
         let mode_label = match cfg.reply_mode {
-          ImChannelReplyMode::Summary => "智能汇总",
-          ImChannelReplyMode::All => "全部成员回复",
+          ImChannelReplyMode::Summary => ui_text("智能汇总", "Smart summary", "Ringkasan pintar"),
+          ImChannelReplyMode::All => ui_text("全部成员回复", "All members reply", "Semua anggota membalas"),
         };
         let target_desc = match cfg.target_kind {
           ImChannelTargetKind::Group => {
@@ -1314,10 +1394,10 @@ async fn handle_inbound_message(
                 .into_iter()
                 .find(|(id, _, _)| id == gid)
                 .map(|(_, n, _)| n)
-                .unwrap_or_else(|| "未找到群聊".to_string()),
-              None => "未绑定群聊".to_string(),
+                .unwrap_or_else(|| ui_text("未找到群聊", "Group not found", "Grup tidak ditemukan").to_string()),
+              None => ui_text("未绑定群聊", "No group linked", "Belum ada grup terhubung").to_string(),
             };
-            format!("群聊「{gname}」")
+            ui_fmt!("群聊「{gname}」", "Group \"{gname}\"", "Grup \"{gname}\"")
           }
           ImChannelTargetKind::Direct => {
             if let Some(ref key) = cfg.target_account {
@@ -1325,19 +1405,21 @@ async fn handle_inbound_message(
                 .lookup_account_display(key)
                 .await
                 .unwrap_or_else(|| format!("{}::{}", key.provider_id.as_str(), key.uuid));
-              format!("单聊「{alias}」")
+              ui_fmt!("单聊「{alias}」", "Direct chat \"{alias}\"", "Chat pribadi \"{alias}\"")
             } else {
-              "未绑定单聊账号".to_string()
+              ui_text("未绑定单聊账号", "No direct-chat account linked", "Belum ada akun chat pribadi terhubung").to_string()
             }
           }
         };
-        format!(
+        ui_fmt!(
           "通道：{}（{}）\n绑定目标：{}\n回复模式：{}",
+          "Channel: {} ({})\nTarget: {}\nReply mode: {}",
+          "Saluran: {} ({})\nTujuan: {}\nMode balasan: {}",
           cfg.name,
           if cfg.kind == ImChannelKind::WechatIlink {
-            "微信 iLink"
+            ui_text("微信 iLink", "WeChat iLink", "WeChat iLink")
           } else {
-            "QQ 机器人"
+            ui_text("QQ 机器人", "QQ bot", "Bot QQ")
           },
           target_desc,
           mode_label
@@ -1345,45 +1427,80 @@ async fn handle_inbound_message(
       }
       ImCommand::UseGroup(keyword) => {
         if keyword.is_empty() {
-          "请指定群名关键词，例如：`/group 研发群`".to_string()
+          ui_text(
+            "请指定群名关键词，例如：`/group 研发群`",
+            "Give a group name keyword, e.g. `/group dev team`",
+            "Sebutkan kata kunci nama grup, contoh: `/group tim dev`",
+          )
+          .to_string()
         } else {
           match mgr
             .rebind_im_channel_group(&app, &channel_id, &keyword)
             .await
           {
-            Ok((_gid, name)) => format!("已切换绑定群聊为：「{name}」"),
+            Ok((_gid, name)) => ui_fmt!(
+              "已切换绑定群聊为：「{name}」",
+              "Linked group switched to: \"{name}\"",
+              "Grup terhubung diganti ke: \"{name}\"",
+            ),
             Err(err) => err,
           }
         }
       }
       ImCommand::UseAccount(keyword) => {
         if keyword.is_empty() {
-          "请指定账号名称关键词，例如：`/chat muse`".to_string()
+          ui_text(
+            "请指定账号名称关键词，例如：`/chat muse`",
+            "Give an account name keyword, e.g. `/chat muse`",
+            "Sebutkan kata kunci nama akun, contoh: `/chat muse`",
+          )
+          .to_string()
         } else {
           match mgr
             .rebind_im_channel_account(&app, &channel_id, &keyword)
             .await
           {
-            Ok((_key, label)) => format!("已切换绑定单聊账号为：「{label}」"),
+            Ok((_key, label)) => ui_fmt!(
+              "已切换绑定单聊账号为：「{label}」",
+              "Linked direct-chat account switched to: \"{label}\"",
+              "Akun chat pribadi terhubung diganti ke: \"{label}\"",
+            ),
             Err(err) => err,
           }
         }
       }
       ImCommand::UseTarget(keyword) => {
         if keyword.is_empty() {
-          "请指定目标群聊或账号关键词，例如：`/use 群聊1` 或 `/use muse`".to_string()
+          ui_text(
+            "请指定目标群聊或账号关键词，例如：`/use 群聊1` 或 `/use muse`",
+            "Give a target group or account keyword, e.g. `/use group1` or `/use muse`",
+            "Sebutkan kata kunci grup atau akun tujuan, contoh: `/use grup1` atau `/use muse`",
+          )
+          .to_string()
         } else {
           match mgr
             .rebind_im_channel_group(&app, &channel_id, &keyword)
             .await
           {
-            Ok((_gid, name)) => format!("已切换绑定群聊为：「{name}」"),
+            Ok((_gid, name)) => ui_fmt!(
+              "已切换绑定群聊为：「{name}」",
+              "Linked group switched to: \"{name}\"",
+              "Grup terhubung diganti ke: \"{name}\"",
+            ),
             Err(_) => match mgr
               .rebind_im_channel_account(&app, &channel_id, &keyword)
               .await
             {
-              Ok((_key, label)) => format!("已切换绑定单聊账号为：「{label}」"),
-              Err(_) => format!("未找到包含「{keyword}」的群聊或账号，可发送 `/groups` 或 `/accounts` 查看列表。"),
+              Ok((_key, label)) => ui_fmt!(
+              "已切换绑定单聊账号为：「{label}」",
+              "Linked direct-chat account switched to: \"{label}\"",
+              "Akun chat pribadi terhubung diganti ke: \"{label}\"",
+            ),
+              Err(_) => ui_fmt!(
+                "未找到包含「{keyword}」的群聊或账号，可发送 `/groups` 或 `/accounts` 查看列表。",
+                "No group or account matching \"{keyword}\". Send `/groups` or `/accounts` to see the list.",
+                "Tidak ada grup atau akun yang cocok dengan \"{keyword}\". Kirim `/groups` atau `/accounts` untuk lihat daftarnya.",
+              ),
             },
           }
         }
@@ -1413,7 +1530,11 @@ async fn handle_inbound_message(
         cancel_fwd.abort();
         if !*stop_rx.borrow() {
           let _ = sink
-            .send_text("当前通道尚未绑定目标群聊，请在Sinaps Hub设置或发送 `/group 群名` 进行绑定。")
+            .send_text(ui_text(
+              "当前通道尚未绑定目标群聊，请在Sinaps Hub设置或发送 `/group 群名` 进行绑定。",
+              "This channel isn't linked to a group yet. Link one in Sinaps Hub settings or send `/group group name`.",
+              "Saluran ini belum terhubung ke grup. Hubungkan di pengaturan Sinaps Hub atau kirim `/group nama grup`.",
+            ))
             .await;
         }
         return;
@@ -1446,7 +1567,11 @@ async fn handle_inbound_message(
         cancel_fwd.abort();
         if !*stop_rx.borrow() {
           let _ = sink
-            .send_text("当前通道尚未绑定单聊账号，请在Sinaps Hub「设置 → 外部消息通道」选择目标账号。")
+            .send_text(ui_text(
+              "当前通道尚未绑定单聊账号，请在Sinaps Hub「设置 → 外部消息通道」选择目标账号。",
+              "This channel isn't linked to a direct-chat account yet. Pick one in Sinaps Hub under \"Settings → External message channels\".",
+              "Saluran ini belum terhubung ke akun chat pribadi. Pilih akunnya di Sinaps Hub, menu \"Pengaturan → Saluran pesan eksternal\".",
+            ))
             .await;
         }
         return;
@@ -1487,7 +1612,11 @@ async fn handle_inbound_message(
         st.last_error = Some(clip_err_body(&err));
       });
       let _ = sink
-        .send_text("执行失败，请稍后重试或查看桌面端通道日志。")
+        .send_text(ui_text(
+          "执行失败，请稍后重试或查看桌面端通道日志。",
+          "Something went wrong. Try again later or check the channel log on the desktop app.",
+          "Gagal dijalankan. Coba lagi nanti atau cek log saluran di app desktop.",
+        ))
         .await;
     }
   }

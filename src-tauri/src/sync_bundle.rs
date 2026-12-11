@@ -63,6 +63,11 @@ pub struct SyncBundlePayload {
   pub proxy_pools: Vec<ProxyPool>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
+  /// Sinaps Hub: data Kantor (reaksi, Pustaka, keputusan, ringkasan, tugas). Opsional dan punya
+  /// versi skema sendiri; bundel lama tanpa bagian ini tetap bisa diimpor, dan app lama
+  /// mengabaikan bagian ini.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sinaps_kantor: Option<crate::sinaps_kantor_sync::KantorSyncPart>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +108,8 @@ pub struct SyncImportSummary {
   pub merged_external_agents: usize,
   #[serde(default)]
   pub merged_proxy_pools: usize,
+  /// Sinaps Hub: jumlah rekaman Kantor yang ditambah/diperbarui dari bundel.
+  pub merged_kantor_items: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2417,6 +2424,15 @@ mod tests {
         updated_at_ms: 1700000000000,
       }],
       provider_order: Vec::new(),
+      sinaps_kantor: Some(crate::sinaps_kantor_sync::KantorSyncPart {
+        library: vec![crate::sinaps_kantor_sync::KantorLibraryItem {
+          id: "lib-1".to_string(),
+          title: "Brand rules".to_string(),
+          updated_at: 1700000000000,
+          ..Default::default()
+        }],
+        ..Default::default()
+      }),
     };
 
     let encrypted = encrypt_sync_bundle(&payload, "pass1234").expect("encrypt ok");
@@ -2428,6 +2444,12 @@ mod tests {
     assert_eq!(dec.proxy_pools.len(), 1);
     assert_eq!(dec.proxy_pools[0].proxies, vec!["socks5://127.0.0.1:1080".to_string()]);
     assert_eq!(dec.proxy_pools[0].updated_at_ms, 1700000000000);
+    assert_eq!(dec.sinaps_kantor.as_ref().map(|k| k.library.len()), Some(1));
+    // Bundel lama (tanpa bagian sinapsKantor) tetap terbaca.
+    let mut legacy = serde_json::to_value(&dec).unwrap();
+    legacy.as_object_mut().unwrap().remove("sinapsKantor");
+    let legacy: SyncBundlePayload = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.sinaps_kantor.is_none());
     assert_eq!(
       dec.account_cookies["muse:11111111-1111-4111-8111-111111111111"][0].value,
       "secret-val"

@@ -130,6 +130,17 @@ pub struct AndroidInstallApkResponse {
   pub message: String,
 }
 
+/// Sinaps Hub: hasil `downloadAndInstallApk` dengan `downloadOnly: true`.
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidDownloadedApk {
+  pub status: String,
+  #[serde(default)]
+  pub message: String,
+  pub path: String,
+}
+
 #[cfg(mobile)]
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
   Builder::new("account-session")
@@ -384,6 +395,78 @@ pub async fn export_profile_cookies(
   Ok(resp.cookies)
 }
 
+/// Sinaps Hub: brankas cookie per akun (Android Keystore AES-256-GCM, lihat SinapsCookieVault.kt).
+/// `payload` hanya lewat IPC di memori; Kotlin yang mengenkripsi sebelum menulis ke disk.
+#[cfg(target_os = "android")]
+pub async fn cookie_vault_put(app: &AppHandle, uuid: &str, payload: String) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "cookieVaultPut",
+      serde_json::json!({ "uuid": uuid, "payload": payload }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CookieVaultGetResponse {
+  payload: Option<String>,
+}
+
+/// Ok(None) = tidak ada cadangan untuk akun ini.
+#[cfg(target_os = "android")]
+pub async fn cookie_vault_get(app: &AppHandle, uuid: &str) -> Result<Option<String>, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let resp: CookieVaultGetResponse = bridge
+    .0
+    .run_mobile_plugin_async("cookieVaultGet", serde_json::json!({ "uuid": uuid }))
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(resp.payload)
+}
+
+#[cfg(target_os = "android")]
+pub async fn cookie_vault_delete(app: &AppHandle, uuid: &str) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>("cookieVaultDelete", serde_json::json!({ "uuid": uuid }))
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieVaultListItem {
+  pub uuid: String,
+  pub saved_at_ms: i64,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CookieVaultListResponse {
+  items: Vec<CookieVaultListItem>,
+}
+
+#[cfg(target_os = "android")]
+pub async fn cookie_vault_list(app: &AppHandle) -> Result<Vec<CookieVaultListItem>, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let resp: CookieVaultListResponse = bridge
+    .0
+    .run_mobile_plugin_async("cookieVaultList", serde_json::json!({}))
+    .await
+    .map_err(|e| e.to_string())?;
+  Ok(resp.items)
+}
+
 #[cfg(mobile)]
 pub async fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
@@ -550,6 +633,43 @@ pub async fn download_and_install_apk(
         "userAgent": user_agent,
       }),
     )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Sinaps Hub: unduh APK saja (tanpa membuka pemasang) supaya Rust bisa memeriksa tanda tangan.
+#[cfg(target_os = "android")]
+pub async fn download_apk_only(
+  app: &AppHandle,
+  url: &str,
+  sha256: Option<&str>,
+  filename: &str,
+  user_agent: &str,
+) -> Result<AndroidDownloadedApk, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async(
+      "downloadAndInstallApk",
+      serde_json::json!({
+        "url": url,
+        "sha256": sha256,
+        "filename": filename,
+        "userAgent": user_agent,
+        "downloadOnly": true,
+      }),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Sinaps Hub: buka pemasang sistem untuk APK yang sudah lolos cek tanda tangan.
+#[cfg(target_os = "android")]
+pub async fn install_downloaded_apk(app: &AppHandle, path: &str) -> Result<AndroidInstallApkResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge
+    .0
+    .run_mobile_plugin_async("installDownloadedApk", serde_json::json!({ "path": path }))
     .await
     .map_err(|e| e.to_string())
 }

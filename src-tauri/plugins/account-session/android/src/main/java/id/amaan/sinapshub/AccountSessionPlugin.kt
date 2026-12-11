@@ -203,6 +203,17 @@ class ExportProfileCookiesArgs {
 }
 
 @InvokeArg
+class CookieVaultPutArgs {
+    var uuid: String = ""
+    var payload: String = ""
+}
+
+@InvokeArg
+class CookieVaultUuidArgs {
+    var uuid: String = ""
+}
+
+@InvokeArg
 class OpenExternalUrlArgs {
     var url: String = ""
 }
@@ -228,6 +239,14 @@ class DownloadApkArgs {
     var sha256: String? = null
     var filename: String = ""
     var userAgent: String = ""
+    // Sinaps Hub: true = unduh saja (Rust memverifikasi tanda tangan dulu, lalu memanggil
+    // installDownloadedApk). false = perilaku lama (unduh lalu langsung buka pemasang).
+    var downloadOnly: Boolean = false
+}
+
+@InvokeArg
+class InstallDownloadedApkArgs {
+    var path: String = ""
 }
 
 @TauriPlugin
@@ -703,6 +722,75 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    // Sinaps Hub: brankas cookie per akun (Android Keystore). Isi tidak pernah di-log; pesan
+    // error hanya teks umum tanpa isi cookie.
+    @Command
+    fun cookieVaultPut(invoke: Invoke) {
+        val args = invoke.parseArgs(CookieVaultPutArgs::class.java)
+        val ctx = activity.applicationContext
+        thread {
+            try {
+                SinapsCookieVault.put(ctx, args.uuid, args.payload)
+                invoke.resolve(JSObject())
+            } catch (e: SinapsCookieVault.VaultUnavailable) {
+                invoke.reject(e.message ?: "cookie vault unavailable")
+            } catch (t: Throwable) {
+                invoke.reject("cookie vault write failed")
+            }
+        }
+    }
+
+    @Command
+    fun cookieVaultGet(invoke: Invoke) {
+        val args = invoke.parseArgs(CookieVaultUuidArgs::class.java)
+        val ctx = activity.applicationContext
+        thread {
+            try {
+                val payload = SinapsCookieVault.get(ctx, args.uuid)
+                invoke.resolve(JSObject().apply { if (payload != null) put("payload", payload) })
+            } catch (e: SinapsCookieVault.VaultUnavailable) {
+                invoke.reject(e.message ?: "cookie vault unavailable")
+            } catch (t: Throwable) {
+                invoke.reject("cookie vault read failed")
+            }
+        }
+    }
+
+    @Command
+    fun cookieVaultDelete(invoke: Invoke) {
+        val args = invoke.parseArgs(CookieVaultUuidArgs::class.java)
+        val ctx = activity.applicationContext
+        thread {
+            try {
+                SinapsCookieVault.delete(ctx, args.uuid)
+                invoke.resolve(JSObject())
+            } catch (e: SinapsCookieVault.VaultUnavailable) {
+                invoke.reject(e.message ?: "cookie vault unavailable")
+            } catch (t: Throwable) {
+                invoke.reject("cookie vault delete failed")
+            }
+        }
+    }
+
+    @Command
+    fun cookieVaultList(invoke: Invoke) {
+        val ctx = activity.applicationContext
+        thread {
+            try {
+                val arr = JSArray()
+                for ((uuid, savedAt) in SinapsCookieVault.list(ctx)) {
+                    arr.put(JSObject().apply {
+                        put("uuid", uuid)
+                        put("savedAtMs", savedAt)
+                    })
+                }
+                invoke.resolve(JSObject().apply { put("items", arr) })
+            } catch (t: Throwable) {
+                invoke.reject("cookie vault list failed")
+            }
+        }
+    }
+
     @Command
     fun openExternalUrl(invoke: Invoke) {
         val args = invoke.parseArgs(OpenExternalUrlArgs::class.java)
@@ -886,6 +974,77 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         return false
     }
 
+    private fun launchApkInstall(invoke: Invoke, targetFile: File) {
+        activity.runOnUiThread {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${activity.packageName}"),
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(permIntent)
+                    val msg = AccountSessionLanguage.text("请先开启“允许安装未知来源应用”，开启后返回再次点击安装", "Enable \"Install unknown apps\" in settings, then return and tap Install again.", "Nyalakan \"Instal aplikasi tidak dikenal\" di setelan, lalu kembali dan ketuk Pasang lagi.")
+                    AccountSessionCoordinator.emitUpdateProgress(
+                        stage = "needs_permission",
+                        downloaded = targetFile.length(),
+                        total = targetFile.length(),
+                        percent = 100,
+                        message = msg,
+                    )
+                    val ret = JSObject().apply {
+                        put("status", "needs_permission")
+                        put("message", msg)
+                    }
+                    invoke.resolve(ret)
+                    return@runOnUiThread
+                }
+
+                val apkUri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    targetFile,
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivity(installIntent)
+                val msg = AccountSessionLanguage.text("已调起系统安装器，请按提示完成覆盖更新", "System installer opened. Follow prompts to update.", "Pemasang sistem terbuka. Ikuti petunjuknya untuk memperbarui.")
+                AccountSessionCoordinator.emitUpdateProgress(
+                    stage = "ready",
+                    downloaded = targetFile.length(),
+                    total = targetFile.length(),
+                    percent = 100,
+                    message = msg,
+                )
+                val ret = JSObject().apply {
+                    put("status", "installer_launched")
+                    put("message", msg)
+                }
+                invoke.resolve(ret)
+            } catch (t: Throwable) {
+                val err = t.message ?: AccountSessionLanguage.text("调起系统安装器失败", "Failed to open system installer", "Gagal membuka pemasang sistem")
+                AccountSessionCoordinator.emitUpdateProgress("error", 0L, null, null, err)
+                invoke.reject(err)
+            }
+        }
+    }
+
+    /** Sinaps Hub: pasang APK yang sudah diunduh (downloadOnly) dan lolos cek tanda tangan di Rust. */
+    @Command
+    fun installDownloadedApk(invoke: Invoke) {
+        val args = invoke.parseArgs(InstallDownloadedApkArgs::class.java)
+        val updatesDir = File(activity.cacheDir, "updates").canonicalFile
+        val target = runCatching { File(args.path).canonicalFile }.getOrNull()
+        if (target == null || target.parentFile != updatesDir || !target.isFile || !target.name.endsWith(".apk", ignoreCase = true)) {
+            invoke.reject(AccountSessionLanguage.text("安装包路径无效", "Invalid installer path", "Lokasi file pemasang tidak valid"))
+            return
+        }
+        launchApkInstall(invoke, target)
+    }
+
     @Command
     fun downloadAndInstallApk(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadApkArgs::class.java)
@@ -992,61 +1151,16 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     lastDownloadedPath = targetFile.absolutePath
                 }
 
-                activity.runOnUiThread {
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
-                            val permIntent = Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:${activity.packageName}"),
-                            ).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            activity.startActivity(permIntent)
-                            val msg = AccountSessionLanguage.text("请先开启“允许安装未知来源应用”，开启后返回再次点击安装", "Enable \"Install unknown apps\" in settings, then return and tap Install again.", "Nyalakan \"Instal aplikasi tidak dikenal\" di setelan, lalu kembali dan ketuk Pasang lagi.")
-                            AccountSessionCoordinator.emitUpdateProgress(
-                                stage = "needs_permission",
-                                downloaded = targetFile.length(),
-                                total = targetFile.length(),
-                                percent = 100,
-                                message = msg,
-                            )
-                            val ret = JSObject().apply {
-                                put("status", "needs_permission")
-                                put("message", msg)
-                            }
-                            invoke.resolve(ret)
-                            return@runOnUiThread
-                        }
-
-                        val apkUri = FileProvider.getUriForFile(
-                            activity,
-                            "${activity.packageName}.fileprovider",
-                            targetFile,
-                        )
-                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(apkUri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        activity.startActivity(installIntent)
-                        val msg = AccountSessionLanguage.text("已调起系统安装器，请按提示完成覆盖更新", "System installer opened. Follow prompts to update.", "Pemasang sistem terbuka. Ikuti petunjuknya untuk memperbarui.")
-                        AccountSessionCoordinator.emitUpdateProgress(
-                            stage = "ready",
-                            downloaded = targetFile.length(),
-                            total = targetFile.length(),
-                            percent = 100,
-                            message = msg,
-                        )
-                        val ret = JSObject().apply {
-                            put("status", "installer_launched")
-                            put("message", msg)
-                        }
-                        invoke.resolve(ret)
-                    } catch (t: Throwable) {
-                        val err = t.message ?: AccountSessionLanguage.text("调起系统安装器失败", "Failed to open system installer", "Gagal membuka pemasang sistem")
-                        AccountSessionCoordinator.emitUpdateProgress("error", 0L, null, null, err)
-                        invoke.reject(err)
+                if (args.downloadOnly) {
+                    val ret = JSObject().apply {
+                        put("status", "downloaded")
+                        put("message", AccountSessionLanguage.text("安装包已下载，正在校验签名...", "Installer downloaded, checking signature…", "File pemasang terunduh, memeriksa tanda tangan…"))
+                        put("path", targetFile.absolutePath)
                     }
+                    invoke.resolve(ret)
+                    return@thread
                 }
+                launchApkInstall(invoke, targetFile)
             } catch (t: Throwable) {
                 if (partFile.exists()) {
                     partFile.delete()

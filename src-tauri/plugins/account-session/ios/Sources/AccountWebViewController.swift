@@ -602,9 +602,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     capturedTypedIdentity = ""
     staleResetDone = false
     hasConfirmedAuth = false
-    backButton.setTitle(AccountSessionLanguage.text("← 返回", "← Back"), for: .normal)
-    reloadButton.setTitle(AccountSessionLanguage.text("刷新", "Refresh"), for: .normal)
-    popupCloseButton.setTitle(AccountSessionLanguage.text("关闭弹窗", "Close"), for: .normal)
+    backButton.setTitle(AccountSessionLanguage.text("← 返回", "← Back", "← Kembali"), for: .normal)
+    reloadButton.setTitle(AccountSessionLanguage.text("刷新", "Refresh", "Muat ulang"), for: .normal)
+    popupCloseButton.setTitle(AccountSessionLanguage.text("关闭弹窗", "Close", "Tutup"), for: .normal)
     titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(spec.alias)")
 
     closePopupWebView()
@@ -617,7 +617,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     guard let uuid = UUID(uuidString: spec.uuid) else {
       AccountSessionCoordinator.shared.emitSessionFailed(
         spec: spec,
-        reason: AccountSessionLanguage.text("iOS 多资料隔离初始化失败", "Failed to initialize iOS isolated profile")
+        reason: AccountSessionLanguage.text("iOS 多资料隔离初始化失败", "Failed to initialize iOS isolated profile", "Gagal menyiapkan profil terpisah iOS")
       )
       dismissSafely()
       return
@@ -630,7 +630,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         guard let proxyCfg = Self.buildHttpConnectProxyConfig(raw: proxyRaw) else {
           AccountSessionCoordinator.shared.emitSessionFailed(
             spec: spec,
-            reason: AccountSessionLanguage.text("iOS WebView 无法应用账号代理", "iOS WebView could not apply the account proxy")
+            reason: AccountSessionLanguage.text("iOS WebView 无法应用账号代理", "iOS WebView could not apply the account proxy", "WebView iOS gagal memakai proxy akun")
           )
           dismissSafely()
           return
@@ -644,7 +644,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       if let proxyRaw = spec.proxyUrl, !proxyRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         AccountSessionCoordinator.shared.emitSessionFailed(
           spec: spec,
-          reason: AccountSessionLanguage.text("网页账号代理需要 iOS 17 或更新版本", "Web account proxies require iOS 17 or later")
+          reason: AccountSessionLanguage.text("网页账号代理需要 iOS 17 或更新版本", "Web account proxies require iOS 17 or later", "Proxy akun web butuh iOS 17 atau lebih baru")
         )
         dismissSafely()
         return
@@ -850,7 +850,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           spec: currentSpec,
           reason: AccountSessionLanguage.text(
             "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie",
-            "Google OAuth is unavailable in embedded iOS WebView. Sign in via Chrome and import cookies."
+            "Google OAuth is unavailable in embedded iOS WebView. Sign in via Chrome and import cookies.",
+            "Google OAuth belum bisa di WebView bawaan iOS. Login lewat Chrome lalu impor Cookie."
           ),
           url: url.absoluteString
         )
@@ -950,7 +951,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             spec: self.currentSpec,
             reason: AccountSessionLanguage.text(
               "Google 安全策略禁止内置页授权，请改用邮箱/验证码登录，或在电脑端登录后同步登录态",
-              "Google blocks embedded WebView sign-in. Use email/code login or sync your session from desktop."
+              "Google blocks embedded WebView sign-in. Use email/code login or sync your session from desktop.",
+              "Google memblokir login di WebView bawaan. Pakai login email/kode, atau login di komputer lalu sinkronkan sesinya."
             ),
             url: nil
           )
@@ -994,7 +996,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         spec: currentSpec,
         reason: AccountSessionLanguage.text(
           "页面加载失败: \(nsErr.localizedDescription)",
-          "Page load failed: \(nsErr.localizedDescription)"
+          "Page load failed: \(nsErr.localizedDescription)",
+          "Halaman gagal dimuat: \(nsErr.localizedDescription)"
         )
       )
     }
@@ -1003,13 +1006,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private func showDownloadMessage(title: String, message: String) {
     guard viewIfLoaded?.window != nil, !isBeingDismissed, presentedViewController == nil else { return }
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("确定", "OK"), style: .default))
+    alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("确定", "OK", "OK"), style: .default))
     present(alert, animated: true)
   }
 
   private func showDownloadFailure(_ error: Error) {
     showDownloadMessage(
-      title: AccountSessionLanguage.text("下载失败", "Download failed"),
+      title: AccountSessionLanguage.text("下载失败", "Download failed", "Unduhan gagal"),
       message: error.localizedDescription
     )
   }
@@ -1028,7 +1031,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         spec: currentSpec,
         reason: AccountSessionLanguage.text(
           "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie",
-          "Google OAuth is unavailable in embedded iOS WebView. Sign in via Chrome and import cookies."
+          "Google OAuth is unavailable in embedded iOS WebView. Sign in via Chrome and import cookies.",
+          "Google OAuth belum bisa di WebView bawaan iOS. Login lewat Chrome lalu impor Cookie."
         ),
         url: target.absoluteString
       )
@@ -1058,7 +1062,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupWebView = popup
     popupCommitted = false
     popupDomainLabel.text = navigationAction.request.url?.host.map { "🔒 \($0)" }
-      ?? AccountSessionLanguage.text("登录窗口", "Sign-in window")
+      ?? AccountSessionLanguage.text("登录窗口", "Sign-in window", "Jendela login")
     return popup
   }
 
@@ -1632,10 +1636,11 @@ extension AccountWebViewController: WKDownloadDelegate {
         do {
           try fileManager.moveItem(at: file, to: destination)
           showDownloadMessage(
-            title: AccountSessionLanguage.text("下载完成", "Download complete"),
+            title: AccountSessionLanguage.text("下载完成", "Download complete", "Unduhan selesai"),
             message: AccountSessionLanguage.text(
               "已保存到「文件」→「Sinaps Hub」→ Downloads：\(name)",
-              "Saved in Files → Sinaps Hub → Downloads: \(name)"
+              "Saved in Files → Sinaps Hub → Downloads: \(name)",
+              "Tersimpan di Files → Sinaps Hub → Downloads: \(name)"
             )
           )
           return
