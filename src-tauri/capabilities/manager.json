@@ -186,6 +186,8 @@
     "allow-sinaps-update-signing-status",
     "allow-sinaps-adb-key-status",
     "allow-sinaps-adb-key-reset",
+    "allow-sinaps-adb-unlock",
+    "allow-sinaps-adb-lock",
     "allow-sinaps-adb-connect",
     "allow-sinaps-adb-screencap",
     "allow-sinaps-adb-input",
@@ -227,6 +229,8 @@
     "allow-sinaps-mcpm-rotate-token",
     "allow-sinaps-mcpm-pin-sync",
     "allow-sinaps-mcpm-approvals",
-    "allow-sinaps-mcpm-answer"
+    "allow-sinaps-mcpm-answer",
+    "allow-sinaps-approval-pin-required",
+    "allow-sinaps-approval-pin-confirm"
   ]
 }

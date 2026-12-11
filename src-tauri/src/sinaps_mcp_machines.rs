@@ -419,6 +419,8 @@ pub enum ApprovalOutcome {
   TooMany,
   /// Sesi klien dibuang saat kartu masih menunggu.
   SessionEnded,
+  /// Perintah berbahaya "diizinkan" tanpa PIN yang diperiksa backend (Gelombang I).
+  PinMissing,
 }
 
 /// Kartu yang sedang menunggu (untuk frontend yang baru dibuka).
@@ -455,6 +457,7 @@ async fn ask_approval(client: &str, p: &Prepared, ended: &AtomicBool) -> Approva
     "dangerous": !p.danger.is_empty(),
     "reason": sinaps_exec::danger_text(&p.danger),
     "allowSession": p.danger.is_empty(),
+    "pinRequired": !p.danger.is_empty(),
     "createdAtMs": created,
     "expiresAtMs": created + timeout_ms,
   });
@@ -464,6 +467,11 @@ async fn ask_approval(client: &str, p: &Prepared, ended: &AtomicBool) -> Approva
       return ApprovalOutcome::TooMany;
     }
     m.insert(id.clone(), card.clone());
+  }
+  let dangerous = !p.danger.is_empty();
+  let pin_binding = crate::sinaps_pin_gate::binding(&p.machine.machine_ref, &p.command);
+  if dangerous {
+    crate::sinaps_pin_gate::expect(&id, &pin_binding);
   }
   let mut rx = crate::desktop_tools::register_approval_waiter(id.clone());
   emit(APPROVAL_EVENT, &card);
@@ -492,11 +500,30 @@ async fn ask_approval(client: &str, p: &Prepared, ended: &AtomicBool) -> Approva
   if let Ok(mut m) = pending_lock().lock() {
     m.remove(&id);
   }
+  // Perintah berbahaya: "izinkan" hanya sah bila PIN sudah diperiksa backend untuk kartu ini.
+  let outcome = if dangerous {
+    match outcome {
+      ApprovalOutcome::AllowOnce | ApprovalOutcome::AllowSession => {
+        if crate::sinaps_pin_gate::take(&id, &pin_binding) {
+          ApprovalOutcome::AllowOnce
+        } else {
+          ApprovalOutcome::PinMissing
+        }
+      }
+      other => {
+        crate::sinaps_pin_gate::forget(&id);
+        other
+      }
+    }
+  } else {
+    outcome
+  };
   let label = match outcome {
     ApprovalOutcome::AllowOnce => "allow_once",
     ApprovalOutcome::AllowSession => "allow_session",
     ApprovalOutcome::Timeout => "timeout",
     ApprovalOutcome::SessionEnded => "session_ended",
+    ApprovalOutcome::PinMissing => "pin_missing",
     _ => "deny",
   };
   emit(APPROVAL_DONE_EVENT, &json!({ "id": id, "decision": label }));
@@ -713,6 +740,7 @@ async fn exec_with_approval(sess: &Arc<SessionEntry>, args: &Value) -> Value {
             "The user did not answer the approval card within 5 minutes, so the command was not run (treated as denied). Do not retry with a rewritten command.",
             "Kartu persetujuan tidak dijawab dalam 5 menit, perintah tidak dijalankan (dianggap ditolak). Jangan coba lagi dengan perintah yang diubah.",
           ),
+          ApprovalOutcome::PinMissing => crate::sinaps_pin_gate::missing_pin_text(),
           ApprovalOutcome::TooMany => t(
             "等待批准的命令太多，命令未运行。请稍后再试。",
             "Too many commands are waiting for approval; the command was not run. Try again later.",

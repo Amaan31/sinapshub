@@ -11,7 +11,7 @@
 
 export const KANTOR_SYNC_SCHEMA_VERSION = 1;
 /** Pengguna lokal untuk reaksi. App ini milik satu orang di semua perangkatnya, jadi reaksi di
- * HP dan laptop pemilik dianggap orang yang sama. Server Muse Talk nanti memakai id pengguna asli. */
+ * HP dan laptop pemilik dianggap orang yang sama. Server Ruang Sinaps nanti memakai id pengguna asli. */
 export const KANTOR_LOCAL_USER = "owner";
 
 export interface KantorReaction {
@@ -71,6 +71,14 @@ export interface KantorMachineLock {
   updatedAt: number;
   released: boolean;
 }
+/** Gelombang I: mesin favorit per akun. Status aktif/tidak seperti reaksi: hapus favorit = rekaman
+ * `active: false` (tanda hapus) yang ikut tersinkron; bentrok → `updatedAt` terbaru menang. */
+export interface KantorMachineFavorite {
+  accountKey: string;
+  machineRef: string;
+  active: boolean;
+  updatedAt: number;
+}
 export interface KantorSyncPart {
   schemaVersion: number;
   reactions: KantorReaction[];
@@ -80,6 +88,8 @@ export interface KantorSyncPart {
   tasks: KantorTask[];
   /** Tidak ada di bundel lama (sebelum Gelombang F). */
   machineLocks?: KantorMachineLock[];
+  /** Tidak ada di bundel lama (sebelum Gelombang I). */
+  machineFavorites?: KantorMachineFavorite[];
 }
 
 // ---- Bentuk data lokal (struktural, sama dengan yang dipakai hub.ts) ----
@@ -121,6 +131,8 @@ export interface LocalKantorState {
   tasks: LocalTask[];
   /** Disalin apa adanya (sudah membawa updatedAt sendiri), tidak lewat sidik/tanda hapus. */
   machineLocks?: KantorMachineLock[];
+  /** Gelombang I: akun → ref mesin favorit (data lama tanpa field ini tetap sah). */
+  machineFavorites?: Record<string, string[]>;
 }
 
 export interface KantorSyncMeta {
@@ -129,7 +141,7 @@ export interface KantorSyncMeta {
   /** kunci rekaman → updatedAt */
   ts: Record<string, number>;
   /** rekaman tanda hapus / reaksi nonaktif, disimpan supaya ikut terkirim */
-  tomb: Record<string, KantorReaction | KantorLibraryItem | KantorDecision | KantorTask>;
+  tomb: Record<string, KantorReaction | KantorLibraryItem | KantorDecision | KantorTask | KantorMachineFavorite>;
   /** reaksi pengguna lain (dari server/perangkat lain), disimpan apa adanya */
   others: KantorReaction[];
   lastSyncAt?: number;
@@ -142,6 +154,7 @@ export function emptyKantorMeta(): KantorSyncMeta {
 
 const SEP = "\u001f";
 const rKey = (msg: string, user: string, emoji: string) => `r:${msg}${SEP}${user}${SEP}${emoji}`;
+const fKey = (account: string, ref: string) => `f:${account}${SEP}${ref}`;
 
 type Content = Record<string, unknown>;
 interface Entry {
@@ -159,6 +172,11 @@ function entries(state: LocalKantorState, roomOf: (messageId: string) => string)
         content: { messageId, roomId: roomOf(messageId), userId: KANTOR_LOCAL_USER, emoji, active: true },
         naturalTs: 0,
       });
+    }
+  }
+  for (const [accountKey, refs] of Object.entries(state.machineFavorites ?? {})) {
+    for (const machineRef of refs) {
+      out.push({ key: fKey(accountKey, machineRef), content: { accountKey, machineRef, active: true }, naturalTs: 0 });
     }
   }
   for (const x of state.library) {
@@ -200,7 +218,7 @@ function entries(state: LocalKantorState, roomOf: (messageId: string) => string)
 
 /** Sidik gabungan seluruh data lokal; dipakai untuk mendeteksi perubahan selama exchange. */
 export function kantorFingerprint(state: LocalKantorState): string {
-  return JSON.stringify([state.reactions, state.library, state.decisions, state.roomSummaries, state.tasks, state.machineLocks ?? []]);
+  return JSON.stringify([state.reactions, state.library, state.decisions, state.roomSummaries, state.tasks, state.machineLocks ?? [], state.machineFavorites ?? {}]);
 }
 
 /** Ubah data lokal jadi bagian bundel. Memperbarui `meta` (sidik, waktu, tanda hapus). */
@@ -218,6 +236,7 @@ export function buildKantorPart(
     roomSummaries: [],
     tasks: [],
     machineLocks: (state.machineLocks ?? []).map((l) => ({ ...l, owner: l.owner ? { ...l.owner } : null })),
+    machineFavorites: [],
   };
   const seen = new Set<string>();
   for (const e of entries(state, roomOf)) {
@@ -242,7 +261,7 @@ export function buildKantorPart(
       delete meta.ts[key];
       continue;
     }
-    const tomb = key.startsWith("r:") ? { ...last, active: false, updatedAt: now } : { ...last, deleted: true, updatedAt: now };
+    const tomb = key.startsWith("r:") || key.startsWith("f:") ? { ...last, active: false, updatedAt: now } : { ...last, deleted: true, updatedAt: now };
     meta.tomb[key] = tomb as unknown as KantorSyncMeta["tomb"][string];
     meta.ts[key] = now;
   }
@@ -268,6 +287,9 @@ function pushRecord(part: KantorSyncPart, key: string, rec: Content): void {
     case "t":
       part.tasks.push(rec as unknown as KantorTask);
       break;
+    case "f":
+      (part.machineFavorites ??= []).push(rec as unknown as KantorMachineFavorite);
+      break;
   }
 }
 
@@ -281,6 +303,7 @@ export function applyKantorMerged(merged: KantorSyncPart, meta: KantorSyncMeta, 
     roomSummaries: {},
     tasks: [],
     machineLocks: (merged.machineLocks ?? []).map((l) => ({ ...l, owner: l.owner ? { ...l.owner } : null })),
+    machineFavorites: {},
   };
   const nextTomb: KantorSyncMeta["tomb"] = {};
   const nextTs: Record<string, number> = {};
@@ -294,6 +317,14 @@ export function applyKantorMerged(merged: KantorSyncPart, meta: KantorSyncMeta, 
     nextTs[key] = r.updatedAt;
     if (r.active) (state.reactions[r.messageId] ??= []).push(r.emoji);
     else nextTomb[key] = r;
+  }
+  for (const f of merged.machineFavorites ?? []) {
+    const key = fKey(f.accountKey, f.machineRef);
+    nextTs[key] = f.updatedAt;
+    if (f.active) {
+      const list = (state.machineFavorites![f.accountKey] ??= []);
+      if (!list.includes(f.machineRef)) list.push(f.machineRef);
+    } else nextTomb[key] = f;
   }
   for (const x of merged.library ?? []) {
     nextTs[`l:${x.id}`] = x.updatedAt;

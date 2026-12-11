@@ -27,12 +27,15 @@ mod sinaps_leases;
 mod sinaps_local;
 mod sinaps_mcp_http;
 mod sinaps_mcp_machines;
+mod sinaps_pin_gate;
+mod sinaps_adb_vault;
 mod sinaps_env;
 mod sinaps_exec;
 mod sinaps_exec_guard;
 mod sinaps_extensions;
 mod sinaps_kantor_sync;
 mod sinaps_sandbox;
+mod sinaps_keyfile;
 mod sinaps_secrets;
 mod sinaps_ssh;
 mod sinaps_tools;
@@ -1415,33 +1418,11 @@ fn sinaps_update_signing_status(webview: tauri::Webview) -> Result<updater::Upda
   Ok(updater::signing_status())
 }
 
-/// Sinaps Hub: tombol "Kendalikan" (adb). Kunci RSA adb milik app disimpan terenkripsi
-/// (AES-256-GCM, key `.sinaps-secrets.key`) di `adb-key.enc`; kunci privat tidak pernah dikirim ke
-/// WebView dan tidak pernah ditulis ke log.
-const SINAPS_ADB_KEY_FILE: &str = "adb-key.enc";
-
-fn sinaps_adb_paths() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-  let dir = sinaps_adb::data_dir().ok_or_else(|| "ADB_NOT_READY".to_string())?;
-  Ok((dir.join("accounts.json"), dir.join(SINAPS_ADB_KEY_FILE)))
-}
-
-fn sinaps_adb_read_key() -> Result<Option<rsa::RsaPrivateKey>, String> {
-  use base64::Engine;
-  let (store, file) = sinaps_adb_paths()?;
-  let sealed = match std::fs::read_to_string(&file) {
-    Ok(s) => s,
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-    Err(e) => return Err(format!("ADB_KEY_READ: {e}")),
-  };
-  let b64 = sinaps_secrets::open_text(&store, sealed.trim()).ok_or_else(|| "ADB_KEY_LOCKED".to_string())?;
-  let der = base64::engine::general_purpose::STANDARD
-    .decode(b64.trim())
-    .map_err(|_| "ADB_KEY_INVALID".to_string())?;
-  sinaps_adb::key_from_der(&der).map(Some)
-}
-
+/// Sinaps Hub: tombol "Kendalikan" (adb). Gelombang I: kunci RSA adb milik app ada di brankas PIN
+/// (`sinaps_adb_vault`, file `adb-key.pin`); kunci privat hanya di memori Rust setelah dibuka dengan PIN,
+/// tidak pernah dikirim ke WebView dan tidak pernah ditulis ke log.
 async fn sinaps_adb_key(create: bool) -> Result<Option<rsa::RsaPrivateKey>, String> {
-  if let Some(key) = sinaps_adb_read_key()? {
+  if let Some(key) = sinaps_adb_vault::current_key()? {
     return Ok(Some(key));
   }
   if !create {
@@ -1451,25 +1432,7 @@ async fn sinaps_adb_key(create: bool) -> Result<Option<rsa::RsaPrivateKey>, Stri
   let key = tauri::async_runtime::spawn_blocking(sinaps_adb::generate_key)
     .await
     .map_err(|e| format!("keygen task: {e}"))??;
-  use base64::Engine;
-  let der = sinaps_adb::key_to_der(&key)?;
-  let (store, file) = sinaps_adb_paths()?;
-  let sealed = sinaps_secrets::seal_text(&store, &base64::engine::general_purpose::STANDARD.encode(der))?;
-  let tmp = file.with_extension("enc.tmp");
-  let mut opts = std::fs::OpenOptions::new();
-  opts.write(true).create(true).truncate(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    opts.mode(0o600);
-  }
-  {
-    use std::io::Write;
-    let mut f = opts.open(&tmp).map_err(|e| format!("ADB_KEY_WRITE: {e}"))?;
-    f.write_all(sealed.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("ADB_KEY_WRITE: {e}"))?;
-  }
-  std::fs::rename(&tmp, &file).map_err(|e| format!("ADB_KEY_WRITE: {e}"))?;
-  Ok(Some(key))
+  sinaps_adb_vault::store_new_key(key).map(Some)
 }
 
 #[derive(serde::Serialize)]
@@ -1478,6 +1441,10 @@ struct SinapsAdbKeyStatus {
   exists: bool,
   fingerprint: Option<String>,
   error: Option<String>,
+  /// Gelombang I: kunci ada tapi brankas PIN belum dibuka.
+  locked: bool,
+  /// Masih format lama; dipindah ke brankas saat dibuka dengan PIN.
+  legacy: bool,
 }
 
 fn sinaps_adb_manager_only(webview: &tauri::Webview) -> Result<(), String> {
@@ -1490,27 +1457,34 @@ fn sinaps_adb_manager_only(webview: &tauri::Webview) -> Result<(), String> {
 #[tauri::command]
 fn sinaps_adb_key_status(webview: tauri::Webview) -> Result<SinapsAdbKeyStatus, String> {
   sinaps_adb_manager_only(&webview)?;
-  Ok(match sinaps_adb_read_key() {
-    Ok(Some(key)) => SinapsAdbKeyStatus {
-      exists: true,
-      fingerprint: sinaps_adb::pubkey_fingerprint(&key.to_public_key()).ok(),
-      error: None,
-    },
-    Ok(None) => SinapsAdbKeyStatus { exists: false, fingerprint: None, error: None },
-    Err(e) => SinapsAdbKeyStatus { exists: true, fingerprint: None, error: Some(e) },
-  })
+  let st = sinaps_adb_vault::status();
+  Ok(SinapsAdbKeyStatus { exists: st.exists, fingerprint: st.fingerprint, error: st.error, locked: st.locked, legacy: st.legacy })
+}
+
+/// Gelombang I: buka brankas kunci adb dengan PIN (diperiksa backend; salah 5x → terkunci 60 dtk).
+/// Kunci format lama dipindah ke brankas di sini (kunci sama → perangkat tidak minta izin ulang).
+#[tauri::command]
+async fn sinaps_adb_unlock(webview: tauri::Webview, pin: String) -> Result<SinapsAdbKeyStatus, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let st = tauri::async_runtime::spawn_blocking(move || sinaps_adb_vault::unlock(&pin))
+    .await
+    .map_err(|e| format!("unlock task: {e}"))??;
+  Ok(SinapsAdbKeyStatus { exists: st.exists, fingerprint: st.fingerprint, error: st.error, locked: st.locked, legacy: st.legacy })
+}
+
+/// Gelombang I: kunci lagi brankas adb (dipanggil saat brankas PIN dikunci).
+#[tauri::command]
+fn sinaps_adb_lock(webview: tauri::Webview) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_adb_vault::lock();
+  Ok(())
 }
 
 /// Hapus kunci adb app (perangkat harus mengizinkan kunci baru lagi).
 #[tauri::command]
 async fn sinaps_adb_key_reset(webview: tauri::Webview) -> Result<(), String> {
   sinaps_adb_manager_only(&webview)?;
-  let (_, file) = sinaps_adb_paths()?;
-  match std::fs::remove_file(&file) {
-    Ok(()) => Ok(()),
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-    Err(e) => Err(format!("ADB_KEY_WRITE: {e}")),
-  }
+  sinaps_adb_vault::reset()
 }
 
 #[tauri::command]
@@ -1817,7 +1791,41 @@ async fn sinaps_mcpm_rotate_token(webview: tauri::Webview, pin: String) -> Resul
 #[tauri::command]
 fn sinaps_mcpm_pin_sync(webview: tauri::Webview, pin: String, old_pin: Option<String>) -> Result<bool, String> {
   sinaps_manager_only(&webview)?;
-  sinaps_mcp_machines::pin_sync(&pin, old_pin.as_deref())?;
+  // Gelombang I: kunci adb di brankas ikut dibungkus ulang dengan PIN baru. Urutan dibuat aman
+  // (tinjauan Codex): PIN lama diverifikasi lewat penghitung salah-5x dulu, kunci adb dibungkus ulang,
+  // baru PIN backend diganti; bila penggantian PIN gagal, bungkus ulang dibatalkan ke PIN lama.
+  let rewrapped = match old_pin.as_deref() {
+    Some(old) if old != pin && sinaps_mcp_machines::pin_is_set() && sinaps_adb_vault::status().exists => {
+      if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
+        return Err("MCPM_PIN_FORMAT".into());
+      }
+      sinaps_mcp_machines::verify_pin(old)?;
+      sinaps_adb_vault::rewrap(old, &pin).map_err(|e| format!("ADB_KEY_REWRAP: {e}"))?;
+      Some(old.to_string())
+    }
+    _ => None,
+  };
+  if let Err(e) = sinaps_mcp_machines::pin_sync(&pin, old_pin.as_deref()) {
+    if let Some(old) = rewrapped {
+      let _ = sinaps_adb_vault::rewrap(&pin, &old);
+    }
+    return Err(e);
+  }
+  Ok(true)
+}
+
+/// Gelombang I: apakah kartu persetujuan ini (perintah mesin berbahaya) butuh PIN backend.
+#[tauri::command]
+fn sinaps_approval_pin_required(webview: tauri::Webview, approval_id: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_pin_gate::required(&approval_id))
+}
+
+/// Gelombang I: PIN untuk satu kartu berbahaya; diperiksa backend (salah 5x → terkunci 60 dtk).
+#[tauri::command]
+fn sinaps_approval_pin_confirm(webview: tauri::Webview, approval_id: String, pin: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_pin_gate::confirm(&approval_id, &pin)?;
   Ok(true)
 }
 
@@ -3852,6 +3860,7 @@ pub fn run() {
       sinaps_kantor_sync::init(&app_data_dir);
       updater::init_signing_log(&app_data_dir);
       sinaps_adb::init(&app_data_dir);
+      sinaps_adb_vault::init(&app_data_dir);
       sinaps_leases::init(&app_data_dir);
       {
         use tauri::Emitter;
@@ -4088,6 +4097,8 @@ pub fn run() {
       sinaps_update_signing_status,
       sinaps_adb_key_status,
       sinaps_adb_key_reset,
+      sinaps_adb_unlock,
+      sinaps_adb_lock,
       sinaps_adb_connect,
       sinaps_adb_screencap,
       sinaps_adb_input,
@@ -4130,6 +4141,8 @@ pub fn run() {
       sinaps_mcpm_pin_sync,
       sinaps_mcpm_approvals,
       sinaps_mcpm_answer,
+      sinaps_approval_pin_required,
+      sinaps_approval_pin_confirm,
       sinaps_extensions_set_enabled,
       sinaps_extensions_remove,
       sinaps_extensions_install,

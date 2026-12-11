@@ -185,32 +185,15 @@ impl FileVault {
   }
 
   fn read_key(&self) -> Option<[u8; 32]> {
-    let raw = fs::read_to_string(self.key_path()).ok()?;
-    B64.decode(raw.trim()).ok()?.try_into().ok()
+    crate::sinaps_keyfile::read(&self.key_path(), parse_key)
   }
 
   fn load_or_create_key(&self) -> Result<[u8; 32], String> {
-    let path = self.key_path();
-    if path.exists() {
-      // Rusak: jangan ditimpa diam-diam; entri lama tidak akan bisa dibuka lagi.
-      return self.read_key().ok_or_else(|| "cookie vault key file is invalid; not overwriting it".to_string());
-    }
-    fs::create_dir_all(&self.root).map_err(|e| format!("cookie vault dir: {}", e.kind()))?;
-    let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
-    match private_create_new(&path) {
-      Ok(mut file) => {
-        file
-          .write_all(B64.encode(key).as_bytes())
-          .and_then(|_| file.sync_all())
-          .map_err(|e| format!("cookie vault key write: {}", e.kind()))?;
-        Ok(key)
-      }
-      Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-        self.read_key().ok_or_else(|| "cookie vault key file is invalid".to_string())
-      }
-      Err(e) => Err(format!("cookie vault key create: {}", e.kind())),
-    }
+    crate::sinaps_keyfile::load_or_create(&self.key_path(), "cookie vault", parse_key, || {
+      let mut key = [0u8; 32];
+      OsRng.fill_bytes(&mut key);
+      (key, B64.encode(key))
+    })
   }
 
   pub fn put(&self, entry: &VaultEntry) -> Result<(), String> {
@@ -291,6 +274,10 @@ impl FileVault {
     out.sort();
     out
   }
+}
+
+fn parse_key(raw: &str) -> Option<[u8; 32]> {
+  B64.decode(raw).ok()?.try_into().ok()
 }
 
 fn private_create_new(path: &Path) -> std::io::Result<fs::File> {

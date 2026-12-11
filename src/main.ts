@@ -97,6 +97,7 @@ function localizeAccountAlias(alias: string | null | undefined): string {
 }
 import "./styles.css";
 import { avatarOverrideUrl, initHub, openHub, openRumahAmaan } from "./sinaps/hub";
+import { confirmApprovalPin } from "./sinaps/pinGate";
 import type {
   AccountKey,
   AccountRecord,
@@ -10735,7 +10736,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                         ${msg.pendingApproval.options
                           .map(
                             (opt) =>
-                              `<button class="btn mini-test-btn direct-approve-action-btn ${opt.destructive ? "danger-outline" : "primary"}" data-approve-msg-id="${escapeHtml(msg.id)}" data-approve-decision="${escapeHtml(opt.decision)}" type="button" ${cueStageBusy ? "disabled" : ""}>${escapeHtml(opt.label)}</button>`
+                              `<button class="btn mini-test-btn direct-approve-action-btn ${opt.destructive ? "danger-outline" : "primary"}" data-approve-msg-id="${escapeHtml(msg.id)}" data-approve-decision="${escapeHtml(opt.decision)}" data-approve-approval-id="${escapeHtml(msg.pendingApproval?.approvalId ?? "")}" type="button" ${cueStageBusy ? "disabled" : ""}>${escapeHtml(opt.label)}</button>`
                           )
                           .join("")}
                         ${cfg.canSwitchWebView ? `<button class="btn mini-test-btn direct-switch-webview-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("切回网页端处理")}</button>` : ""}
@@ -12403,7 +12404,7 @@ function renderGroupMessagesHtml(
                           ${ap.options
                             .map(
                               (opt) =>
-                                `<button class="btn mini-test-btn ${opt.destructive ? "danger-outline" : "primary"}" data-group-approve-msg-id="${escapeHtml(msg.id)}" data-group-approve-decision="${escapeHtml(opt.decision)}" type="button">${escapeHtml(opt.label)}</button>`
+                                `<button class="btn mini-test-btn ${opt.destructive ? "danger-outline" : "primary"}" data-group-approve-msg-id="${escapeHtml(msg.id)}" data-group-approve-decision="${escapeHtml(opt.decision)}" data-group-approve-approval-id="${escapeHtml(ap.approvalId ?? "")}" type="button">${escapeHtml(opt.label)}</button>`
                             )
                             .join("")}
                           ${senderKey && !meta?.isExternal ? `<button class="btn mini-test-btn" type="button" ${jumpAttrs}>${tHtml("切回网页端")}</button>` : ""}
@@ -13258,10 +13259,11 @@ function bindGroupMessageRegionEvents(
   });
 
   scopeRoot.querySelectorAll<HTMLButtonElement>("[data-group-approve-msg-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const msgId = btn.dataset.groupApproveMsgId ?? "";
       const decision = btn.dataset.groupApproveDecision ?? "";
       if (!msgId || !decision) return;
+      if (decision.startsWith("allow") && !(await confirmApprovalPin(btn.dataset.groupApproveApprovalId ?? "", btn.closest(".direct-approval-card")?.querySelector(".direct-approval-summary")?.textContent ?? "", (m) => window.alert(m)))) return;
       void submitGroupApproval(msgId, decision);
     });
   });
@@ -14476,10 +14478,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-group-approve-msg-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const msgId = btn.dataset.groupApproveMsgId ?? "";
       const decision = btn.dataset.groupApproveDecision ?? "";
       if (!msgId || !decision) return;
+      if (decision.startsWith("allow") && !(await confirmApprovalPin(btn.dataset.groupApproveApprovalId ?? "", btn.closest(".direct-approval-card")?.querySelector(".direct-approval-summary")?.textContent ?? "", (m) => window.alert(m)))) return;
       void submitGroupApproval(msgId, decision);
     });
   });
@@ -18096,6 +18099,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const decision = btn.dataset.approveDecision ?? "";
         if (!msgId || !decision) return;
         void runCueStageAction(async () => {
+          if (decision.startsWith("allow") && !(await confirmApprovalPin(btn.dataset.approveApprovalId ?? "", btn.closest(".direct-approval-card")?.querySelector(".direct-approval-summary")?.textContent ?? "", (m) => window.alert(m)))) return;
           snapshot = await invoke<ManagerSnapshot>("resolve_direct_approval", {
             providerId: activeDirectPid,
             uuid: activeCueUuid,

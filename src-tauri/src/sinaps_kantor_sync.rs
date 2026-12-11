@@ -39,6 +39,7 @@ const MAX_DECISIONS: usize = 5_000;
 const MAX_SUMMARIES: usize = 1_000;
 const MAX_TASKS: usize = 2_000;
 const MAX_LOCKS: usize = 1_000;
+const MAX_FAVORITES: usize = 5_000;
 const MAX_ID: usize = 200;
 /// Jam perangkat lain boleh maju paling banyak 1 hari; lebih dari itu dipotong supaya
 /// satu perangkat dengan jam salah tidak "menang selamanya".
@@ -271,6 +272,19 @@ fn merge_locks(base: &mut Vec<KantorMachineLock>, incoming: Vec<KantorMachineLoc
   }
 }
 
+/// Gelombang I: mesin favorit per akun. Status aktif/tidak (seperti reaksi): hapus favorit =
+/// `active: false` yang ikut tersinkron; bentrok → `updated_at` terbaru menang di semua mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KantorMachineFavorite {
+  pub account_key: String,
+  pub machine_ref: String,
+  #[serde(default)]
+  pub active: bool,
+  #[serde(default)]
+  pub updated_at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KantorSyncPart {
@@ -288,6 +302,9 @@ pub struct KantorSyncPart {
   pub tasks: Vec<KantorTask>,
   #[serde(default)]
   pub machine_locks: Vec<KantorMachineLock>,
+  /// Gelombang I; bundel lama tanpa field ini tetap terbaca.
+  #[serde(default)]
+  pub machine_favorites: Vec<KantorMachineFavorite>,
 }
 
 impl Default for KantorSyncPart {
@@ -300,6 +317,7 @@ impl Default for KantorSyncPart {
       room_summaries: Vec::new(),
       tasks: Vec::new(),
       machine_locks: Vec::new(),
+      machine_favorites: Vec::new(),
     }
   }
 }
@@ -312,6 +330,7 @@ impl KantorSyncPart {
       && self.room_summaries.is_empty()
       && self.tasks.is_empty()
       && self.machine_locks.is_empty()
+      && self.machine_favorites.is_empty()
   }
 }
 
@@ -403,6 +422,11 @@ pub fn sanitize(mut part: KantorSyncPart, now_ms: u64) -> KantorSyncPart {
     }
     x.updated_at = clamp_ts(x.updated_at.max(x.created_at), now_ms);
     x.created_at = clamp_ts(x.created_at, now_ms);
+  }
+  part.machine_favorites.retain(|x| valid_id(&x.machine_ref) && !x.account_key.trim().is_empty() && x.account_key.len() <= 420);
+  part.machine_favorites.truncate(MAX_FAVORITES);
+  for x in &mut part.machine_favorites {
+    x.updated_at = clamp_ts(x.updated_at, now_ms);
   }
   part.machine_locks.retain(|x| valid_id(&x.machine_ref));
   part.machine_locks.truncate(MAX_LOCKS);
@@ -497,6 +521,15 @@ pub fn merge_into(base: &mut KantorSyncPart, incoming: KantorSyncPart, mode: Mer
     &mut stats,
   );
   merge_keyed(&mut base.tasks, incoming.tasks, mode, |x| x.id.clone(), |x| x.updated_at, |x| x.deleted, &mut stats);
+  merge_keyed(
+    &mut base.machine_favorites,
+    incoming.machine_favorites,
+    MergeMode::Local, // status aktif/tidak: hapus favorit ikut tersinkron, terbaru menang
+    |x| format!("{}\u{1f}{}", x.account_key, x.machine_ref),
+    |x| x.updated_at,
+    |_| false,
+    &mut stats,
+  );
   // Kunci mesin: aturan sama di kedua mode (lihat lock_incoming_wins).
   merge_locks(&mut base.machine_locks, incoming.machine_locks, now_ms, &mut stats);
   stats
@@ -577,6 +610,35 @@ mod tests {
 
   fn react(msg: &str, user: &str, emoji: &str, active: bool, at: u64) -> KantorReaction {
     KantorReaction { message_id: msg.into(), user_id: user.into(), emoji: emoji.into(), active, updated_at: at, ..Default::default() }
+  }
+
+  fn fav(acc: &str, r: &str, active: bool, at: u64) -> KantorMachineFavorite {
+    KantorMachineFavorite { account_key: acc.into(), machine_ref: r.into(), active, updated_at: at }
+  }
+
+  #[test]
+  fn machine_favorites_latest_wins_and_delete_syncs() {
+    // Bundel lama tanpa machineFavorites tetap terbaca.
+    let old: KantorSyncPart = serde_json::from_str(r#"{"schemaVersion":1,"reactions":[]}"#).unwrap();
+    assert!(old.machine_favorites.is_empty());
+    let mut base = KantorSyncPart { machine_favorites: vec![fav("a", "dev:1", true, 10), fav("a", "dev:2", true, 10)], ..Default::default() };
+    // Perangkat lain menghapus dev:1 (lebih baru) dan menambah dev:3; salinan lama dev:2 nonaktif kalah.
+    let inc = KantorSyncPart {
+      machine_favorites: vec![fav("a", "dev:1", false, 20), fav("a", "dev:3", true, 15), fav("a", "dev:2", false, 5)],
+      ..Default::default()
+    };
+    let st = merge_into(&mut base, inc, MergeMode::Import, 1_000);
+    assert_eq!(st.added, 1);
+    let get = |r: &str| base.machine_favorites.iter().find(|x| x.machine_ref == r).unwrap().active;
+    assert!(!get("dev:1"), "hapus favorit ikut tersinkron walau mode impor");
+    assert!(get("dev:2"), "tanda hapus lebih lama tidak menang");
+    assert!(get("dev:3"));
+    // Ditambah lagi setelah dihapus (lebih baru) → aktif lagi.
+    merge_into(&mut base, KantorSyncPart { machine_favorites: vec![fav("a", "dev:1", true, 30)], ..Default::default() }, MergeMode::Import, 1_000);
+    assert!(base.machine_favorites.iter().find(|x| x.machine_ref == "dev:1").unwrap().active);
+    // Rekaman rusak dibuang.
+    let s2 = sanitize(KantorSyncPart { machine_favorites: vec![fav("", "dev:9", true, 1), fav("a", "", true, 1)], ..Default::default() }, 1_000);
+    assert!(s2.machine_favorites.is_empty());
   }
 
   #[test]

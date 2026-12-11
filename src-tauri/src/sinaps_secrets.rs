@@ -11,7 +11,6 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rand::rngs::OsRng;
 use rand::RngCore;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "enc:v1:";
@@ -21,54 +20,21 @@ fn key_path(store_path: &Path) -> PathBuf {
   store_path.with_file_name(KEY_FILE)
 }
 
-fn read_key(store_path: &Path) -> Option<[u8; 32]> {
-  let raw = fs::read_to_string(key_path(store_path)).ok()?;
-  let decoded = B64.decode(raw.trim()).ok()?;
-  decoded.try_into().ok()
+fn parse_key(raw: &str) -> Option<[u8; 32]> {
+  B64.decode(raw).ok()?.try_into().ok()
 }
 
+fn read_key(store_path: &Path) -> Option<[u8; 32]> {
+  crate::sinaps_keyfile::read(&key_path(store_path), parse_key)
+}
+
+/// Tanpa hard link: Android menolak `link()` di folder data app (lihat sinaps_keyfile).
 fn load_or_create_key(store_path: &Path) -> Result<[u8; 32], String> {
-  let path = key_path(store_path);
-  if path.exists() {
-    // File ada tapi rusak: jangan ditimpa (key lama hilang = semua API key tak bisa dibuka).
-    return read_key(store_path).ok_or_else(|| "secret key file is invalid; not overwriting it".to_string());
-  }
-  if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent).map_err(|e| format!("secret key dir: {e}"))?;
-  }
-  let mut key = [0u8; 32];
-  OsRng.fill_bytes(&mut key);
-  // Tulis ke file sementara dulu, lalu pasang dengan hard link (atomik, gagal bila sudah ada).
-  // Dengan create_new langsung, thread lain bisa membaca file yang masih kosong di antara
-  // pembuatan dan penulisan lalu menganggapnya rusak (ditemukan uji paralel Gelombang G).
-  let mut nonce = [0u8; 8];
-  OsRng.fill_bytes(&mut nonce);
-  let tmp = path.with_extension(format!("tmp-{}", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-  let mut opts = fs::OpenOptions::new();
-  opts.write(true).create_new(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    opts.mode(0o600);
-  }
-  {
-    use std::io::Write;
-    let mut file = opts.open(&tmp).map_err(|e| format!("secret key create: {e}"))?;
-    if let Err(e) = file.write_all(B64.encode(key).as_bytes()).and_then(|_| file.sync_all()) {
-      let _ = fs::remove_file(&tmp);
-      return Err(format!("secret key write: {e}"));
-    }
-  }
-  let linked = fs::hard_link(&tmp, &path);
-  let _ = fs::remove_file(&tmp);
-  match linked {
-    Ok(()) => Ok(key),
-    // Dibuat proses/thread lain barusan (isinya sudah lengkap): pakai milik dia.
-    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-      read_key(store_path).ok_or_else(|| "secret key file is invalid".to_string())
-    }
-    Err(e) => Err(format!("secret key create: {e}")),
-  }
+  crate::sinaps_keyfile::load_or_create(&key_path(store_path), "secret", parse_key, || {
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    (key, B64.encode(key))
+  })
 }
 
 fn seal(key: &[u8; 32], plain: &str) -> Result<String, String> {

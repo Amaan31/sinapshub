@@ -4,6 +4,7 @@
 // Overlay ini elemen sendiri di <body> supaya frame baru tidak memicu render ulang seluruh hub.
 import { invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "../i18n";
+import { adbVaultErrorText, ensureAdbUnlocked } from "./pinGate";
 
 interface ConnectInfo {
   address: string;
@@ -72,6 +73,12 @@ export function adbErrorText(e: unknown, address = ""): string {
       return t("The device sent too much data.");
     case "ADB_KEY_LOCKED":
       return t("The ADB key cannot be decrypted (the app's secret key file is missing or changed). Reset the ADB key in Devices.");
+    case "ADB_KEY_PIN_REQUIRED":
+      return t("The ADB key is locked in the PIN vault. Unlock it with your PIN first.");
+    case "ADB_KEY_PIN_MISMATCH":
+    case "ADB_KEY_MIGRATE":
+    case "ADB_KEY_REWRAP":
+      return adbVaultErrorText(raw);
     case "ADB_KEY_INVALID":
       return t("The saved ADB key is damaged. Reset the ADB key in Devices.");
     case "ADB_TIMEOUT":
@@ -141,6 +148,10 @@ async function connect(): Promise<void> {
   const s = session;
   if (!s) return;
   showReconnect(false);
+  if (!(await ensureAdbUnlocked(t("Controlling a device"), (m) => setStatus(m, true)))) {
+    showReconnect(true);
+    return;
+  }
   setStatus(t("Connecting to {0}… If the device asks \"Allow USB debugging?\", tap Allow.", s.address));
   try {
     await invoke<ConnectInfo>("sinaps_adb_connect", { address: s.address });

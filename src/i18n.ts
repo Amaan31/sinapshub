@@ -52,6 +52,11 @@ export function getLanguage(): AppLanguage {
   return language;
 }
 
+/** Tag BCP 47 untuk format jam/tanggal (Intl) yang mengikuti bahasa app, bukan bahasa sistem. */
+export function dateLocale(): string {
+  return language === "id" ? "id-ID" : language;
+}
+
 export function setLanguage(next: AppLanguage): void {
   language = next;
   document.documentElement.lang = next;

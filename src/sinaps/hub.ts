@@ -4,7 +4,7 @@
 // UI menulis "belum diatur" dengan jujur.
 import { invoke } from "./invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
-import { escapeHtml, t, tBackend, tHtml } from "../i18n";
+import { dateLocale, escapeHtml, t, tBackend, tHtml } from "../i18n";
 import type {
   AccountKey,
   AccountRecord,
@@ -58,6 +58,23 @@ import { adbErrorText, openAdbControl } from "./adbControl";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
+import { confirmApprovalPin, ensureAdbUnlocked, type AdbKeyStatus } from "./pinGate";
+import {
+  RuangServerClient,
+  RuangServerError,
+  SERVER_ROOM_PREFIX,
+  memberKeyToAccount,
+  mergeMessages,
+  serverMessageNumber,
+  serverMessageToChat,
+  supabaseBase,
+  topicMetaFromServer,
+  type RuangSession,
+  type ServerMember,
+  type ServerMessage,
+  type ServerRoom,
+} from "./ruangServer";
+import { bindSwipeReply, renderTopic, renderTopicList, type RuangCtx, type RuangState, type TopicFilter, type TopicMeta } from "./ruangSinaps";
 import {
   activeLock,
   connectionGuide,
@@ -289,6 +306,25 @@ interface LibraryItem {
 let library: LibraryItem[] = loadJson("library", []);
 const officePrefs: { builder: string } = Object.assign({ builder: "" }, loadJson<Partial<{ builder: string }>>("officePrefs", {}));
 const roomSearch: Record<string, string> = {};
+// Gelombang I: Ruang Sinaps (Kantor = grup bertopik, ruang = topik). Metadata topik disimpan di perangkat.
+const ruang: RuangState = {
+  topics: loadJson<Record<string, TopicMeta>>("ruangTopics", {}),
+  open: null,
+  filter: "all",
+  memberFilter: null,
+  search: "",
+  replyTo: {},
+  showInfo: false,
+};
+const ruangFiles: Record<string, Array<{ name: string; mimeType: string; dataBase64: string; size: number }>> = {};
+let ruangScrollBottom = false;
+const RUANG_MAX_FILE = 8 * 1024 * 1024;
+function saveRuang(): void {
+  saveJson("ruangTopics", ruang.topics);
+}
+function topicMeta(gid: string): TopicMeta {
+  return (ruang.topics[gid] ??= {});
+}
 let librarySearch = "";
 // Data Kantor ikut bundel sinkron terenkripsi (lihat kantor-sync.ts).
 let kantorMeta: KantorSyncMeta = Object.assign(emptyKantorMeta(), loadJson<Partial<KantorSyncMeta>>("kantorSyncMeta", {}));
@@ -555,7 +591,7 @@ function fmtTime(ms: number | undefined | null): string {
   if (diff < 60_000) return t("just now");
   if (diff < 3_600_000) return t("{0} min ago", Math.round(diff / 60_000));
   if (diff < 86_400_000) return t("{0} h ago", Math.round(diff / 3_600_000));
-  return d.toLocaleString();
+  return d.toLocaleString(dateLocale());
 }
 
 function directChat(a: { providerId: string; uuid: string }) {
@@ -1039,6 +1075,18 @@ function root(): HTMLElement {
     document.body.appendChild(el);
     el.addEventListener("click", (ev) => void onClick(ev).finally(() => scheduleKantorSync()));
     el.addEventListener("change", (ev) => void onChange(ev).finally(() => scheduleKantorSync()));
+    bindSwipeReply(el, (gid, msgId) => {
+      ruang.replyTo[gid] = msgId;
+      render();
+      (document.getElementById(`room-msg-${gid}`) as HTMLInputElement | null)?.focus();
+    });
+    el.addEventListener("keydown", (ev) => {
+      const inp = ev.target as HTMLElement;
+      if (ev.key === "Enter" && !ev.shiftKey && inp.classList.contains("rs-input")) {
+        ev.preventDefault();
+        inp.closest(".rs-compose")?.querySelector<HTMLElement>(".rs-send")?.click();
+      }
+    });
   }
   return el;
 }
@@ -1046,7 +1094,10 @@ function root(): HTMLElement {
 function render(): void {
   if (!open) return;
   const el = root();
-  const scroll = el.querySelector(".sx-main")?.scrollTop ?? 0;
+  const mainBefore = el.querySelector<HTMLElement>(".sx-main");
+  const scroll = mainBefore?.scrollTop ?? 0;
+  // Ruang Sinaps: pesan baru masuk saat pengguna sedang di bawah → tetap ikut ke bawah.
+  if (mainBefore && ruang.open && el.querySelector(".rs-topic-view") && mainBefore.scrollHeight - mainBefore.scrollTop - mainBefore.clientHeight < 80) ruangScrollBottom = true;
   el.innerHTML = `
     <div class="sx-shell">
       <header class="sx-top">
@@ -1071,6 +1122,7 @@ function render(): void {
   if (main) main.scrollTop = scroll;
   el.querySelector(".sx-nav-item.is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   hydrateAvatars(el);
+  afterRuangRender(el);
 }
 
 function renderPage(): string {
@@ -1217,7 +1269,7 @@ function pageHealth(): string {
       const exp = a.cookieSessionOnly
         ? t("session cookie")
         : a.cookieExpiresAtMs
-          ? new Date(a.cookieExpiresAtMs).toLocaleString()
+          ? new Date(a.cookieExpiresAtMs).toLocaleString(dateLocale())
           : t("unknown");
       const err = (snap?.accountErrors ?? []).find((e) => e.providerId === a.providerId && e.uuid === a.uuid);
       return `<tr>
@@ -1334,7 +1386,7 @@ function pageApprovals(): string {
     .slice(0, 100)
     .map(
       (l) =>
-        `<li><span class="sx-muted">${escapeHtml(new Date(l.at).toLocaleString())}</span> ${escapeHtml(l.account)} — ${escapeHtml(l.decision)}${l.auto ? ` (${tHtml("auto")})` : ""}: ${escapeHtml(l.summary)}</li>`
+        `<li><span class="sx-muted">${escapeHtml(new Date(l.at).toLocaleString(dateLocale()))}</span> ${escapeHtml(l.account)} — ${escapeHtml(l.decision)}${l.auto ? ` (${tHtml("auto")})` : ""}: ${escapeHtml(l.summary)}</li>`
     )
     .join("");
   return `
@@ -1356,7 +1408,7 @@ function accountSelect(id: string, list: AccountRecord[], selected = ""): string
 
 function pageOffice(): string {
   const tabs: Array<[typeof officeTab, string]> = [
-    ["rooms", "Division rooms"],
+    ["rooms", "Ruang Sinaps"],
     ["tasks", "Task board"],
     ["review", "Review room"],
     ["library", "Library"],
@@ -1372,50 +1424,255 @@ function pageOffice(): string {
   return head + officeServerPage();
 }
 
-function officeRooms(): string {
-  const rooms = snap?.groupChats ?? [];
+// ------------------------------------------------------------------ Ruang Sinaps lewat server (Gelombang I)
+// Aktif hanya bila alamat Supabase + publishable key diisi dan pengguna menekan "Masuk". Tanpa itu: lokal.
+const RUANG_SESSION = "office.ruangSession";
+let ruangClient: RuangServerClient | null = null;
+let ruangClientSig = "";
+const srv = {
+  rooms: [] as ServerRoom[],
+  members: {} as Record<string, ServerMember[]>,
+  msgs: {} as Record<string, ServerMessage[]>,
+  error: "",
+  loadedAt: 0,
+};
+let srvPollTimer: number | null = null;
+let srvPolling = false;
+
+function ruangServerClient(): RuangServerClient | null {
+  const base = supabaseBase(officeServer.supabaseUrl);
+  if (!base || !vaultUnlocked()) return null;
+  const key = vaultGet(OFFICE_SUPA_KEY);
+  if (!key) return null;
+  if (ruangClient && ruangClientSig === `${base}|${key}`) return ruangClient;
+  let session: RuangSession | null = null;
+  try {
+    const raw = vaultGet(RUANG_SESSION);
+    session = raw ? (JSON.parse(raw) as RuangSession) : null;
+  } catch {
+    session = null;
+  }
+  ruangClient = new RuangServerClient(base, key, officeHttp, session, (x) => {
+    void vaultSet(RUANG_SESSION, x ? JSON.stringify(x) : null).catch(() => undefined);
+  });
+  ruangClientSig = `${base}|${key}`;
+  return ruangClient;
+}
+
+function srvErrorText(e: unknown): string {
+  if (e instanceof RuangServerError) {
+    const known: Record<string, string> = {
+      ANON_DISABLED: t("Ruang Sinaps server: turn on Anonymous sign-ins in Supabase (Authentication > Sign In / Providers) first."),
+      UNAUTHORIZED: t("Ruang Sinaps server: access refused. Sign in again or check the key."),
+      SCHEMA_MISSING: t("Ruang Sinaps server: schema.sql has not been run yet."),
+      NOT_SIGNED_IN: t("Ruang Sinaps server: not signed in yet."),
+      EMPTY: t("Message is empty"),
+    };
+    return known[e.code] ?? t("Ruang Sinaps server error (HTTP {0}): {1}", e.status, e.message.slice(0, 160));
+  }
+  return errText(e);
+}
+
+/** Ambil daftar ruang (+ anggota) dan pesan baru (keyset) untuk ruang yang sedang dibuka. */
+async function srvRefresh(openRoomId?: string): Promise<void> {
+  const c = ruangServerClient();
+  if (!c?.signedIn) return;
+  try {
+    if (!openRoomId || Date.now() - srv.loadedAt > 60_000) {
+      srv.rooms = await c.listRooms();
+      srv.loadedAt = Date.now();
+      // Metadata topik ruang server mengikuti server (lastReadAt tetap per perangkat).
+      for (const r of srv.rooms) {
+        const m = topicMeta(`${SERVER_ROOM_PREFIX}${r.id}`);
+        Object.assign(m, topicMetaFromServer(r));
+      }
+      saveRuang();
+    }
+    const ids = openRoomId ? [openRoomId] : [];
+    for (const id of ids) {
+      srv.members[id] = await c.listMembers(id);
+      const cache = srv.msgs[id] ?? [];
+      const after = cache.length ? cache[cache.length - 1].id : 0;
+      const fresh = await c.fetchMessages(id, after);
+      if (fresh.length || !srv.msgs[id]) srv.msgs[id] = mergeMessages(cache, fresh);
+      const me = c.userKey;
+      const last = srv.msgs[id][srv.msgs[id].length - 1]?.id;
+      if (me && last) await c.touchPresence(id, me, last).catch(() => undefined);
+    }
+    srv.error = "";
+  } catch (e) {
+    srv.error = srvErrorText(e);
+  }
+}
+
+function serverTopics(): GroupChatRecord[] {
+  const c = ruangClient;
+  if (!c?.signedIn) return [];
+  return srv.rooms.map((r) => {
+    const members = srv.members[r.id] ?? [];
+    const names = new Map(members.map((m) => [m.member_key, m.display_name] as [string, string]));
+    const keys = members.map((m) => memberKeyToAccount(m.member_key)).filter((x): x is { providerId: string; uuid: string } => !!x) as AccountKey[];
+    const roles = members
+      .filter((m) => m.role !== "member")
+      .map((m) => ({ member: memberKeyToAccount(m.member_key), role: m.role === "owner" ? t("Owner") : t("Admin") }))
+      .filter((x) => x.member) as GroupChatRecord["memberRoles"];
+    return {
+      id: `${SERVER_ROOM_PREFIX}${r.id}`,
+      name: r.name,
+      members: keys,
+      createdAtMs: 0,
+      messages: (srv.msgs[r.id] ?? []).map((m) => serverMessageToChat(m, c.userKey, names)) as unknown as GroupChatMessage[],
+      sharedContext: "",
+      sharedSkills: [],
+      memberRoles: roles,
+    };
+  });
+}
+
+/** Polling hemat: hanya saat topik server sedang terbuka di layar. */
+function srvSyncPolling(): void {
+  const want = open && page === "office" && officeTab === "rooms" && !!ruang.open?.startsWith(SERVER_ROOM_PREFIX);
+  if (want && srvPollTimer === null) {
+    const every = officeServer.lowEgressPolling ? 15_000 : 6_000;
+    srvPollTimer = window.setInterval(() => {
+      if (srvPolling || !ruang.open?.startsWith(SERVER_ROOM_PREFIX)) return;
+      srvPolling = true;
+      const before = JSON.stringify(srv.msgs[ruang.open.slice(SERVER_ROOM_PREFIX.length)]?.slice(-1) ?? []);
+      void srvRefresh(ruang.open.slice(SERVER_ROOM_PREFIX.length)).finally(() => {
+        srvPolling = false;
+        const id = ruang.open?.slice(SERVER_ROOM_PREFIX.length) ?? "";
+        if (JSON.stringify(srv.msgs[id]?.slice(-1) ?? []) !== before) render();
+      });
+    }, every);
+  } else if (!want && srvPollTimer !== null) {
+    window.clearInterval(srvPollTimer);
+    srvPollTimer = null;
+  }
+}
+
+/** Topik server: simpan perubahan metadata ke server (hanya owner ruang yang berhasil). */
+async function pushServerTopic(gid: string): Promise<void> {
+  if (!gid.startsWith(SERVER_ROOM_PREFIX)) return;
+  const c = ruangServerClient();
+  if (!c?.signedIn) return;
+  const m = topicMeta(gid);
+  try {
+    const ok = await c.updateTopic(gid.slice(SERVER_ROOM_PREFIX.length), {
+      icon: m.icon ?? "",
+      topic_order: m.pinned ? 1 : 0,
+      closed_at: m.closed ? new Date().toISOString() : null,
+      pinned_message_id: serverMessageNumber(m.pinnedMsgId),
+    });
+    if (!ok) setFlash(t("Only the room owner can change this topic on the server; the change is kept on this device only."));
+  } catch (e) {
+    setFlash(srvErrorText(e));
+  }
+}
+
+function serverTopicExtras(g: GroupChatRecord): string {
+  const id = g.id.slice(SERVER_ROOM_PREFIX.length);
   const signed = accounts().filter(isLoggedIn);
-  const roomCards = rooms
-    .map((g) => {
-      const platforms = Array.from(new Set(g.members.map((m) => providerName(m.providerId)))).join(", ");
-      const q = (roomSearch[g.id] ?? "").trim().toLowerCase();
-      const last = q
-        ? g.messages.filter((m) => m.content.toLowerCase().includes(q) || (m.senderName ?? "").toLowerCase().includes(q)).slice(-30)
-        : g.messages.slice(-8);
-      const sum = roomSummaries[g.id];
-      const waiting = pendingReplies.some((p) => p.kind === "summary" && p.ref === g.id);
-      const gid = escapeHtml(g.id);
-      return `<article class="sx-card">
-        <h3 class="sx-h">${escapeHtml(g.name)} <span class="sx-muted">· ${g.members.length} ${tHtml("members")} · ${escapeHtml(platforms)}</span></h3>
-        <div class="sx-members">${g.members.map((mk) => memberChip(mk, gid)).join("")}</div>
-        <input class="sx-input" data-room-search="${gid}" value="${escapeHtml(roomSearch[g.id] ?? "")}" maxlength="80" placeholder="${tHtml("Search messages in this room")}"/>
-        ${q ? `<p class="sx-muted">${tHtml("{0} matching messages", last.length)}</p>` : ""}
-        <div class="sx-room-log">${last.map((m) => roomMessageHtml(m)).join("") || `<div class="sx-muted">${q ? tHtml("Nothing found") : tHtml("No messages yet")}</div>`}</div>
-        <div class="sx-row"><input id="room-msg-${gid}" class="sx-input" maxlength="8000" placeholder="${tHtml("Message to the room (type @name to send only to that member)")}"/><button class="sx-btn sx-primary" data-act="room-send" data-gid="${gid}">${tHtml("Send")}</button></div>
-        <div class="sx-row"><input id="room-bell-${gid}" class="sx-input" maxlength="1000" placeholder="${tHtml("What should the agent builder fix or add? (optional)")}"/><button class="sx-btn" data-act="room-bell" data-gid="${gid}">${tHtml("Ring the agent builder")}</button></div>
-        <h4 class="sx-sub">${tHtml("Running summary")}</h4>
-        <p class="sx-pre">${sum ? escapeHtml(sum.text) : `<span class="sx-muted">${tHtml("No summary yet")}</span>`}</p>
-        ${sum ? `<p class="sx-muted">${tHtml("Updated")} ${escapeHtml(fmtTime(sum.at))}</p>` : ""}
-        <div class="sx-row">${accountSelect(`room-sumacc-${gid}`, signed)}<button class="sx-btn" data-act="room-summary" data-gid="${gid}" ${waiting ? "disabled" : ""}>${waiting ? tHtml("Waiting for reply…") : tHtml("Update summary")}</button></div>
-        <h4 class="sx-sub">${tHtml("Important decisions")}</h4>
-        <ul class="sx-list">${decisions
-          .filter((d) => d.room === g.id)
-          .slice(0, 20)
-          .map((d) => `<li><span class="sx-muted">${escapeHtml(new Date(d.at).toLocaleDateString())}</span> ${escapeHtml(d.text)}</li>`)
-          .join("")}</ul>
-        <div class="sx-row"><input id="room-dec-${gid}" class="sx-input" maxlength="1000" placeholder="${tHtml("Write a decision to keep")}"/><button class="sx-btn" data-act="room-decision" data-gid="${gid}">${tHtml("Save decision")}</button></div>
-      </article>`;
-    })
-    .join("");
-  return `
-    ${card(
-      t("New division room"),
-      `<p class="sx-muted">${tHtml("A room can hold accounts from every platform in the app, not only Muse.")}</p>
-       <input id="room-name" class="sx-input" maxlength="40" placeholder="${tHtml("Room name, e.g. Content team")}"/>
+  return `<h4 class="sx-sub">${tHtml("Server room")}</h4>
+    <p class="sx-muted">${tHtml("Room ID (share it with the join code through a private channel):")} <code>${escapeHtml(id)}</code></p>
+    <p class="sx-muted">${tHtml("AI accounts in this app do not answer server rooms automatically yet; messages here are between people and devices that joined.")}</p>
+    <div class="sx-row">${accountSelect(`srv-addacc-${escapeHtml(id)}`, signed)}<button class="sx-btn" data-act="srv-add-member" data-room="${escapeHtml(id)}">${tHtml("Add my account to this room")}</button></div>`;
+}
+
+function ruangServerCard(): string {
+  const c = ruangServerClient();
+  let state: string;
+  if (!supabaseBase(officeServer.supabaseUrl)) state = `<div class="sx-status warn">${tHtml("Server address not filled in: Ruang Sinaps stays local on this device.")}</div>`;
+  else if (!vaultUnlocked()) state = `<div class="sx-status warn">${tHtml("Unlock the vault in Security to use saved keys.")}</div>`;
+  else if (!c) state = `<div class="sx-status warn">${tHtml("Supabase publishable key not saved in the vault")}</div>`;
+  else if (!c.signedIn) state = `<div class="sx-status warn">${tHtml("Not signed in to the server")}</div>`;
+  else state = `<div class="sx-status ok">${tHtml("Signed in. {0} server rooms appear as topics in Ruang Sinaps.", srv.rooms.length)}</div>`;
+  const signedIn = !!c?.signedIn;
+  return card(
+    t("Ruang Sinaps over the server"),
+    `${state}
+     ${srv.error ? `<div class="sx-status warn">${escapeHtml(srv.error)}</div>` : ""}
+     <p class="sx-muted">${tHtml("Uses Supabase anonymous sign-in on your own project. The session is kept only in this device's PIN vault.")}</p>
+     <div class="sx-row">
+       ${c && !signedIn ? `<button class="sx-btn sx-primary" data-act="srv-signin">${tHtml("Sign in to the server")}</button>` : ""}
+       ${signedIn ? `<button class="sx-btn" data-act="srv-refresh">${tHtml("Refresh rooms")}</button><button class="sx-btn" data-act="srv-signout">${tHtml("Sign out")}</button>` : ""}
+     </div>
+     ${signedIn
+       ? `<h4 class="sx-sub">${tHtml("New server room")}</h4>
+          <div class="sx-row"><input id="srv-room-name" class="sx-input" maxlength="80" placeholder="${tHtml("Topic name, e.g. Content team")}"/><input id="srv-room-code" class="sx-input" maxlength="64" placeholder="${tHtml("Join code (optional)")}"/><button class="sx-btn" data-act="srv-room-create">${tHtml("Create")}</button></div>
+          <h4 class="sx-sub">${tHtml("Join a server room")}</h4>
+          <div class="sx-row"><input id="srv-join-id" class="sx-input" maxlength="40" placeholder="${tHtml("Room ID")}"/><input id="srv-join-code" class="sx-input" maxlength="64" placeholder="${tHtml("Join code")}"/><input id="srv-join-name" class="sx-input" maxlength="80" placeholder="${tHtml("Your name in the room")}"/><button class="sx-btn" data-act="srv-room-join">${tHtml("Join")}</button></div>`
+       : ""}`
+  );
+}
+
+function topicExtras(g: GroupChatRecord): string {
+  if (g.id.startsWith(SERVER_ROOM_PREFIX)) return serverTopicExtras(g);
+  const signed = accounts().filter(isLoggedIn);
+  const sum = roomSummaries[g.id];
+  const waiting = pendingReplies.some((p) => p.kind === "summary" && p.ref === g.id);
+  const gid = escapeHtml(g.id);
+  return `<h4 class="sx-sub">${tHtml("Running summary")}</h4>
+    <p class="sx-pre">${sum ? escapeHtml(sum.text) : `<span class="sx-muted">${tHtml("No summary yet")}</span>`}</p>
+    ${sum ? `<p class="sx-muted">${tHtml("Updated")} ${escapeHtml(fmtTime(sum.at))}</p>` : ""}
+    <div class="sx-row">${accountSelect(`room-sumacc-${gid}`, signed)}<button class="sx-btn" data-act="room-summary" data-gid="${gid}" ${waiting ? "disabled" : ""}>${waiting ? tHtml("Waiting for reply…") : tHtml("Update summary")}</button></div>
+    <h4 class="sx-sub">${tHtml("Important decisions")}</h4>
+    <ul class="sx-list">${decisions
+      .filter((d) => d.room === g.id)
+      .slice(0, 20)
+      .map((d) => `<li><span class="sx-muted">${escapeHtml(new Date(d.at).toLocaleDateString(dateLocale()))}</span> ${escapeHtml(d.text)}</li>`)
+      .join("")}</ul>
+    <div class="sx-row"><input id="room-dec-${gid}" class="sx-input" maxlength="1000" placeholder="${tHtml("Write a decision to keep")}"/><button class="sx-btn" data-act="room-decision" data-gid="${gid}">${tHtml("Save decision")}</button></div>
+    <h4 class="sx-sub">${tHtml("Agent builder")}</h4>
+    <div class="sx-row"><input id="room-bell-${gid}" class="sx-input" maxlength="1000" placeholder="${tHtml("What should the agent builder fix or add? (optional)")}"/><button class="sx-btn" data-act="room-bell" data-gid="${gid}">${tHtml("Ring the agent builder")}</button></div>`;
+}
+
+function ruangCtx(): RuangCtx {
+  return {
+    rooms: [...(snap?.groupChats ?? []), ...serverTopics()],
+    findAcc,
+    accKey: k,
+    accLabel,
+    avatarHtml,
+    memberStatus,
+    mentionName,
+    myReactions: (id) => reactions[id] ?? [],
+    otherReactions: (id, r) => otherReactionCount(kantorMeta, id, r),
+    reactions: REACTIONS,
+    topicExtras,
+    newTopicCard: () =>
+      `<p class="sx-muted">${tHtml("A topic can hold accounts from every platform in the app, not only Muse.")}</p>
+       <input id="room-name" class="sx-input" maxlength="40" placeholder="${tHtml("Topic name, e.g. Content team")}"/>
        ${accountPicker("room", new Set())}
-       <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create room")}</button></div>`
-    )}
-    ${roomCards || `<div class="sx-empty">${tHtml("No rooms yet")}</div>`}`;
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create topic")}</button></div>`,
+    pendingFiles: (gid) => ruangFiles[gid] ?? [],
+  };
+}
+
+function officeRooms(): string {
+  const ctx = ruangCtx();
+  const g = ruang.open ? ctx.rooms.find((x) => x.id === ruang.open) : undefined;
+  if (ruang.open && !g && !ruang.open.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
+  if (ruang.open && !g) return `<p class="sx-muted">${tHtml("Loading…")}</p>`;
+  return g ? renderTopic(ctx, ruang, g, roomSearch[g.id] ?? "") : renderTopicList(ctx, ruang);
+}
+
+/** Setelah render: tandai topik terbuka sudah dibaca, gulir ke pesan terbaru bila diminta. */
+function afterRuangRender(el: HTMLElement): void {
+  srvSyncPolling();
+  if (page !== "office" || officeTab !== "rooms" || !ruang.open) return;
+  const g = [...(snap?.groupChats ?? []), ...serverTopics()].find((x) => x.id === ruang.open);
+  if (!g) return;
+  const last = g.messages[g.messages.length - 1]?.createdAtMs ?? 0;
+  const m = topicMeta(g.id);
+  if ((m.lastReadAt ?? 0) < last) {
+    m.lastReadAt = last;
+    saveRuang();
+  }
+  if (ruangScrollBottom) {
+    ruangScrollBottom = false;
+    const main = el.querySelector<HTMLElement>(".sx-main");
+    if (main) main.scrollTop = main.scrollHeight;
+  }
 }
 
 function memberStatus(a: AccountRecord | undefined): { cls: string; label: string } {
@@ -1428,22 +1685,6 @@ function mentionName(a: AccountRecord): string {
   return (a.alias || a.uuid.slice(0, 8)).replace(/\s+/g, "_");
 }
 
-function memberChip(mk: AccountKey, gid: string): string {
-  const a = findAcc(k(mk));
-  const st = memberStatus(a);
-  const seen = a ? computeLastActive(a) : 0;
-  const name = a ? mentionName(a) : mk.uuid.slice(0, 8);
-  return `<button class="sx-chip" data-act="room-mention" data-gid="${gid}" data-name="${escapeHtml(name)}" title="${escapeHtml(`${st.label} · ${t("Last seen")} ${fmtTime(seen)}`)}"><span class="sx-dot ${st.cls}"></span>${escapeHtml(a ? accLabel(a) : name)}</button>`;
-}
-
-function roomMessageHtml(m: GroupChatMessage): string {
-  const mine = reactions[m.id] ?? [];
-  const btns = REACTIONS.map((r) => {
-    const others = otherReactionCount(kantorMeta, m.id, r);
-    return `<button class="sx-react ${mine.includes(r) ? "is-on" : ""}" data-act="react" data-id="${escapeHtml(m.id)}" data-r="${r}" aria-pressed="${mine.includes(r)}">${r}${others > 0 ? ` <span class="sx-muted">${others + (mine.includes(r) ? 1 : 0)}</span>` : ""}</button>`;
-  }).join("");
-  return `<div class="sx-msg"><div><b>${escapeHtml(m.senderName || m.role)}</b> <span class="sx-muted">${escapeHtml(fmtTime(m.createdAtMs))}</span>: ${escapeHtml(m.content.slice(0, 400))}</div><div class="sx-reacts">${btns}</div></div>`;
-}
 
 /** Ambil anggota yang disebut dengan @nama (nama = alias, spasi jadi "_"). */
 function parseMentions(g: GroupChatRecord, text: string): AccountKey[] {
@@ -1652,8 +1893,8 @@ function officeServerPage(): string {
   ];
   return `
     ${card(
-      t("Shared chat server (Muse Talk)"),
-      `<div class="sx-status ${configured ? "ok" : "warn"}">${configured ? tHtml("Addresses saved. Server sync is not built into the app yet.") : tHtml("Not set up yet")}</div>
+      t("Shared chat server (Ruang Sinaps)"),
+      `<div class="sx-status ${configured ? "ok" : "warn"}">${configured ? tHtml("Addresses saved. Chat rooms can use the server (see Ruang Sinaps over the server); tasks, summaries and Review still stay on this device.") : tHtml("Not set up yet")}</div>
        <p class="sx-muted">${tHtml("The shared server needs a Supabase account and a separate Cloudflare account. Until they exist, rooms, tasks and summaries stay on this device, and nothing is sent anywhere.")}</p>
        <label class="sx-field"><span>Supabase URL</span><input id="srv-supa" class="sx-input" value="${escapeHtml(officeServer.supabaseUrl)}" placeholder="https://xxxx.supabase.co"/></label>
        <label class="sx-field"><span>Cloudflare Worker URL</span><input id="srv-cf" class="sx-input" value="${escapeHtml(officeServer.cloudflareUrl)}" placeholder="https://xxxx.workers.dev"/></label>
@@ -1661,6 +1902,7 @@ function officeServerPage(): string {
        ${flags.map(([key, label]) => checkbox(`srv-${key}`, Boolean(officeServer[key]), t(label), `data-srv="${key}"`)).join("")}
        <div class="sx-row"><button class="sx-btn sx-primary" data-act="srv-save">${tHtml("Save settings")}</button></div>`
     )}
+    ${ruangServerCard()}
     ${card(
       t("Server keys and connection test"),
       `<p class="sx-muted">${tHtml("Keys are stored only in this device's PIN vault. Use the Supabase publishable key (sb_publishable_…), never the secret or service_role key.")}</p>
@@ -2121,7 +2363,7 @@ async function copyText(text: string, done: string): Promise<void> {
 
 function fmtDeviceStats(st: { memTotalKb: number | null; memAvailableKb: number | null; load1: number | null; cores: number | null; diskTotalKb: number | null; diskUsedKb: number | null; diskAvailableKb: number | null }): string {
   const used = st.memTotalKb !== null && st.memAvailableKb !== null ? st.memTotalKb - st.memAvailableKb : null;
-  return `${t("Whole device")}: ${t("CPU")} ${st.cores ?? "—"} ${t("cores")}${st.load1 !== null ? `, load ${st.load1}` : ""} · ${t("RAM")} ${fmtKb(used)} / ${fmtKb(st.memTotalKb)} (${t("free {0}", fmtKb(st.memAvailableKb))}) · ${t("Disk")} ${fmtKb(st.diskUsedKb)} / ${fmtKb(st.diskTotalKb)} (${t("free {0}", fmtKb(st.diskAvailableKb))}) · ${new Date().toLocaleTimeString()}`;
+  return `${t("Whole device")}: ${t("CPU")} ${st.cores ?? "—"} ${t("cores")}${st.load1 !== null ? `, load ${st.load1}` : ""} · ${t("RAM")} ${fmtKb(used)} / ${fmtKb(st.memTotalKb)} (${t("free {0}", fmtKb(st.memAvailableKb))}) · ${t("Disk")} ${fmtKb(st.diskUsedKb)} / ${fmtKb(st.diskTotalKb)} (${t("free {0}", fmtKb(st.diskAvailableKb))}) · ${new Date().toLocaleTimeString(dateLocale())}`;
 }
 
 async function measureMachine(ref: string): Promise<void> {
@@ -2147,6 +2389,7 @@ async function measureMachine(ref: string): Promise<void> {
     d.adbConfirmed = true;
     persist();
   }
+  if (!(await ensureAdbUnlocked(t("Connecting to a device"), setFlash))) return;
   machineStats[ref] = t("Measuring…");
   render();
   type Stats = Parameters<typeof fmtDeviceStats>[0];
@@ -3001,8 +3244,15 @@ async function onClick(ev: Event): Promise<void> {
         setFlash(t("Set a 6-digit PIN in Security first: computer actions always need the PIN."));
         return;
       }
-      if (btn.dataset.sensitive === "1" && (settings.pinForSensitive || isComputer) && !(await askPin(p.req.summary))) return;
-      await guard("approve", () => resolveApproval(p, btn.dataset.decision ?? "", false));
+      const decisionV = btn.dataset.decision ?? "";
+      // Perintah mesin berbahaya: PIN diperiksa backend (Gelombang I); yang lain tetap seperti dulu.
+      const gated = decisionV.startsWith("allow")
+        ? await invoke<boolean>("sinaps_approval_pin_required", { approvalId: p.req.approvalId }).catch(() => false)
+        : false;
+      if (gated) {
+        if (!(await confirmApprovalPin(p.req.approvalId, p.req.summary, setFlash))) return;
+      } else if (btn.dataset.sensitive === "1" && (settings.pinForSensitive || isComputer) && !(await askPin(p.req.summary))) return;
+      await guard("approve", () => resolveApproval(p, decisionV, false));
       return;
     }
     case "room-create": {
@@ -3015,12 +3265,200 @@ async function onClick(ev: Event): Promise<void> {
       await guard("room", async () => applySnapshot(await invoke("create_group_chat", { name, members })));
       return;
     }
+    case "rs-open": {
+      ruang.open = btn.dataset.gid ?? null;
+      ruang.showInfo = false;
+      ruangScrollBottom = true;
+      render();
+      if (ruang.open?.startsWith(SERVER_ROOM_PREFIX)) {
+        await srvRefresh(ruang.open.slice(SERVER_ROOM_PREFIX.length));
+        ruangScrollBottom = true;
+        render();
+      }
+      return;
+    }
+    case "srv-signin": {
+      const c = ruangServerClient();
+      if (!c) return;
+      try {
+        await c.signInAnonymous();
+        await srvRefresh();
+        setFlash(t("Signed in to the Ruang Sinaps server."));
+      } catch (e) {
+        setFlash(srvErrorText(e));
+      }
+      return;
+    }
+    case "srv-signout":
+      ruangServerClient()?.signOut();
+      srv.rooms = [];
+      srv.members = {};
+      srv.msgs = {};
+      if (ruang.open?.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
+      render();
+      return;
+    case "srv-refresh":
+      srv.loadedAt = 0;
+      await srvRefresh();
+      render();
+      return;
+    case "srv-room-create": {
+      const c = ruangServerClient();
+      const name = val("srv-room-name").trim();
+      if (!c || !name) return;
+      try {
+        await c.createRoom(name, val("srv-room-code").trim() || undefined);
+        srv.loadedAt = 0;
+        await srvRefresh();
+        setFlash(t("Server room created."));
+      } catch (e) {
+        setFlash(srvErrorText(e));
+      }
+      return;
+    }
+    case "srv-room-join": {
+      const c = ruangServerClient();
+      const roomId = val("srv-join-id").trim();
+      const code = val("srv-join-code").trim();
+      const name = val("srv-join-name").trim() || t("Owner");
+      if (!c?.userKey || !roomId || !code) return;
+      try {
+        const ok = await c.joinRoom(roomId, code, c.userKey, name, "human");
+        srv.loadedAt = 0;
+        await srvRefresh();
+        setFlash(ok ? t("Joined the server room.") : t("Room ID or join code is wrong."));
+      } catch (e) {
+        setFlash(srvErrorText(e));
+      }
+      return;
+    }
+    case "srv-add-member": {
+      const c = ruangServerClient();
+      const roomId = btn.dataset.room ?? "";
+      const accKeyStr = val(`srv-addacc-${roomId}`);
+      const a = accKeyStr ? findAcc(accKeyStr) : undefined;
+      if (!c || !roomId || !a) return;
+      try {
+        await c.addOwnMember(roomId, k(a), accLabel(a), a.providerId);
+        await srvRefresh(roomId);
+        setFlash(t("Account added to the server room."));
+      } catch (e) {
+        setFlash(srvErrorText(e));
+      }
+      return;
+    }
+    case "rs-back":
+      ruang.open = null;
+      render();
+      return;
+    case "rs-filter":
+      ruang.filter = (btn.dataset.f as TopicFilter) || "all";
+      render();
+      return;
+    case "rs-member":
+      ruang.memberFilter = ruang.memberFilter === key ? null : key || null;
+      render();
+      return;
+    case "rs-info":
+      ruang.showInfo = !ruang.showInfo;
+      render();
+      return;
+    case "rs-pin-topic": {
+      const m = topicMeta(btn.dataset.gid ?? "");
+      m.pinned = !m.pinned;
+      saveRuang();
+      render();
+      await pushServerTopic(btn.dataset.gid ?? "");
+      return;
+    }
+    case "rs-close-topic": {
+      const m = topicMeta(btn.dataset.gid ?? "");
+      m.closed = !m.closed;
+      saveRuang();
+      render();
+      await pushServerTopic(btn.dataset.gid ?? "");
+      return;
+    }
+    case "rs-icon": {
+      topicMeta(btn.dataset.gid ?? "").icon = (btn.dataset.icon ?? "#").slice(0, 2);
+      saveRuang();
+      render();
+      await pushServerTopic(btn.dataset.gid ?? "");
+      return;
+    }
+    case "rs-reply": {
+      const gid = btn.dataset.gid ?? "";
+      if (!gid || !id) return;
+      ruang.replyTo[gid] = id;
+      render();
+      (document.getElementById(`room-msg-${gid}`) as HTMLInputElement | null)?.focus();
+      return;
+    }
+    case "rs-reply-cancel":
+      delete ruang.replyTo[btn.dataset.gid ?? ""];
+      render();
+      return;
+    case "rs-attach-clear":
+      delete ruangFiles[btn.dataset.gid ?? ""];
+      render();
+      return;
+    case "rs-pin-msg": {
+      const m = topicMeta(btn.dataset.gid ?? "");
+      m.pinnedMsgId = m.pinnedMsgId === id ? undefined : id;
+      saveRuang();
+      render();
+      await pushServerTopic(btn.dataset.gid ?? "");
+      return;
+    }
+    case "rs-goto": {
+      const el = document.getElementById(`rs-m-${id}`);
+      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      el?.classList.add("is-flash");
+      window.setTimeout(() => el?.classList.remove("is-flash"), 1200);
+      return;
+    }
+    case "rs-jump": {
+      const main = root().querySelector<HTMLElement>(".sx-main");
+      if (main) main.scrollTo({ top: main.scrollHeight, behavior: "smooth" });
+      return;
+    }
     case "room-send": {
       const gid = btn.dataset.gid ?? "";
       const text = val(`room-msg-${gid}`).trim();
-      if (!text) return;
+      const files = ruangFiles[gid] ?? [];
+      if (gid.startsWith(SERVER_ROOM_PREFIX)) {
+        const c = ruangServerClient();
+        const roomId = gid.slice(SERVER_ROOM_PREFIX.length);
+        if (!c || !text) return;
+        if (files.length) {
+          setFlash(t("Attachments are not supported in server rooms yet."));
+          return;
+        }
+        if (ruang.topics[gid]?.closed) {
+          setFlash(t("This topic is closed"));
+          return;
+        }
+        const g = serverTopics().find((x) => x.id === gid);
+        const mentions = g ? parseMentions(g, text).map((m) => k(m)) : [];
+        try {
+          await c.sendMessage({ roomId, body: text, replyTo: serverMessageNumber(ruang.replyTo[gid]), mentions, clientId: uid("c-") });
+          delete ruang.replyTo[gid];
+          await srvRefresh(roomId);
+          ruangScrollBottom = true;
+          render();
+        } catch (e) {
+          setFlash(srvErrorText(e));
+        }
+        return;
+      }
+      if (!text && files.length === 0) return;
+      if (ruang.topics[gid]?.closed) {
+        setFlash(t("This topic is closed"));
+        return;
+      }
       const g = snap?.groupChats.find((x) => x.id === gid);
       const targets = g ? parseMentions(g, text) : [];
+      const replyToId = ruang.replyTo[gid] ?? null;
       await guard("room-send", async () => {
         applySnapshot(
           await invoke("send_group_message", {
@@ -3028,9 +3466,13 @@ async function onClick(ev: Event): Promise<void> {
             content: text,
             targetMembers: targets.length ? targets : null,
             autoChannels: null,
-            replyToId: null,
+            attachments: files.length ? files : null,
+            replyToId,
           })
         );
+        delete ruang.replyTo[gid];
+        delete ruangFiles[gid];
+        ruangScrollBottom = true;
       });
       return;
     }
@@ -3609,11 +4051,17 @@ async function onClick(ev: Event): Promise<void> {
     }
     case "adb-key-show":
       try {
-        const st = await invoke<{ exists: boolean; fingerprint: string | null; error: string | null }>("sinaps_adb_key_status");
+        const st = await invoke<AdbKeyStatus>("sinaps_adb_key_status");
         deviceStatus["adb-key"] = st.error
           ? t("ADB key cannot be opened: {0}", adbErrorText(st.error))
           : st.exists && st.fingerprint
-            ? t("This app's ADB key: {0}", st.fingerprint)
+            ? `${t("This app's ADB key: {0}", st.fingerprint)} · ${
+                st.locked
+                  ? st.legacy
+                    ? t("Locked. It moves into the PIN vault the first time you unlock it (same key, devices do not ask again).")
+                    : t("Locked in the PIN vault")
+                  : t("Unlocked until the vault is locked or the app is closed")
+              }`
             : t("No ADB key yet. It is created on the first Control.");
       } catch (e) {
         deviceStatus["adb-key"] = errText(e);
@@ -3696,6 +4144,7 @@ async function onClick(ev: Event): Promise<void> {
       return;
     case "vault-lock":
       lockVault();
+      void invoke("sinaps_adb_lock").catch(() => undefined);
       await sandboxKeyClear(null);
       render();
       return;
@@ -3744,6 +4193,29 @@ async function onChange(ev: Event): Promise<void> {
       if (el.checked && !sandboxKeysActive.has(d.kind)) await sandboxKeyActivate(d);
       else if (!el.checked && !devices.some((x) => x.kind === d.kind && x.agentAllowed)) await sandboxKeyClear(d.kind);
     }
+    render();
+    return;
+  }
+  if (el.dataset.rsFile) {
+    const gid = el.dataset.rsFile;
+    const picked = Array.from(el.files ?? []);
+    const list = (ruangFiles[gid] ??= []);
+    for (const f of picked.slice(0, 10)) {
+      if (f.size > RUANG_MAX_FILE) {
+        setFlash(t("{0} is larger than 8 MB and was not attached.", f.name));
+        continue;
+      }
+      const buf = new Uint8Array(await f.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      list.push({ name: f.name.slice(0, 120), mimeType: f.type || "application/octet-stream", dataBase64: btoa(bin), size: f.size });
+    }
+    if (!list.length) delete ruangFiles[gid];
+    render();
+    return;
+  }
+  if (el.dataset.rsSearch) {
+    ruang.search = el.value.slice(0, 80);
     render();
     return;
   }
@@ -4224,7 +4696,7 @@ function roomOfMessage(messageId: string): string {
 }
 
 function kantorLocalState() {
-  return { reactions, library, decisions, roomSummaries, tasks, machineLocks };
+  return { reactions, library, decisions, roomSummaries, tasks, machineLocks, machineFavorites };
 }
 
 let kantorTimer: number | null = null;
@@ -4264,6 +4736,10 @@ async function runKantorSync(): Promise<void> {
     tasks = next.tasks as TaskItem[];
     const lost = lostLinks(machineLocks, sanitizeLocks(next.machineLocks));
     machineLocks = sanitizeLocks(next.machineLocks);
+    // Gelombang I: favorit mesin per akun ikut sinkron (hapus favorit juga tersinkron).
+    const favs = sanitizeFavorites(next.machineFavorites ?? {});
+    for (const key of Object.keys(machineFavorites)) delete machineFavorites[key];
+    Object.assign(machineFavorites, favs);
     for (const x of lost) {
       const body = t("{0} was linked to {1} first on another device, so the link to {2} on this device was cancelled.", x.machineLabel, x.winnerLabel, x.lostOwnerLabel);
       pushNotify({ kind: "machine", title: t("Machine link cancelled"), body });
@@ -4279,6 +4755,7 @@ async function runKantorSync(): Promise<void> {
       saveJson("roomSummaries", roomSummaries);
       saveJson("tasks", tasks);
       saveJson("machineLocks", machineLocks);
+      saveJson("machineFavorites", machineFavorites);
       if (open && (page === "accounts" || page === "devices") && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea, #sinaps-hub select")) render();
       if (open && page === "office" && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea")) render();
     }

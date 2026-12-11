@@ -146,7 +146,30 @@ where
   if need {
     on_progress(step_u8, lim_u8, format!("{}: {}", t("等待确认", "Waiting for approval", "Menunggu persetujuan"), p.machine.label), trace_log.join("\n"));
     let req = approval_request(&p, dangerous, step_lbl);
-    match on_request_approval(req).await?.as_str() {
+    // Gelombang I: kartu berbahaya hanya sah bila PIN diperiksa backend untuk kartu+perintah ini.
+    let gate = dangerous.then(|| (req.approval_id.clone(), crate::sinaps_pin_gate::binding(&p.machine.machine_ref, &p.command)));
+    if let Some((id, b)) = &gate {
+      crate::sinaps_pin_gate::expect(id, b);
+    }
+    let decision = match on_request_approval(req).await {
+      Ok(d) => d,
+      Err(e) => {
+        if let Some((id, _)) = &gate {
+          crate::sinaps_pin_gate::forget(id);
+        }
+        return Err(e);
+      }
+    };
+    let pin_ok = match &gate {
+      Some((id, b)) => crate::sinaps_pin_gate::take(id, b),
+      None => true,
+    };
+    match decision.as_str() {
+      "allow_once" if dangerous && !pin_ok => {
+        machines.log_denied(&p);
+        trace_log.push(format!("• [{step_n}] {}: {} $ {}", t("缺少 PIN", "PIN missing", "PIN belum dimasukkan"), p.machine.label, short_command(&p.command)));
+        return Ok(MachineToolResult::Content(crate::sinaps_pin_gate::missing_pin_text().to_string()));
+      }
       "allow_once" => approval = "card",
       "allow_session" if !dangerous => {
         machines.approve_session(&p);

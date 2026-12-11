@@ -649,7 +649,22 @@ pub async fn run_on_machine(
     "adb" => {
       let address = format!("{}:{}", m.host.trim(), m.port);
       if !crate::sinaps_adb::is_connected(&address).await {
-        let key = crate::sinaps_adb_read_key()?.ok_or_else(|| "ADB_KEY_MISSING".to_string())?;
+        let key = crate::sinaps_adb_vault::current_key()
+          .map_err(|e| {
+            if e == "ADB_KEY_PIN_REQUIRED" {
+              format!(
+                "{e}: {}",
+                crate::session_manager::ui_text(
+                  "ADB 密钥锁在 PIN 保险库中。请先在 Sinaps Hub 中用 PIN 解锁（控制或测量设备时会提示）。",
+                  "The ADB key is locked in the PIN vault. Unlock it with the PIN in Sinaps Hub first (Control or Measure asks for it).",
+                  "Kunci ADB terkunci di brankas PIN. Buka dulu dengan PIN di Sinaps Hub (Kendalikan atau Ukur akan memintanya).",
+                )
+              )
+            } else {
+              e
+            }
+          })?
+          .ok_or_else(|| "ADB_KEY_MISSING".to_string())?;
         crate::sinaps_adb::connect(&address, &key).await?;
       }
       let started = Instant::now();

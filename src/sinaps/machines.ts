@@ -14,7 +14,7 @@
 // berawalan `lease|` dan tidak pernah dianggap tautan.
 // Fungsi di sini murni (tanpa DOM / invoke) supaya mudah diuji.
 
-import reporterScript from "../../server/musetalk/reporter/sinaps-reporter.py?raw";
+import reporterScript from "../../server/ruang-sinaps/reporter/sinaps-reporter.py?raw";
 import { t } from "../i18n";
 
 export interface AccountRef {

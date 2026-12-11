@@ -174,6 +174,8 @@ const APP_COMMANDS: &[&str] = &[
   "sinaps_update_signing_status",
   "sinaps_adb_key_status",
   "sinaps_adb_key_reset",
+  "sinaps_adb_unlock",
+  "sinaps_adb_lock",
   "sinaps_adb_connect",
   "sinaps_adb_screencap",
   "sinaps_adb_input",
@@ -216,6 +218,8 @@ const APP_COMMANDS: &[&str] = &[
   "sinaps_mcpm_pin_sync",
   "sinaps_mcpm_approvals",
   "sinaps_mcpm_answer",
+  "sinaps_approval_pin_required",
+  "sinaps_approval_pin_confirm",
 ];
 
 fn main() {

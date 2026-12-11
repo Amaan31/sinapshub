@@ -6,8 +6,9 @@
 //   meminta menjalankan perintah; perintah berbahaya meminta PIN bila PIN sudah dibuat.
 import { invoke } from "./invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
-import { escapeHtml, t, tHtml } from "../i18n";
+import { dateLocale, escapeHtml, t, tHtml } from "../i18n";
 import { hasPin, verifyPin } from "./store";
+import { confirmApprovalPin } from "./pinGate";
 
 type ApprovalMode = "always_ask" | "auto_safe";
 
@@ -52,10 +53,6 @@ let pairing: { code: string; expiresAtMs: number } | null = null;
 let cards: MachineCard[] = [];
 let hooks: McpmHooks | null = null;
 let modalEl: HTMLElement | null = null;
-
-async function askPin(reason: string): Promise<boolean> {
-  return (await askPinValue(reason)) !== null;
-}
 
 /** Minta PIN dan kembalikan nilainya (untuk command yang memeriksa PIN di backend). */
 async function askPinValue(reason: string): Promise<string | null> {
@@ -158,7 +155,7 @@ export function mcpmCardBody(isAndroid: boolean): string {
     )
     .join("");
   const pairHtml = pairing
-    ? `<p>${tHtml("Pairing code")}: <b>${escapeHtml(pairing.code)}</b> <span class="sx-muted">· ${tHtml("valid until")} ${escapeHtml(new Date(pairing.expiresAtMs).toLocaleTimeString())}</span></p>
+    ? `<p>${tHtml("Pairing code")}: <b>${escapeHtml(pairing.code)}</b> <span class="sx-muted">· ${tHtml("valid until")} ${escapeHtml(new Date(pairing.expiresAtMs).toLocaleTimeString(dateLocale()))}</span></p>
        <pre class="sx-ssh-log">${escapeHtml(`curl -s -X POST http://127.0.0.1:${port}/pair -d '{"code":"${pairing.code}"}'`)}</pre>
        <p class="sx-muted">${tHtml("Run this on the same device; the answer contains the token. The code works once, for 5 minutes.")}</p>`
     : "";
@@ -294,7 +291,7 @@ function renderModal(): void {
         (c) => `<div class="sx-approval">
         <div class="sx-note-t">${escapeHtml(c.client)} (MCP) → ${escapeHtml(c.machine)} ${c.dangerous ? `<span class="sx-tag bad">${tHtml("Dangerous")}</span>` : `<span class="sx-tag">${tHtml("Run")}</span>`}</div>
         <pre class="sx-ssh-log">${escapeHtml(c.summary)}</pre>
-        <p class="sx-muted">${tHtml("Denied automatically at")} ${escapeHtml(new Date(c.expiresAtMs).toLocaleTimeString())}</p>
+        <p class="sx-muted">${tHtml("Denied automatically at")} ${escapeHtml(new Date(c.expiresAtMs).toLocaleTimeString(dateLocale()))}</p>
         <div class="sx-row">
           <button class="sx-btn sx-primary" data-mcpm-answer="allow_once" data-id="${escapeHtml(c.id)}">${tHtml("Allow once")}</button>
           ${c.allowSession ? `<button class="sx-btn" data-mcpm-answer="allow_session" data-id="${escapeHtml(c.id)}">${tHtml("Allow for this session")}</button>` : ""}
@@ -313,7 +310,7 @@ async function onModalClick(ev: Event): Promise<void> {
   const decision = btn.dataset.mcpmAnswer ?? "deny";
   const c = cards.find((x) => x.id === id);
   if (!c) return;
-  if (decision !== "deny" && c.dangerous && hasPin() && !(await askPin(c.summary))) return;
+  if (decision !== "deny" && c.dangerous && !(await confirmApprovalPin(id, c.summary, (m) => hooks?.setFlash(m)))) return;
   try {
     await invoke<boolean>("sinaps_mcpm_answer", { id, decision });
   } catch (e) {
