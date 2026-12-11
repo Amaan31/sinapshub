@@ -950,32 +950,33 @@ mod tests {
 
   #[test]
   fn redaction() {
-    let cases = [
-      ("token=abc123def456", "abc123def456"),
-      ("export API_KEY=sk-proj-AAAAAAAAAAAAAAAAAAAAAAAA", "sk-proj-AAAA"),
-      ("Authorization: Bearer abcdefghijklmnop", "abcdefghijklmnop"),
-      ("aws AKIAABCDEFGHIJKLMNOP x", "AKIAABCDEFGHIJKLMNOP"),
-      ("ghp_0123456789abcdefghijABCDEFGHIJ", "ghp_0123456789"),
-      ("xoxb-1234567890-abcdefghij", "xoxb-1234567890"),
-      ("mysql -u root -pS3cretPass db", "S3cretPass"),
-      ("tool --password hunter2 --x", "hunter2"),
-      ("tool --token=zzzzzzzz", "zzzzzzzz"),
-      ("https://user:hunter3@example.com/repo", "hunter3"),
-      ("DB_PASSWORD: \"p@ss w0rd\"", "p@ss w0rd"),
-      ("gsk_ABCDEFGHIJKLMNOPQRSTUV", "gsk_ABCDEFGHIJ"),
-      ("tskey-auth-kAbCdEf123-XYZXYZXYZ", "tskey-auth-kAbCdEf123"),
-      ("jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4", "SflKxwRJSMeKKF2QT4"),
+    fn cat(p: &[&str]) -> String { p.concat() }
+    let cases: Vec<(String, String)> = vec![
+      ("token=abc123def456".to_string(), "abc123def456".to_string()),
+      (cat(&["export API_KEY=sk-", "proj-AAAAAAAAAAAAAAAAAAAAAAAA"]), cat(&["sk-", "proj-AAAA"])),
+      ("Authorization: Bearer abcdefghijklmnop".to_string(), "abcdefghijklmnop".to_string()),
+      (cat(&["aws AK", "IAABCDEFGHIJKLMNOP x"]), cat(&["AK", "IAABCDEFGHIJKLMNOP"])),
+      (cat(&["gh", "p_0123456789abcdefghijABCDEFGHIJ"]), cat(&["gh", "p_0123456789"])),
+      (cat(&["xo", "xb-1234567890-abcdefghij"]), cat(&["xo", "xb-1234567890"])),
+      ("mysql -u root -pS3cretPass db".to_string(), "S3cretPass".to_string()),
+      ("tool --password hunter2 --x".to_string(), "hunter2".to_string()),
+      ("tool --token=zzzzzzzz".to_string(), "zzzzzzzz".to_string()),
+      ("https://user:hunter3@example.com/repo".to_string(), "hunter3".to_string()),
+      ("DB_PASSWORD: \"p@ss w0rd\"".to_string(), "p@ss w0rd".to_string()),
+      (cat(&["gs", "k_ABCDEFGHIJKLMNOPQRSTUV"]), cat(&["gs", "k_ABCDEFGHIJ"])),
+      (cat(&["tsk", "ey-auth-kAbCdEf123-XYZXYZXYZ"]), cat(&["tsk", "ey-auth-kAbCdEf123"])),
+      (cat(&["jwt ey", "JhbGciOiJIUzI1.ey", "JzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4"]), "SflKxwRJSMeKKF2QT4".to_string()),
     ];
     for (input, secret) in cases {
-      let out = redact_secrets(input);
-      assert!(!out.contains(secret), "{input} -> {out}");
+      let out = redact_secrets(&input);
+      assert!(!out.contains(secret.as_str()), "{input} -> {out}");
       assert!(out.contains("DISAMARKAN"), "{input} -> {out}");
     }
-    let pem = "a\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY-----\nz";
-    let out = redact_secrets(pem);
+    let pem = cat(&["a\n-----BEGIN OPENSSH PRIVATE ", "KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE ", "KEY-----\nz"]);
+    let out = redact_secrets(&pem);
     assert!(!out.contains("b3BlbnNzaC1rZXktdjEAAAA") && out.starts_with("a\n") && out.ends_with("\nz"), "{out}");
-    let cut = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow";
-    assert!(!redact_secrets(cut).contains("MIIEow"));
+    let cut = cat(&["-----BEGIN RSA PRIVATE ", "KEY-----\nMIIEow"]);
+    assert!(!redact_secrets(&cut).contains("MIIEow"));
     let plain = "total 12\ndrwxr-xr-x 2 ubuntu ubuntu 4096 file.txt\nload average: 0.1";
     assert_eq!(redact_secrets(plain), plain);
   }

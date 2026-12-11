@@ -82,6 +82,15 @@ fn valid_host(h: &str) -> bool {
   !h.is_empty() && h.len() <= 253 && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
 }
 
+/// Jenis mesin. Gelombang H: "local" = HP/PC ini (sinaps_local), sandbox cloud = sinaps_sandbox.
+/// Untuk "local": host = "local", port 0. Untuk sandbox: host = id sandbox/codespace, port 0.
+pub const KNOWN_KINDS: &[&str] = &["ssh", "adb", "local", "instabox", "e2b", "daytona", "codespaces"];
+pub const SANDBOX_KINDS: &[&str] = &["instabox", "e2b", "daytona", "codespaces"];
+
+fn needs_port(kind: &str) -> bool {
+  matches!(kind, "ssh" | "adb")
+}
+
 pub fn validate(list: &[MachineConfig]) -> Result<(), String> {
   if list.len() > 64 {
     return Err("EXEC_BAD_INPUT: too many machines".into());
@@ -90,12 +99,12 @@ pub fn validate(list: &[MachineConfig]) -> Result<(), String> {
     let ok = !m.machine_ref.trim().is_empty()
       && m.machine_ref.len() <= 128
       && m.label.len() <= 120
-      && matches!(m.kind.as_str(), "ssh" | "adb")
+      && KNOWN_KINDS.contains(&m.kind.as_str())
       && valid_host(&m.host)
-      && m.port != 0
+      && (m.port != 0 || !needs_port(&m.kind))
       && m.user.len() <= 64
       && m.user.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-      && (m.kind == "adb" || !m.user.is_empty());
+      && (m.kind != "ssh" || !m.user.is_empty());
     if !ok {
       return Err(format!("EXEC_BAD_INPUT: {}", m.machine_ref));
     }
@@ -156,6 +165,25 @@ pub fn stop_all(reason: &str) {
   if let Ok(m) = running().lock() {
     for c in m.values() {
       c.cancel(reason);
+    }
+  }
+}
+
+struct RunningGuard(String);
+
+impl RunningGuard {
+  fn insert(machine_ref: &str, c: crate::sinaps_ssh::Cancel) -> Self {
+    if let Ok(mut r) = running().lock() {
+      r.insert(machine_ref.to_string(), c);
+    }
+    RunningGuard(machine_ref.to_string())
+  }
+}
+
+impl Drop for RunningGuard {
+  fn drop(&mut self) {
+    if let Ok(mut r) = running().lock() {
+      r.remove(&self.0);
     }
   }
 }
@@ -324,6 +352,14 @@ pub struct Prepared {
   pub machine: MachineConfig,
   pub command: String,
   pub danger: Vec<Danger>,
+  /// Teks yang dicatat di log bila berbeda dari perintah (agen CLI: prompt tidak ditulis utuh ke log).
+  pub log_command: Option<String>,
+}
+
+impl Prepared {
+  fn logged_command(&self) -> String {
+    self.log_command.clone().unwrap_or_else(|| self.command.clone())
+  }
 }
 
 impl Prepared {
@@ -377,7 +413,13 @@ impl AgentMachines {
     let rows: Vec<serde_json::Value> = list
       .iter()
       .map(|m| {
-        let key_ready = if m.kind == "ssh" { ssh_key } else { true };
+        let key_ready = if m.kind == "ssh" {
+          ssh_key
+        } else if SANDBOX_KINDS.contains(&m.kind.as_str()) {
+          crate::sinaps_sandbox::has_key(&m.kind)
+        } else {
+          true
+        };
         serde_json::json!({ "machine": m.machine_ref, "label": m.label, "kind": m.kind, "user": m.user, "keyReady": key_ready, "leaseHeld": self.leases.contains_key(&m.machine_ref) })
       })
       .collect();
@@ -394,7 +436,7 @@ impl AgentMachines {
       format!("{} ({name}). {}", t("找不到该机器或未允许 AI 使用", "Machine not found or not allowed for the AI", "Mesin tidak ditemukan atau tidak diizinkan untuk AI"), t("请先调用 machine_list。", "Call machine_list first.", "Panggil machine_list dulu."))
     })?;
     let danger = classify_command(&command);
-    Ok(Prepared { machine, command, danger })
+    Ok(Prepared { machine, command, danger, log_command: None })
   }
 
   pub fn session_approved(&self, p: &Prepared) -> bool {
@@ -412,7 +454,7 @@ impl AgentMachines {
       ts: sinaps_leases::now_ms(),
       holder: self.holder.label.clone(),
       machine: p.machine.label.clone(),
-      command: p.command.clone(),
+      command: p.logged_command(),
       danger: p.danger.iter().map(|d| d.code().to_string()).collect(),
       approval: "denied".into(),
       ..Default::default()
@@ -453,19 +495,25 @@ impl AgentMachines {
 
   /// Jalankan perintah yang sudah disetujui. Mengembalikan teks untuk model (sudah disamarkan & dipotong).
   pub async fn run(&mut self, p: &Prepared, timeout_sec: Option<u64>, approval: &str) -> String {
+    match self.run_raw(p, timeout_sec, approval).await {
+      Err(msg) => msg,
+      Ok(r) => format_for_model(&r),
+    }
+  }
+
+  /// Seperti `run`, tetapi mengembalikan hasil mentah (stdout/stderr belum disamarkan) untuk pemanggil
+  /// yang menyusun balasan sendiri (agen CLI). Err = teks siap tampil (sudah disamarkan): kunci gagal,
+  /// tombol darurat, atau galat koneksi. Log per mesin tetap ditulis (tersamar).
+  pub async fn run_raw(&mut self, p: &Prepared, timeout_sec: Option<u64>, approval: &str) -> Result<crate::sinaps_ssh::ExecResult, String> {
     let m = p.machine.clone();
     if (self.stop_check)() {
-      return t("已触发急停。", "Emergency stop triggered.", "Tombol darurat ditekan.").into();
+      return Err(t("已触发急停。", "Emergency stop triggered.", "Tombol darurat ditekan.").into());
     }
-    let lease_id = match self.ensure_lease(&m) {
-      Ok(id) => id,
-      Err(msg) => return msg,
-    };
+    let lease_id = self.ensure_lease(&m)?;
     let timeout = Duration::from_secs(timeout_sec.unwrap_or(AGENT_DEFAULT_TIMEOUT_SEC).clamp(1, AGENT_MAX_TIMEOUT_SEC));
     let cancel = crate::sinaps_ssh::Cancel::new();
-    if let Ok(mut r) = running().lock() {
-      r.insert(m.machine_ref.clone(), cancel.clone());
-    }
+    // Entri tombol Hentikan dihapus juga saat future ini dibatalkan (drop) di tengah jalan.
+    let _running = RunningGuard::insert(&m.machine_ref, cancel.clone());
     // Dicek tiap detik: tombol darurat (cepat) + heartbeat kunci tiap 20 detik.
     let stop_check = self.stop_check.clone();
     let mref = m.machine_ref.clone();
@@ -488,25 +536,23 @@ impl AgentMachines {
     };
     let started = Instant::now();
     let outcome = run_on_machine(&m, &p.command, timeout, cancel.clone(), Box::new(tick)).await;
-    if let Ok(mut r) = running().lock() {
-      r.remove(&m.machine_ref);
-    }
+    drop(_running);
     let now = sinaps_leases::now_ms();
     let mut entry = LogEntry {
       ts: now,
       holder: self.holder.label.clone(),
       machine: m.label.clone(),
-      command: p.command.clone(),
+      command: p.logged_command(),
       danger: p.danger.iter().map(|d| d.code().to_string()).collect(),
       approval: approval.into(),
       duration_ms: started.elapsed().as_millis() as u64,
       ..Default::default()
     };
-    let text = match outcome {
+    let res = match outcome {
       Err(e) => {
         entry.approval = "error".into();
         entry.note = e.clone();
-        format!("ERROR: {}", redact_secrets(&e))
+        Err(format!("ERROR: {}", redact_secrets(&e)))
       }
       Ok(r) => {
         entry.exit_code = r.exit_code;
@@ -528,11 +574,11 @@ impl AgentMachines {
             self.leases.remove(&m.machine_ref);
           }
         }
-        format_for_model(&r)
+        Ok(r)
       }
     };
     log(&m.machine_ref, entry);
-    text
+    res
   }
 
   /// Lepas semua kunci (akhir loop agen).
@@ -621,6 +667,8 @@ pub async fn run_on_machine(
         ..Default::default()
       })
     }
+    "local" => crate::sinaps_local::exec(d, m, command, timeout, cancel, tick).await,
+    k if SANDBOX_KINDS.contains(&k) => crate::sinaps_sandbox::exec(m, command, timeout, cancel, tick).await,
     _ => Err("EXEC_BAD_INPUT: kind".into()),
   }
 }

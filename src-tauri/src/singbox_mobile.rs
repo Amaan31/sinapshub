@@ -349,13 +349,17 @@ pub async fn probe_chained_proxy_temp(
   );
   let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
   let mut result = res?;
-  let route_tag = format!("中转({}) → 落地代理", relay_spec.label);
+  let route_tag = match crate::session_manager::current_ui_lang() {
+    crate::session_manager::UI_LANG_ZH => format!("中转({}) → 落地代理", relay_spec.label),
+    crate::session_manager::UI_LANG_EN => format!("Relay ({}) → landing proxy", relay_spec.label),
+    _ => format!("Relay ({}) → proxy tujuan", relay_spec.label),
+  };
   result.route_label = Some(route_tag.clone());
   if let Some((ip, loc)) = exit_info {
     let loc_part = loc.as_ref().map(|l| format!(" ({l})")).unwrap_or_default();
     result.exit_ip = Some(ip.clone());
     result.exit_location = loc;
-    result.message = format!("{route_tag} · {} · 出口 {ip}{loc_part}", result.message);
+    result.message = format!("{route_tag} · {} · {} {ip}{loc_part}", result.message, crate::session_manager::ui_text("出口", "exit", "IP keluar"));
   } else {
     result.message = format!("{route_tag} · {}", result.message);
   }

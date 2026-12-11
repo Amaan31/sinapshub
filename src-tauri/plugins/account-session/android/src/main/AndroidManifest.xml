@@ -11,7 +11,15 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Sinaps Hub: layanan latar depan selama agen bekerja di mesin (SinapsAgentService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Sinaps Hub Gelombang H: tombol "Nyalakan sshd di Termux" (wiki Termux RUN_COMMAND Intent).
+         Izin milik Termux; diberikan pengguna lewat dialog/Info aplikasi. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
@@ -43,6 +51,10 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating bubble that opens Sinaps Hub and shows pending approvals" />
         </service>
+        <service
+            android:name="id.amaan.sinapshub.SinapsAgentService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <service
             android:name="id.amaan.sinapshub.SinapsAccessibilityService"
             android:exported="false"

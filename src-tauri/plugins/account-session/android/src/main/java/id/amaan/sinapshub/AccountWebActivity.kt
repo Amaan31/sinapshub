@@ -1530,7 +1530,7 @@ class AccountWebActivity : AppCompatActivity() {
                 { ua -> sanitizeAndroidUserAgent(ua) },
             )
             // Halaman dari cache dimuat dengan UA lama: muat ulang bila mode desktop berubah.
-            if (desktopChanged && cached != null && !created.url.isNullOrBlank()) created.reload()
+            if (desktopChanged && cached != null && !created.url.isNullOrBlank()) SinapsDesktopMode.reloadWithNewAgent(created, spec.entryUrl)
 
             var mainLoadFailed = false
             created.webViewClient = object : WebViewClient() {
@@ -2182,7 +2182,7 @@ class AccountWebActivity : AppCompatActivity() {
         val enabled = SinapsDesktopMode.isEnabled(this, spec.providerId, spec.uuid)
         updateDesktopButton(enabled)
         if (SinapsDesktopMode.apply(this, wv, enabled, { ua -> sanitizeAndroidUserAgent(ua) })) {
-            if (wv.url.isNullOrBlank()) wv.loadUrl(spec.entryUrl) else wv.reload()
+            SinapsDesktopMode.reloadWithNewAgent(wv, spec.entryUrl)
         }
     }
 

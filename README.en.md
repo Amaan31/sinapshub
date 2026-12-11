@@ -17,7 +17,7 @@ A cross-platform (macOS / Windows / Android / iOS) multi-account isolation, quic
 
 | Service | Status | Highlights |
 | --- | --- | --- |
-| **Muse · Meta** | Enabled | Isolated sessions, native Noise/Protobuf direct protocol (with rich-media delivery), email detection, quota breakdown & extra quota sync, Space preview |
+| **Muse** | Enabled | Isolated sessions, native Noise/Protobuf direct protocol (with rich-media delivery), email detection, quota breakdown & extra quota sync, Space preview |
 | **Hark** | Enabled | Isolated sessions, native messaging & system-browser PKCE login (no cookie copy needed), email detection, daily/monthly quota sync |
 | **Cue (`cue.im`)** | Enabled | Native RPC + Socket.IO streaming, Google OAuth auto-login, multi-role support (official Cloud Agents + isolated local custom roles), daily/extra credits sync |
 | **Xiaodou (Doubao Native)** | Enabled | Pure native streaming protocol for direct & group chats; sign in via SMS OTP, app QR scan, or Cookie without loading the web page |

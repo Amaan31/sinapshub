@@ -17,7 +17,7 @@ tauri-plugin-account-session = { path = "plugins/account-session" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net", "io-util", "process"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
@@ -32,6 +32,8 @@ aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hmac = "0.12"
 base64 = "0.22"
+# Sinaps Hub Gelombang H: hapus key sandbox dari memori (sudah ada di Cargo.lock, MIT/Apache-2.0).
+zeroize = "1"
 rand = "0.8"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 if-addrs = "0.13"
@@ -44,6 +46,11 @@ russh = { version = "=0.66.1", default-features = false, features = ["ring", "ci
 regex = "1"
 hyper-util = { version = "0.1", features = ["client-proxy-system"] }
 tauri-plugin-notification = "2.8.1"
+
+# Sinaps Hub Gelombang H: mesin lokal "HP ini / PC ini" (sinaps_local.rs) — PTY (openpty), sinyal ke
+# grup proses. MIT/Apache-2.0, sudah ada di Cargo.lock lewat tokio/mio.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "=2.12.6", features = ["unstable", "tray-icon", "image-png"] }

@@ -77,26 +77,49 @@ internal object SinapsDesktopMode {
             "Chrome/$major.0.0.0 Safari/537.36"
     }
 
+    // Situs biasanya punya <meta name="viewport" content="width=device-width"> sendiri yang
+    // diproses SETELAH skrip awal dokumen; Blink memakai meta viewport terakhir, jadi semua
+    // meta viewport (termasuk yang ditambahkan SPA belakangan) dipaksa ke lebar desktop.
     private val viewportScript = """
         (function(){
           if (window.__sinapsDesktop) return; window.__sinapsDesktop = 1;
           var want = 'width=$VIEWPORT_WIDTH';
+          var busy = false;
           function fix(){
+            if (busy) return; busy = true;
             try {
-              var m = document.querySelector('meta[name="viewport"]');
-              if (!m) {
+              var list = document.querySelectorAll('meta[name="viewport"]');
+              if (!list.length) {
                 var host = document.head || document.documentElement;
-                if (!host) return;
-                m = document.createElement('meta'); m.name = 'viewport'; host.appendChild(m);
+                if (host) {
+                  var m = document.createElement('meta'); m.name = 'viewport'; m.setAttribute('content', want); host.appendChild(m);
+                }
               }
-              if (m.getAttribute('content') !== want) m.setAttribute('content', want);
+              for (var i = 0; i < list.length; i++) {
+                if (list[i].getAttribute('content') !== want) list[i].setAttribute('content', want);
+              }
             } catch (e) {}
+            busy = false;
           }
           fix();
+          try {
+            new MutationObserver(function(){ fix(); }).observe(document.documentElement || document, {
+              childList: true, subtree: true, attributes: true, attributeFilter: ['content']
+            });
+          } catch (e) {}
           document.addEventListener('DOMContentLoaded', fix);
           window.addEventListener('load', function(){ fix(); setTimeout(fix, 800); });
         })();
     """.trimIndent()
+
+    /**
+     * Muat ulang dengan navigasi baru. WebView.reload() bisa memakai ulang permintaan lama
+     * (User-Agent lama), jadi pakai loadUrl(url) agar UA & Client Hints baru benar-benar terkirim.
+     */
+    fun reloadWithNewAgent(wv: WebView, fallbackUrl: String?) {
+        val url = wv.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: fallbackUrl
+        if (url.isNullOrBlank()) wv.reload() else wv.loadUrl(url)
+    }
 
     /**
      * Pasang/lepas mode desktop di [wv]. Mengembalikan true bila status berubah

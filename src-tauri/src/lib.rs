@@ -22,12 +22,17 @@ mod self_hosted_sync;
 mod session_manager;
 mod sinaps_cookie_vault;
 mod sinaps_adb;
+mod sinaps_agent;
 mod sinaps_leases;
+mod sinaps_local;
+mod sinaps_mcp_http;
+mod sinaps_mcp_machines;
 mod sinaps_env;
 mod sinaps_exec;
 mod sinaps_exec_guard;
 mod sinaps_extensions;
 mod sinaps_kantor_sync;
+mod sinaps_sandbox;
 mod sinaps_secrets;
 mod sinaps_ssh;
 mod sinaps_tools;
@@ -1662,6 +1667,44 @@ fn sinaps_ssh_close(webview: tauri::Webview, session_id: String) -> Result<(), S
   sinaps_ssh::shell_close(&session_id)
 }
 
+/// Sinaps Hub Gelombang H: terminal lokal "HP ini / PC ini" (sinaps_local). Event sama dengan SSH
+/// (`sinaps-ssh-data` / `sinaps-ssh-closed`); id sesi uuid sehingga tidak bentrok dengan sesi SSH.
+/// async: mode pipa (cadangan tanpa PTY) butuh konteks runtime tokio.
+#[tauri::command]
+async fn sinaps_local_shell_open(app: AppHandle, webview: tauri::Webview, cols: u32, rows: u32) -> Result<sinaps_local::OpenedShell, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let sink: sinaps_ssh::ShellSink = Arc::new(move |ev| {
+    use tauri::Emitter;
+    match ev {
+      sinaps_ssh::ShellEvent::Data { session_id, data } => {
+        let _ = app.emit_to("manager", "sinaps-ssh-data", SinapsSshDataEvent { session_id, data_b64: sinaps_ssh::encode_b64(&data) });
+      }
+      sinaps_ssh::ShellEvent::Closed { session_id, reason } => {
+        let _ = app.emit_to("manager", "sinaps-ssh-closed", SinapsSshClosedEvent { session_id, reason });
+      }
+    }
+  });
+  sinaps_local::open_shell(sinaps_ssh::data_dir()?, cols, rows, sink)
+}
+
+#[tauri::command]
+fn sinaps_local_shell_write(webview: tauri::Webview, session_id: String, data_b64: String) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_local::shell_write(&session_id, sinaps_ssh::decode_b64(&data_b64)?)
+}
+
+#[tauri::command]
+fn sinaps_local_shell_resize(webview: tauri::Webview, session_id: String, cols: u32, rows: u32) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_local::shell_resize(&session_id, cols, rows)
+}
+
+#[tauri::command]
+fn sinaps_local_shell_close(webview: tauri::Webview, session_id: String) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_local::shell_close(&session_id)
+}
+
 /// Tombol "Uji koneksi": perintah tetap `echo` + `uname`, bukan perintah bebas dari WebView.
 #[tauri::command]
 async fn sinaps_ssh_exec_once(webview: tauri::Webview, conn: SinapsSshConn) -> Result<sinaps_ssh::ExecResult, String> {
@@ -1677,16 +1720,131 @@ fn sinaps_exec_machines_set(webview: tauri::Webview, list: Vec<sinaps_exec::Mach
   sinaps_exec::set_machines(list)
 }
 
+/// Gelombang H: key sandbox untuk agen, hanya di memori proses (tidak ke disk/log/model).
+/// Frontend memanggil ini setelah konfirmasi + PIN saat "Izinkan agen" dinyalakan untuk mesin sandbox.
+#[tauri::command]
+fn sinaps_sandbox_key_set(webview: tauri::Webview, kind: String, key: String) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  let key = zeroize::Zeroizing::new(key);
+  sinaps_sandbox::set_key(&kind, &key)
+}
+
+/// Hapus key sandbox satu jenis, atau semua bila `kind` kosong (brankas dikunci).
+#[tauri::command]
+fn sinaps_sandbox_key_clear(webview: tauri::Webview, kind: Option<String>) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_sandbox::clear_key(kind.as_deref().filter(|k| !k.is_empty()));
+  Ok(())
+}
+
+/// Jenis sandbox yang key-nya aktif (tanpa nilai key).
+#[tauri::command]
+fn sinaps_sandbox_key_status(webview: tauri::Webview) -> Result<Vec<String>, String> {
+  sinaps_adb_manager_only(&webview)?;
+  Ok(sinaps_sandbox::active_kinds())
+}
+
 #[tauri::command]
 fn sinaps_exec_log_read(webview: tauri::Webview, machine_ref: String, limit: Option<usize>) -> Result<Vec<sinaps_exec::LogEntry>, String> {
   sinaps_adb_manager_only(&webview)?;
   sinaps_exec::read_log(&machine_ref, limit.unwrap_or(100))
 }
 
+/// Daftar mesin (tanpa rahasia) untuk pilihan "mesin CLI" di form agen.
+#[tauri::command]
+fn sinaps_exec_machines_list(webview: tauri::Webview) -> Result<Vec<sinaps_exec::MachineConfig>, String> {
+  sinaps_adb_manager_only(&webview)?;
+  Ok(sinaps_exec::machines())
+}
+
 #[tauri::command]
 fn sinaps_exec_stop(webview: tauri::Webview, machine_ref: String) -> Result<bool, String> {
   sinaps_adb_manager_only(&webview)?;
   Ok(sinaps_exec::stop(&machine_ref))
+}
+
+/// Sinaps Hub Gelombang H: server MCP mesin untuk agen CLI (desktop + Android).
+#[tauri::command]
+fn sinaps_mcpm_status(webview: tauri::Webview) -> Result<sinaps_mcp_machines::MachinesMcpStatus, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_mcp_machines::status())
+}
+
+#[tauri::command]
+async fn sinaps_mcpm_apply(
+  webview: tauri::Webview,
+  enabled: bool,
+  port: u16,
+  approval_mode: sinaps_mcp_machines::ApprovalMode,
+) -> Result<sinaps_mcp_machines::MachinesMcpStatus, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_mcp_machines::apply(enabled, port, approval_mode).await
+}
+
+#[tauri::command]
+fn sinaps_mcpm_pairing(webview: tauri::Webview, op: String) -> Result<serde_json::Value, String> {
+  sinaps_manager_only(&webview)?;
+  match op.as_str() {
+    "start" => {
+      let (code, expires_at_ms) = sinaps_mcp_machines::start_pairing()?;
+      let st = sinaps_mcp_machines::status();
+      Ok(serde_json::json!({ "code": code, "expiresAtMs": expires_at_ms, "pairUrl": format!("http://127.0.0.1:{}/pair", st.port), "endpoint": st.endpoint }))
+    }
+    "cancel" => {
+      sinaps_mcp_machines::cancel_pairing();
+      Ok(serde_json::json!({ "cancelled": true }))
+    }
+    _ => Err("Unknown pairing operation".to_string()),
+  }
+}
+
+/// Token hanya dikembalikan ke jendela manager; frontend meminta PIN sebelum memanggil ini.
+#[tauri::command]
+fn sinaps_mcpm_token(webview: tauri::Webview, pin: String) -> Result<String, String> {
+  sinaps_manager_only(&webview)?;
+  // PIN diperiksa di backend; yang keluar token klien baru (token utama tidak pernah keluar).
+  sinaps_mcp_machines::token_for_copy(&pin)
+}
+
+#[tauri::command]
+async fn sinaps_mcpm_rotate_token(webview: tauri::Webview, pin: String) -> Result<sinaps_mcp_machines::MachinesMcpStatus, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_mcp_machines::rotate_token_with_pin(&pin).await
+}
+
+/// Daftarkan/ganti pemeriksa PIN di backend (dipanggil setelah PIN dibuat/diganti di Keamanan, dan
+/// sekali saat PIN pertama dipakai untuk MCP bila backend belum punya).
+#[tauri::command]
+fn sinaps_mcpm_pin_sync(webview: tauri::Webview, pin: String, old_pin: Option<String>) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_mcp_machines::pin_sync(&pin, old_pin.as_deref())?;
+  Ok(true)
+}
+
+#[tauri::command]
+fn sinaps_mcpm_approvals(webview: tauri::Webview) -> Result<Vec<serde_json::Value>, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_mcp_machines::pending_approvals())
+}
+
+#[tauri::command]
+fn sinaps_mcpm_answer(webview: tauri::Webview, id: String, decision: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_mcp_machines::answer_approval(&id, &decision))
+}
+
+/// Notifikasi sistem untuk kartu persetujuan mesin (supaya terlihat walau app di latar belakang).
+fn sinaps_machine_approval_notify(app: &tauri::AppHandle, payload: &serde_json::Value) {
+  use tauri_plugin_notification::{NotificationExt, PermissionState};
+  let notif = app.notification();
+  if notif.permission_state().unwrap_or(PermissionState::Denied) != PermissionState::Granted {
+    return;
+  }
+  let client = payload.get("client").and_then(|v| v.as_str()).unwrap_or("MCP");
+  let machine = payload.get("machine").and_then(|v| v.as_str()).unwrap_or("");
+  let title = session_manager::ui_text("机器命令等待批准", "Machine command needs approval", "Perintah mesin menunggu persetujuan");
+  let body = format!("{client} → {machine}");
+  let _ = notif.builder().title(title).body(body).show();
 }
 
 /// Sinaps Hub: ekstensi Chrome (Windows/WebView2 saja).
@@ -1819,6 +1977,10 @@ async fn sinaps_phone_control(
     "accessibilityStatus",
     "openAccessibilitySettings",
     "phoneAction",
+    // Gelombang H: Termux di HP ini (status / minta izin RUN_COMMAND / nyalakan sshd).
+    "termuxStatus",
+    "termuxRequestPermission",
+    "termuxStartSshd",
   ];
   if !OPS.contains(&op.as_str()) {
     return Err("Unknown phone operation".to_string());
@@ -3341,6 +3503,8 @@ async fn upsert_external_agent(
   provider_preset: Option<String>,
   supports_vision: Option<bool>,
   enable_computer_use: Option<bool>,
+  enable_machine_tools: Option<bool>,
+  cli_machine_ref: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以管理 API / CLI 成员".to_string());
@@ -3359,6 +3523,8 @@ async fn upsert_external_agent(
       provider_preset,
       supports_vision,
       enable_computer_use,
+      enable_machine_tools,
+      cli_machine_ref,
     )
     .await?;
   mgr.push_local_host_presence(&app).await;
@@ -3696,6 +3862,18 @@ pub fn run() {
       }
       sinaps_ssh::init(&app_data_dir);
       sinaps_exec::init(&app_data_dir);
+      sinaps_mcp_machines::init(&app_data_dir);
+      {
+        use tauri::Emitter;
+        let handle = app.handle().clone();
+        sinaps_mcp_machines::set_emitter(Arc::new(move |event: &str, payload: &serde_json::Value| {
+          let _ = handle.emit(event, payload.clone());
+          if event == sinaps_mcp_machines::APPROVAL_EVENT {
+            sinaps_machine_approval_notify(&handle, payload);
+          }
+        }));
+        tauri::async_runtime::spawn(sinaps_mcp_machines::start_if_enabled());
+      }
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
 
@@ -3928,14 +4106,30 @@ pub fn run() {
       sinaps_ssh_hostkey_check,
       sinaps_ssh_hostkey_trust,
       sinaps_ssh_hostkey_forget,
+      sinaps_local_shell_open,
+      sinaps_local_shell_write,
+      sinaps_local_shell_resize,
+      sinaps_local_shell_close,
       sinaps_ssh_open_shell,
       sinaps_ssh_write,
       sinaps_ssh_resize,
       sinaps_ssh_close,
       sinaps_ssh_exec_once,
       sinaps_exec_machines_set,
+      sinaps_sandbox_key_set,
+      sinaps_sandbox_key_clear,
+      sinaps_sandbox_key_status,
+      sinaps_exec_machines_list,
       sinaps_exec_log_read,
       sinaps_exec_stop,
+      sinaps_mcpm_status,
+      sinaps_mcpm_apply,
+      sinaps_mcpm_pairing,
+      sinaps_mcpm_token,
+      sinaps_mcpm_rotate_token,
+      sinaps_mcpm_pin_sync,
+      sinaps_mcpm_approvals,
+      sinaps_mcpm_answer,
       sinaps_extensions_set_enabled,
       sinaps_extensions_remove,
       sinaps_extensions_install,
@@ -4092,6 +4286,7 @@ pub fn run() {
     .run(|app_handle, event| {
       if matches!(event, tauri::RunEvent::Exit) {
         singbox_sidecar::shutdown_all();
+        sinaps_sandbox::clear_key(None);
       }
       #[cfg(target_os = "macos")]
       if let tauri::RunEvent::Reopen {

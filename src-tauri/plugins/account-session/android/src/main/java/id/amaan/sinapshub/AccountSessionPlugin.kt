@@ -18,6 +18,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import app.tauri.annotation.Command
@@ -106,7 +110,9 @@ class UiLanguageArgs {
 @InvokeArg
 class PhoneControlArgs {
     /** bubbleStatus | bubbleStart | bubbleStop | bubbleBadge | openOverlaySettings |
-     *  accessibilityStatus | openAccessibilitySettings | phoneAction */
+     *  accessibilityStatus | openAccessibilitySettings | phoneAction |
+     *  agentServiceStart | agentServiceStop (dipanggil Rust, bukan frontend)
+     *  termuxStatus | termuxRequestPermission | termuxStartSshd (Gelombang H) */
     var op: String = ""
     var badge: Int = 0
     var action: String = ""
@@ -267,7 +273,49 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile
     private var backCallbackInstalled: Boolean = false
 
+    // Sinaps Hub: inset sistem (status bar, navigasi 3 tombol, notch) untuk CSS.
+    // Tauri memakai edge-to-edge, tapi WebView di sebagian HP (mis. Mi 9 SE, Android 15)
+    // melaporkan env(safe-area-inset-*) = 0, sehingga tab bawah tertimpa tombol navigasi.
+    // Nilai asli dikirim sebagai --sinaps-safe-top/right/bottom/left (px CSS); CSS memakai
+    // max(env(...), var(--sinaps-safe-...)) jadi tidak dobel di WebView yang sudah benar.
+    @Volatile
+    private var insetScript: ScriptHandler? = null
+
+    @Volatile
+    private var insetsInstalled: Boolean = false
+
+    private fun installSafeInsets(webView: WebView) {
+        if (insetsInstalled) return
+        insetsInstalled = true
+        activity.runOnUiThread {
+            ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+                val bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                val d = v.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+                fun px(value: Int): String = String.format(Locale.US, "%.2fpx", value / d)
+                val js = "(function(){try{var r=document.documentElement;if(!r)return;var s=r.style;" +
+                    "s.setProperty('--sinaps-safe-top','${px(bars.top)}');" +
+                    "s.setProperty('--sinaps-safe-right','${px(bars.right)}');" +
+                    "s.setProperty('--sinaps-safe-bottom','${px(bars.bottom)}');" +
+                    "s.setProperty('--sinaps-safe-left','${px(bars.left)}');}catch(_){}})();"
+                webView.evaluateJavascript(js, null)
+                // Juga dipasang sebagai skrip awal dokumen supaya tetap ada setelah halaman dimuat ulang.
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    try {
+                        insetScript?.remove()
+                        insetScript = WebViewCompat.addDocumentStartJavaScript(webView, js, setOf("*"))
+                    } catch (_: Throwable) {
+                    }
+                }
+                ViewCompat.onApplyWindowInsets(v, insets)
+            }
+            ViewCompat.requestApplyInsets(webView)
+        }
+    }
+
     override fun load(webView: WebView) {
+        installSafeInsets(webView)
         if (backCallbackInstalled) return
         val compActivity = activity as? ComponentActivity ?: return
         backCallbackInstalled = true
@@ -380,8 +428,39 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 }
             }
+            // Sinaps Hub Gelombang H: layanan latar depan agen (dipanggil dari Rust sinaps_agent).
+            "agentServiceStart" -> {
+                runCatching { SinapsAgentService.start(ctx, args.text ?: "") }
+                    .onSuccess { invoke.resolve(JSObject().apply { put("agentServiceRunning", true) }) }
+                    .onFailure { invoke.reject(it.message ?: "agent service failed") }
+            }
+            "agentServiceStop" -> {
+                SinapsAgentService.stop(ctx)
+                invoke.resolve(JSObject().apply { put("agentServiceRunning", false) })
+            }
+            // Gelombang H: Termux di HP ini (lihat SinapsTermux).
+            "termuxStatus" -> invoke.resolve(termuxStatus(ctx))
+            "termuxRequestPermission" -> {
+                if (!SinapsTermux.installed(ctx)) {
+                    invoke.reject(AccountSessionLanguage.text("未安装 Termux", "Termux is not installed", "Termux belum terpasang"))
+                    return
+                }
+                activity.runOnUiThread {
+                    runCatching { SinapsTermux.requestPermission(activity) }
+                    invoke.resolve(termuxStatus(ctx))
+                }
+            }
+            "termuxStartSshd" -> {
+                val err = SinapsTermux.startSshd(ctx)
+                if (err != null) invoke.reject(err) else invoke.resolve(termuxStatus(ctx).apply { put("sent", true) })
+            }
             else -> invoke.reject("unknown op")
         }
+    }
+
+    private fun termuxStatus(ctx: Context): JSObject = JSObject().apply {
+        put("termuxInstalled", SinapsTermux.installed(ctx))
+        put("termuxPermission", SinapsTermux.permissionGranted(ctx))
     }
 
     @Command

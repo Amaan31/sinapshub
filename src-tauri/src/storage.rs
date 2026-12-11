@@ -877,6 +877,12 @@ pub struct ExternalAgentRecord {
   pub host_device_id: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub host_device_name: Option<String>,
+  /// Sinaps Hub Gelombang H: agen API boleh memakai tool machine_list/machine_exec (juga di Android).
+  #[serde(default)]
+  pub enable_machine_tools: bool,
+  /// Sinaps Hub Gelombang H: agen CLI dijalankan di mesin ini (ref registry sinaps_exec). Kosong = lokal (desktop).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub cli_machine_ref: Option<String>,
 }
 
 impl ExternalAgentRecord {
@@ -2239,6 +2245,18 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+      let enable_machine_tools = ext_obj
+        .get("enableMachineTools")
+        .or_else(|| ext_obj.get("enable_machine_tools"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+      let cli_machine_ref = ext_obj
+        .get("cliMachineRef")
+        .or_else(|| ext_obj.get("cli_machine_ref"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(ToString::to_string);
       external_agents.push(ExternalAgentRecord {
         id: ext_id,
         kind,
@@ -2255,6 +2273,8 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         enable_computer_use,
         host_device_id,
         host_device_name,
+        enable_machine_tools,
+        cli_machine_ref,
       });
     }
   }

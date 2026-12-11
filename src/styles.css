@@ -246,8 +246,8 @@ body,
   width: 100%;
   height: 100%;
   background: var(--list-bg);
-  padding-top: max(env(safe-area-inset-top, 0px), 32px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-top: max(max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px)), 32px);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px));
 }
 
 .mobile-tabs {
@@ -1843,7 +1843,7 @@ body,
 }
 
 .mobile-shell .group-composer {
-  padding: 8px 10px max(env(safe-area-inset-bottom, 0px), 18px);
+  padding: 8px 10px max(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)), 18px);
   gap: 6px;
 }
 
@@ -1963,7 +1963,7 @@ body,
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  padding: calc(max(env(safe-area-inset-top, 0px), 32px) + 6px) 12px 10px;
+  padding: calc(max(max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px)), 32px) + 6px) 12px 10px;
 }
 
 .mobile-shell .cue-direct-identity {
@@ -6501,6 +6501,16 @@ body,
   gap: 2px;
   z-index: 45;
   animation: maam-fade-in 0.14s ease;
+  /* Sinaps Hub: daftar platform panjang (20+), menu harus bisa digulir sendiri. */
+  max-height: calc(100dvh - 150px - max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.mobile-quick-menu > * {
+  flex-shrink: 0;
 }
 
 .mobile-quick-item {
@@ -6926,7 +6936,7 @@ body,
   align-items: stretch;
   background: var(--list-bg);
   border-top: 1px solid var(--border);
-  padding: 6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px);
+  padding: 6px 8px calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 6px);
   flex-shrink: 0;
   z-index: 20;
 }
@@ -9712,8 +9722,8 @@ body,
   width: 100%;
   height: auto;
   padding-bottom: 0;
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: max(env(safe-area-inset-left, 0px), var(--sinaps-safe-left, 0px));
+  padding-right: max(env(safe-area-inset-right, 0px), var(--sinaps-safe-right, 0px));
   background: var(--wx-mob-bg);
   color: var(--wx-mob-text);
   overflow: hidden;
@@ -9740,7 +9750,7 @@ body,
 }
 
 :root[data-platform="ios"] .wx-mobile {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px));
 }
 
 :root[data-theme="dark"] .wx-mobile {
@@ -9955,9 +9965,9 @@ body,
 .wx-mobile .mobile-bottom-nav {
   background: var(--wx-mob-composer-bg);
   border-top: 1px solid var(--wx-mob-divider);
-  margin-left: calc(env(safe-area-inset-left, 0px) * -1);
-  margin-right: calc(env(safe-area-inset-right, 0px) * -1);
-  padding: 5px calc(env(safe-area-inset-right, 0px) + 8px) calc(env(safe-area-inset-bottom, 0px) + 5px) calc(env(safe-area-inset-left, 0px) + 8px);
+  margin-left: calc(max(env(safe-area-inset-left, 0px), var(--sinaps-safe-left, 0px)) * -1);
+  margin-right: calc(max(env(safe-area-inset-right, 0px), var(--sinaps-safe-right, 0px)) * -1);
+  padding: 5px calc(max(env(safe-area-inset-right, 0px), var(--sinaps-safe-right, 0px)) + 8px) calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 5px) calc(max(env(safe-area-inset-left, 0px), var(--sinaps-safe-left, 0px)) + 8px);
 }
 
 .wx-mobile .mobile-nav-item {
@@ -10076,17 +10086,17 @@ body,
 }
 
 .wx-mobile .direct-fullscreen-overlay .wx-mob-chat-header {
-  padding: calc(max(env(safe-area-inset-top, 0px), 48px) + 6px) calc(env(safe-area-inset-right, 0px) + 12px) 10px calc(env(safe-area-inset-left, 0px) + 12px);
+  padding: calc(max(max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px)), 48px) + 6px) calc(max(env(safe-area-inset-right, 0px), var(--sinaps-safe-right, 0px)) + 12px) 10px calc(max(env(safe-area-inset-left, 0px), var(--sinaps-safe-left, 0px)) + 12px);
 }
 
 :root[data-platform="ios"] .wx-mobile .direct-fullscreen-overlay .wx-mob-chat-header {
-  padding: calc(env(safe-area-inset-top, 0px) + 6px) calc(env(safe-area-inset-right, 0px) + 12px) 10px calc(env(safe-area-inset-left, 0px) + 12px);
+  padding: calc(max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px)) + 6px) calc(max(env(safe-area-inset-right, 0px), var(--sinaps-safe-right, 0px)) + 12px) 10px calc(max(env(safe-area-inset-left, 0px), var(--sinaps-safe-left, 0px)) + 12px);
 }
 
 .wx-mobile .direct-fullscreen-overlay .group-composer {
-  padding-left: calc(env(safe-area-inset-left, 0px) + 10px);
-  padding-right: calc(env(safe-area-inset-right, 0px) + 10px);
-  padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+  padding-left: calc(max(env(safe-area-inset-left, 0px), var(--sinaps-safe-left, 0px)) + 10px);
+  padding-right: calc(max(env(safe-area-inset-right, 0px), var(--sinaps-safe-right, 0px)) + 10px);
+  padding-bottom: max(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)), 10px);
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
@@ -10096,7 +10106,7 @@ body,
 
   .wx-mobile .mobile-bottom-nav {
     padding-top: 3px;
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 3px);
+    padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 3px);
   }
 }
 
@@ -10221,7 +10231,7 @@ body,
 
 .wx-mobile > .wx-top-toast {
   left: 50%;
-  top: calc(env(safe-area-inset-top, 0px) + 52px);
+  top: calc(max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px)) + 52px);
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
 }
@@ -12237,4 +12247,27 @@ body.wx-col-resizing * {
   :root[data-skin="future"] * {
     transition: none !important;
   }
+}
+
+/* Sinaps Hub (perbaikan tes 11 Des): aksen hijau bawaan WeChat-style (#07c160) di layar
+   mobile/desktop diganti cyan tema "Gelap futuristis", supaya chip filter, tab bawah,
+   ikon Saya, dan Hub memakai satu warna aksen yang sama. */
+:root[data-skin="future"] .wx-mobile,
+:root[data-skin="future"][data-theme] .wx-mobile {
+  --wx-mob-accent: var(--primary);
+  --wx-mob-bubble-user: #103a4a;
+  --wx-mob-bubble-user-text: #e7fbff;
+}
+
+:root[data-skin="future"] .desktop-shell.wx-desktop,
+:root[data-skin="future"][data-theme] .desktop-shell.wx-desktop {
+  --wx-rail-active: var(--primary);
+  --wx-accent: var(--primary);
+  --wx-bubble-user: #103a4a;
+  --wx-bubble-user-text: #e7fbff;
+}
+
+:root[data-skin="future"] .wx-chat-filter-pill.active,
+:root[data-skin="future"] .wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active {
+  color: #03121a;
 }

@@ -3408,6 +3408,7 @@ dependencies = [
  "hyper-util",
  "if-addrs",
  "image",
+ "libc",
  "libloading 0.7.4",
  "native-tls",
  "objc2",
@@ -3448,6 +3449,7 @@ dependencies = [
  "windows 0.62.2",
  "wry",
  "xcap",
+ "zeroize",
 ]
 
 [[package]]
@@ -6437,6 +6439,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

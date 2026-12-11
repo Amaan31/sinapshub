@@ -181,7 +181,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
     ProviderSpec {
       info: ProviderInfo {
         id: ProviderId::muse(),
-        name: "Muse · Meta".to_string(),
+        name: "Muse".to_string(),
         short_name: "Muse".to_string(),
         enabled: true,
         status_text: "已启用".to_string(),

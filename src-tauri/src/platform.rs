@@ -3742,7 +3742,11 @@ where
   F: Fn(bool) -> Fut,
   Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
-  let prefix = if used_proxy { "代理连通" } else { "系统网络连通" };
+  let prefix = if used_proxy {
+    crate::session_manager::ui_text("代理连通", "Proxy connected", "Proxy tersambung")
+  } else {
+    crate::session_manager::ui_text("系统网络连通", "System network connected", "Jaringan sistem tersambung")
+  };
   let err_prefix = if used_proxy { "代理不可用" } else { "连接失败" };
 
   let resp = match cold_res {
@@ -3820,9 +3824,17 @@ where
         status_code: Some(warm_code),
         target_host: target_host.clone(),
         used_proxy,
-        message: format!(
-          "{prefix} · {target_host} · 延迟 {latency_ms}ms（首连 {cold_ms}ms · HTTP {warm_code}）"
-        ),
+        message: match crate::session_manager::current_ui_lang() {
+          crate::session_manager::UI_LANG_ZH => format!(
+            "{prefix} · {target_host} · 延迟 {latency_ms}ms（首连 {cold_ms}ms · HTTP {warm_code}）"
+          ),
+          crate::session_manager::UI_LANG_EN => format!(
+            "{prefix} · {target_host} · latency {latency_ms}ms (first connect {cold_ms}ms · HTTP {warm_code})"
+          ),
+          _ => format!(
+            "{prefix} · {target_host} · latensi {latency_ms}ms (koneksi pertama {cold_ms}ms · HTTP {warm_code})"
+          ),
+        },
         exit_ip: None,
         exit_location: None,
         route_label: None,
@@ -3852,7 +3864,11 @@ async fn probe_generate_204(
   url: &str,
   used_proxy: bool,
 ) -> (ProxyTestResult, bool) {
-  let prefix = if used_proxy { "代理连通" } else { "系统网络连通" };
+  let prefix = if used_proxy {
+    crate::session_manager::ui_text("代理连通", "Proxy connected", "Proxy tersambung")
+  } else {
+    crate::session_manager::ui_text("系统网络连通", "System network connected", "Jaringan sistem tersambung")
+  };
   let err_prefix = if used_proxy { "代理不可用" } else { "连接失败" };
   let target_host = url::Url::parse(url)
     .ok()
@@ -3931,7 +3947,11 @@ async fn probe_generate_204(
           status_code: Some(warm_code),
           target_host,
           used_proxy,
-          message: format!("{prefix} · 延迟 {latency_ms}ms（首连 {cold_ms}ms）"),
+          message: match crate::session_manager::current_ui_lang() {
+            crate::session_manager::UI_LANG_ZH => format!("{prefix} · 延迟 {latency_ms}ms（首连 {cold_ms}ms）"),
+            crate::session_manager::UI_LANG_EN => format!("{prefix} · latency {latency_ms}ms (first connect {cold_ms}ms)"),
+            _ => format!("{prefix} · latensi {latency_ms}ms (koneksi pertama {cold_ms}ms)"),
+          },
           exit_ip: None,
           exit_location: None,
           route_label: None,

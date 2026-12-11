@@ -68,6 +68,21 @@ function proxyPoolCandidateAccounts(state: ManagerSnapshot): AccountRecord[] {
   return state.accounts.filter((a) => !rumahProviderIds.has(a.providerId));
 }
 
+// Sinaps Hub: tab Rumah memakai "situs kustom" tersembunyi di belakang layar supaya dapat
+// WebView terisolasi. Akun itu bukan akun AI: tidak ikut daftar, hitungan, atau status kuota.
+function rumahProviderIds(state: ManagerSnapshot): Set<string> {
+  return new Set((state.customProviders ?? []).filter((c) => isRumahAmaanUrl(c.entryUrl)).map((c) => c.id));
+}
+
+function visibleAccounts(state: ManagerSnapshot): AccountRecord[] {
+  const hidden = rumahProviderIds(state);
+  return hidden.size ? state.accounts.filter((a) => !hidden.has(a.providerId)) : state.accounts;
+}
+
+function isCustomSiteProvider(state: ManagerSnapshot, providerId: string): boolean {
+  return (state.customProviders ?? []).some((c) => c.id === providerId);
+}
+
 function isRumahAmaanUrl(url: string): boolean {
   try {
     return new URL(url).hostname === "rumah-amaan.youngsfarhan.workers.dev";
@@ -100,6 +115,7 @@ import type {
   DownloadNoticeEvent,
   ExternalAgentKind,
   ExternalAgentRecord,
+  SinapsExecMachineOption,
   ExportSyncBundleResponse,
   GroupChatMessage,
   GroupChatRecord,
@@ -772,6 +788,9 @@ type ModalMode =
       providerPresetDraft: string;
       supportsVisionDraft: boolean;
       enableComputerUseDraft: boolean;
+      enableMachineToolsDraft: boolean;
+      cliMachineRefDraft: string;
+      machineOptions: SinapsExecMachineOption[];
       fetchedModels: string[];
       fetchingModels?: boolean;
       error?: string;
@@ -3818,7 +3837,7 @@ function renderDesktopQuickMenu(state: ManagerSnapshot): string {
           (p) => `
         <button class="wx-plus-item" data-desktop-quick-add="${escapeHtml(p.id)}" type="button">
           <span class="wx-plus-icon">${renderProviderLogo(p, "wx-plus-logo")}</span>
-          <span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(p)))}</span>
+          <span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderName(p)))}</span>
         </button>
       `
         )
@@ -3875,6 +3894,7 @@ function buildDefaultChatPlatformFilterPills(state: ManagerSnapshot): ChatFilter
     if (!prov.enabled) continue;
     const accs = byProvider.get(prov.id) ?? [];
     if (prov.isCustom && accs.length === 0) continue;
+    if (prov.isCustom && accs.some((a) => rumahProviderIds(state).has(a.providerId))) continue;
     pills.push({
       id: prov.id,
       label: localizeProviderShortName(prov),
@@ -8298,6 +8318,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               const badges = [
                 ext.supportsVision ? `<span class="ext-cap-badge">${tHtml("视觉")}</span>` : "",
                 ext.enableComputerUse ? `<span class="ext-cap-badge cu">${tHtml("控电脑")}</span>` : "",
+                ext.kind === "openai_api" && ext.enableMachineTools ? `<span class="ext-cap-badge">${tHtml("Machines")}</span>` : "",
+                ext.kind === "local_cli" && ext.cliMachineRef ? `<span class="ext-cap-badge">${tHtml("Runs on machine")}</span>` : "",
                 renderExternalAgentLocationBadges(state, ext),
               ]
                 .filter(Boolean)
@@ -8359,12 +8381,18 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 <span>${tHtml("启用控制电脑 (Computer Use)")}</span>
               </label>
             ` : ""}
+            <label class="modal-check-row ext-cap-check">
+              <input id="ext-agent-machines-checkbox" class="setting-checkbox" type="checkbox" ${eModal.enableMachineToolsDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
+              <span>${tHtml("Allow this agent to use machines (machine_exec)")}</span>
+            </label>
           </div>
+          ${eModal.enableMachineToolsDraft ? `<div class="modal-desc">${tHtml("The agent can only use machines where \"Allow AI agents to run commands on this machine\" is on. Approval follows the Computer Use approval mode (default: ask before each command); dangerous commands always ask. If Computer Use is also on for this agent on desktop, the Computer Use loop is used instead.")}${isDesktop ? "" : ` ${tHtml("On Android a notification stays while the agent works. If Android closes the app, the task stops and the machine lock is released after its timeout.")}`}</div>` : ""}
         `
         : `
           <input id="ext-agent-cmd-input" class="modal-input" maxlength="260" placeholder="${tHtml("CLI 命令（例如 claude / codex / gemini）")}" value="${escapeHtml(eModal.commandDraft)}" ${saving ? "disabled" : ""} />
           <input id="ext-agent-args-input" class="modal-input" maxlength="400" placeholder="${tHtml("命令参数，空格分隔（例如 -p 或 exec {prompt}；无 {prompt} 时走 stdin）")}" value="${escapeHtml(eModal.argsDraft)}" ${saving ? "disabled" : ""} />
           <input id="ext-agent-workdir-input" class="modal-input" maxlength="260" placeholder="${tHtml("工作目录（选填，例如 /Users/name/project）")}" value="${escapeHtml(eModal.workdirDraft)}" ${saving ? "disabled" : ""} />
+          ${renderCliMachinePicker(eModal, isDesktop, saving)}
         `;
 
     return `
@@ -9489,9 +9517,12 @@ function renderAccountRowHtml(
   } else if (hasPageError) {
     compactSubHtml = `<div class="account-sub auth-page-error"><span class="auth-dot-inline error"></span><span class="quota-label-text">${escapeHtml(tBackend(pageError!))}</span><button class="inline-relogin-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理重登")}</button></div>`;
   } else if (!hasDetail) {
-    const fallbackLabel = acc.autoAlias
-      ? t("登录后自动同步额度")
-      : t("正在同步额度明细…");
+    // Situs kustom tidak punya data kuota yang bisa dibaca, jadi jangan tampil "menyinkronkan" selamanya.
+    const fallbackLabel = isCustomSiteProvider(state, acc.providerId)
+      ? t("Custom site · no quota info")
+      : acc.autoAlias
+        ? t("登录后自动同步额度")
+        : t("正在同步额度明细…");
     const quotaLabel = acc.quotaText ? tBackend(acc.quotaText) : fallbackLabel;
     const isEmpty =
       acc.quotaPercent === 0 || Boolean(acc.quotaText?.includes("用尽"));
@@ -9622,7 +9653,7 @@ function renderMobileQuickMenu(state: ManagerSnapshot): string {
       ${enabledProviders
         .map(
           (p) =>
-            `<button class="mobile-quick-item" data-quick-add-provider="${escapeHtml(p.id)}" type="button">${renderProviderLogo(p, "mobile-quick-logo")}<span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(p)))}</span></button>`
+            `<button class="mobile-quick-item" data-quick-add-provider="${escapeHtml(p.id)}" type="button">${renderProviderLogo(p, "mobile-quick-logo")}<span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderName(p)))}</span></button>`
         )
         .join("")}
       <button class="mobile-quick-item" data-quick-action="external" type="button">${ICON_USER_PLUS}<span>${tHtml("API / CLI 成员")}</span></button>
@@ -9709,8 +9740,10 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
   }
   }
 
+  const hiddenRumah = rumahProviderIds(state);
   for (const prov of state.providers) {
     if (!prov.enabled) continue;
+    if (hiddenRumah.has(prov.id)) continue;
     if (effectiveFilter !== "all" && effectiveFilter !== prov.id) continue;
     const provAccs = state.accounts.filter((a) => a.providerId === prov.id);
     const canDragMobMsg = !q && state.conflicts.length === 0 && provAccs.length > 1;
@@ -9926,7 +9959,8 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
   const conflictsHtml = renderConflictsHtml(state);
   const query = mobileContactQuery.trim().toLowerCase();
   const forceExpand = query.length > 0;
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const hiddenRumahIds = rumahProviderIds(state);
+  const enabledProviders = state.providers.filter((p) => p.enabled && !hiddenRumahIds.has(p.id));
 
   const filteredGroups = query
     ? state.groupChats.filter((g) => g.name.toLowerCase().includes(query))
@@ -10152,7 +10186,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
           ${renderAppLogoSvg("me-profile-logo")}
           <div class="me-profile-meta">
             <div class="me-profile-name">${tHtml("Sinaps Hub")}</div>
-            <div class="me-profile-sub">${tHtml("{0} 个账号 · {1} 个群聊 · {2} 个 API/CLI", state.accounts.length, state.groupChats.length, extCount)}</div>
+            <div class="me-profile-sub">${tHtml("{0} 个账号 · {1} 个群聊 · {2} 个 API/CLI", visibleAccounts(state).length, state.groupChats.length, extCount)}</div>
           </div>
         </div>
 
@@ -10333,6 +10367,51 @@ function formatDesktopControlLabel(p: DesktopControlProgressPayload): string {
   return p.maxSteps > 0
     ? t("正在控制电脑（{0} · 第 {1}/{2} 步）：{3}", name, p.step, p.maxSteps, action)
     : t("正在控制电脑（{0} · 第 {1} 步）：{2}", name, p.step, action);
+}
+
+function renderCliMachinePicker(
+  eModal: { cliMachineRefDraft: string; machineOptions: SinapsExecMachineOption[] },
+  isDesktop: boolean,
+  saving: boolean
+): string {
+  const options = eModal.machineOptions;
+  const current = eModal.cliMachineRefDraft;
+  const known = options.some((m) => m.ref === current);
+  const optionHtml = [
+    `<option value="" ${current ? "" : "selected"}>${isDesktop ? tHtml("Run locally on this computer") : tHtml("Choose a machine…")}</option>`,
+    ...options.map(
+      (m) =>
+        `<option value="${escapeHtml(m.ref)}" ${m.ref === current ? "selected" : ""}>${escapeHtml(m.label)} (${escapeHtml(m.kind)})${m.agentAllowed ? "" : ` · ${tHtml("agent not allowed")}`}</option>`
+    ),
+    current && !known ? `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)} · ${tHtml("machine not found")}</option>` : "",
+  ].join("");
+  const selected = options.find((m) => m.ref === current);
+  const warn =
+    current && selected && !selected.agentAllowed
+      ? `<div class="modal-desc">${tHtml("This machine does not allow agents yet. Turn on \"Allow AI agents to run commands on this machine\" for it first.")}</div>`
+      : "";
+  return `
+    <label class="modal-desc" for="ext-agent-cli-machine-select">${tHtml("Run this CLI on a machine")}</label>
+    <select id="ext-agent-cli-machine-select" class="modal-input" ${saving ? "disabled" : ""}>${optionHtml}</select>
+    ${options.length === 0 ? `<div class="modal-desc">${tHtml("No machines saved yet. Add one in the machine list first.")}</div>` : ""}
+    ${warn}
+    <div class="modal-desc">${tHtml("The CLI must already be installed on that machine (e.g. opencode/claude/codex in Termux Ubuntu). Not every CLI runs on arm64/proot — check it yourself.")}${isDesktop ? "" : ` ${tHtml("On Android a CLI agent can only run on a machine.")}`} ${tHtml("Each turn is logged on the machine, has a 15-minute limit and can be stopped. Attached files stay on this device and are not copied to the machine.")}</div>
+  `;
+}
+
+let sinapsAgentProgress: DesktopControlProgressPayload | null = null;
+
+function renderSinapsAgentBar(): string {
+  const p = sinapsAgentProgress;
+  if (!p || !p.active) return "";
+  const label = t("{0} is working on machines (step {1}): {2}", p.targetName || t("Agent"), p.step, p.action);
+  return `
+    <div id="sinaps-agent-bar" class="desktop-control-bar" role="status" aria-live="polite">
+      <span class="desktop-control-dot" aria-hidden="true"></span>
+      <span class="desktop-control-text" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+      <button id="sinaps-agent-stop-btn" class="desktop-control-stop-btn" type="button">${tHtml("Stop agent")}</button>
+    </div>
+  `;
 }
 
 function renderDesktopControlFloatingBar(): string {
@@ -11623,9 +11702,19 @@ async function openExternalAgentsModal(editAgent?: ExternalAgentRecord): Promise
     providerPresetDraft: editAgent?.providerPreset ?? "",
     supportsVisionDraft: Boolean(editAgent?.supportsVision),
     enableComputerUseDraft: Boolean(editAgent?.enableComputerUse),
+    enableMachineToolsDraft: Boolean(editAgent?.enableMachineTools),
+    cliMachineRefDraft: editAgent?.cliMachineRef ?? "",
+    machineOptions: [],
     fetchedModels: [],
   };
   await setModal(targetModal);
+  try {
+    const list = await invoke<SinapsExecMachineOption[]>("sinaps_exec_machines_list");
+    if (modal === targetModal) {
+      targetModal.machineOptions = Array.isArray(list) ? list : [];
+      render();
+    }
+  } catch {}
 }
 
 function isAsciiWordChar(ch: string | undefined): boolean {
@@ -12973,6 +13062,7 @@ function render(): void {
       root.innerHTML = `
         <div class="mobile-shell wx-mobile">
           ${renderGroupRightStage(snapshot)}
+          ${renderSinapsAgentBar()}
           ${renderDesktopNoticeToast(snapshot)}
           ${renderDownloadToast()}
           ${renderModal(snapshot, provider)}
@@ -12988,6 +13078,7 @@ function render(): void {
       root.innerHTML = `
         <div class="mobile-shell mobile-im-shell wx-mobile">
           <div class="mobile-im-body">${mobileBodyHtml}</div>
+          ${renderSinapsAgentBar()}
           <nav class="mobile-bottom-nav" aria-label="${tHtml("主导航")}">
             <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
@@ -13024,6 +13115,7 @@ function render(): void {
         ${renderDesktopMiddleColumn(snapshot, provider)}
         ${renderDesktopStageArea(snapshot, provider, isGroupsView)}
         ${renderDesktopControlFloatingBar()}
+        ${renderSinapsAgentBar()}
         ${renderDesktopNoticeToast(snapshot)}
         ${renderDownloadToast()}
         ${renderModal(snapshot, provider)}
@@ -20294,6 +20386,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     modal.enableComputerUseDraft = (ev.currentTarget as HTMLInputElement).checked;
   });
 
+  document.querySelector<HTMLInputElement>("#ext-agent-machines-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "external-agents") return;
+    modal.enableMachineToolsDraft = (ev.currentTarget as HTMLInputElement).checked;
+    render();
+  });
+
+  document.querySelector<HTMLSelectElement>("#ext-agent-cli-machine-select")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "external-agents") return;
+    modal.cliMachineRefDraft = (ev.currentTarget as HTMLSelectElement).value;
+    render();
+  });
+
   document.querySelector<HTMLInputElement>("#cu-enabled-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind !== "brain") return;
     modal.cuEnabledDraft = (ev.currentTarget as HTMLInputElement).checked;
@@ -20351,6 +20455,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#desktop-control-stop-btn")?.addEventListener("click", () => {
+    void invoke("stop_desktop_control").catch(() => {});
+  });
+
+  document.querySelector("#sinaps-agent-stop-btn")?.addEventListener("click", () => {
     void invoke("stop_desktop_control").catch(() => {});
   });
 
@@ -20592,6 +20700,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       modal.providerPresetDraft = ext.providerPreset ?? "";
       modal.supportsVisionDraft = Boolean(ext.supportsVision);
       modal.enableComputerUseDraft = Boolean(ext.enableComputerUse);
+      modal.enableMachineToolsDraft = Boolean(ext.enableMachineTools);
+      modal.cliMachineRefDraft = ext.cliMachineRef ?? "";
       modal.fetchedModels = [];
       modal.error = undefined;
       render();
@@ -20618,6 +20728,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           currentModal.commandDraft = "";
           currentModal.argsDraft = "";
           currentModal.workdirDraft = "";
+          currentModal.enableMachineToolsDraft = false;
+          currentModal.cliMachineRefDraft = "";
         }
       } finally {
         currentModal.saving = false;
@@ -20691,6 +20803,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         providerPreset: currentModal.providerPresetDraft || null,
         supportsVision: currentModal.supportsVisionDraft,
         enableComputerUse: currentModal.enableComputerUseDraft,
+        enableMachineTools: currentModal.formKind === "openai_api" && currentModal.enableMachineToolsDraft,
+        cliMachineRef: currentModal.formKind === "local_cli" ? currentModal.cliMachineRefDraft || null : null,
       });
       if (saved && modal === currentModal) {
         currentModal.editingId = null;
@@ -20704,6 +20818,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         currentModal.providerPresetDraft = "";
         currentModal.supportsVisionDraft = false;
         currentModal.enableComputerUseDraft = false;
+        currentModal.enableMachineToolsDraft = false;
+        currentModal.cliMachineRefDraft = "";
         currentModal.fetchedModels = [];
       }
     } finally {
@@ -21402,6 +21518,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       ev.stopPropagation();
       const providerId = btn.dataset.deleteCustomProvider;
       if (!providerId) return;
+      // Sinaps Hub: hapus situs kustom (dan akun-akunnya) selalu lewat konfirmasi dulu.
+      const siteName =
+        snapshot?.customProviders?.find((c) => c.id === providerId)?.name ??
+        snapshot?.providers.find((p) => p.id === providerId)?.name ??
+        providerId;
+      const siteAccounts = snapshot?.accounts.filter((a) => a.providerId === providerId).length ?? 0;
+      if (!window.confirm(t("Delete custom site \"{0}\"? Its {1} account(s) and their login sessions in this app will be removed too.", siteName, siteAccounts))) return;
       if (modal.kind === "custom-provider") {
         if (modal.saving) return;
         modal.saving = true;
@@ -21927,6 +22050,24 @@ async function bootstrap(): Promise<void> {
     }
     if (p.playSound) {
       playReplyNotificationSound(p.kind === "test");
+    }
+  });
+
+  await listen<DesktopControlProgressPayload>("sinaps-agent-progress", (event) => {
+    const evt = event.payload;
+    sinapsAgentProgress = evt.active ? evt : null;
+    const existing = document.querySelector<HTMLElement>("#sinaps-agent-bar");
+    if (evt.active && existing) {
+      const textEl = existing.querySelector<HTMLElement>(".desktop-control-text");
+      if (textEl) {
+        const label = t("{0} is working on machines (step {1}): {2}", evt.targetName || t("Agent"), evt.step, evt.action);
+        textEl.textContent = label;
+        textEl.title = label;
+      }
+    } else if (evt.active) {
+      rerenderPreservingScroll();
+    } else if (existing) {
+      existing.remove();
     }
   });
 

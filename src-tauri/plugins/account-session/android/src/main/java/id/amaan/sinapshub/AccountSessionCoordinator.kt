@@ -313,6 +313,12 @@ object AccountSessionCoordinator {
         ch.send(obj)
     }
 
+    /** Sinaps Hub: tombol "Hentikan" di notifikasi agen (SinapsAgentService). */
+    fun emitAgentStopRequested() {
+        val ch = synchronized(lock) { eventChannel } ?: return
+        ch.send(JSObject().apply { put("kind", "agentStopRequested") })
+    }
+
     fun emitSessionLoggedOut(spec: AndroidAccountSessionSpec) {
         val ch = synchronized(lock) {
             if (!isCurrent(spec.switchSeq, spec.viewInstanceId)) return

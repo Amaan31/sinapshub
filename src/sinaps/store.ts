@@ -5,6 +5,8 @@
 // - Brankas kunci API (InstaBox, Kaggle, dll.) dienkripsi AES-GCM dengan kunci turunan PIN;
 //   tanpa PIN brankas tidak bisa dibuka.
 
+import { invoke } from "./invoke-i18n";
+
 const PREFIX = "sinaps.";
 
 export function loadJson<T>(key: string, fallback: T): T {
@@ -211,7 +213,8 @@ export async function vaultSet(name: string, value: string | null): Promise<void
 
 /** Ganti PIN: data brankas dienkripsi ulang dengan PIN baru. */
 export async function changePin(oldPin: string, newPin: string): Promise<boolean> {
-  if (hasPin()) {
+  const hadPin = hasPin();
+  if (hadPin) {
     if (!(await unlockVault(oldPin))) return false;
   } else {
     vaultCache = {};
@@ -219,5 +222,12 @@ export async function changePin(oldPin: string, newPin: string): Promise<boolean
   await setPin(newPin);
   vaultPin = newPin;
   await persistVault();
+  // Salinan pemeriksa PIN di backend (dipakai untuk salin/ganti token MCP). Gagal di sini tidak
+  // membatalkan ganti PIN; backend akan mendaftar ulang saat PIN dipakai untuk MCP.
+  try {
+    await invoke<boolean>("sinaps_mcpm_pin_sync", { pin: newPin, oldPin: hadPin ? oldPin : null });
+  } catch (e) {
+    console.warn("sinaps_mcpm_pin_sync", e);
+  }
   return true;
 }

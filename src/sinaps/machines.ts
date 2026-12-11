@@ -331,3 +331,39 @@ export async function newReporterToken(): Promise<{ token: string; hash: string 
   const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   return { token, hash };
 }
+
+// Gelombang H (W4): sandbox cloud sebagai mesin agen. Codespaces sengaja tidak ada: REST API resmi
+// GitHub tidak bisa menjalankan perintah (lihat sinaps_sandbox.rs).
+export const SANDBOX_AGENT_KINDS = ["instabox", "e2b", "daytona"] as const;
+export type SandboxAgentKind = (typeof SANDBOX_AGENT_KINDS)[number];
+
+export function isSandboxAgentKind(kind: string): kind is SandboxAgentKind {
+  return (SANDBOX_AGENT_KINDS as readonly string[]).includes(kind);
+}
+
+/** Sama dengan `valid_sandbox_id` di Rust: id masuk ke path URL, jadi hanya karakter aman. */
+export function validSandboxId(kind: string, id: string): boolean {
+  if (kind === "instabox") return /^(m_[a-z2-7]{26}|[A-Za-z0-9][A-Za-z0-9-]{0,62})$/.test(id);
+  if (kind === "e2b" || kind === "daytona") return /^[A-Za-z0-9_-]{1,128}$/.test(id);
+  return false;
+}
+
+/** Id sandbox dari body daftar mesin (respons API daftar yang sudah dipakai tombol "Daftar mesin"). */
+export function sandboxIdsFromList(kind: string, body: string): string[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const obj = data as Record<string, unknown> | null;
+  const arr = Array.isArray(data) ? data : Array.isArray(obj?.machines) ? obj.machines : Array.isArray(obj?.items) ? obj.items : [];
+  const out: string[] = [];
+  for (const x of arr as Array<Record<string, unknown>>) {
+    if (!x || typeof x !== "object") continue;
+    const id = String(x.sandboxID ?? x.id ?? x.name ?? "");
+    if (validSandboxId(kind, id) && !out.includes(id)) out.push(id);
+    if (out.length >= 50) break;
+  }
+  return out;
+}

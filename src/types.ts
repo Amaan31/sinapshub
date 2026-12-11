@@ -464,6 +464,21 @@ export interface ExternalAgentRecord {
   enableComputerUse?: boolean;
   hostDeviceId?: string | null;
   hostDeviceName?: string | null;
+  /** Sinaps Hub: agen API boleh memakai machine_list/machine_exec (juga di Android). */
+  enableMachineTools?: boolean;
+  /** Sinaps Hub: agen CLI dijalankan di mesin ini (ref sinaps_exec). Kosong = lokal (desktop). */
+  cliMachineRef?: string | null;
+}
+
+/** Mesin dari `sinaps_exec_machines_list` (tanpa rahasia). */
+export interface SinapsExecMachineOption {
+  ref: string;
+  label: string;
+  kind: string;
+  host: string;
+  port: number;
+  user?: string;
+  agentAllowed?: boolean;
 }
 
 export interface SiteAdapterConfig {

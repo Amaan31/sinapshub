@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use crate::sinaps_mcp_http::{read_http_request, write_http_response, write_http_response_with};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
@@ -632,126 +632,6 @@ impl LocalMcpServerRuntime {
   }
 }
 
-async fn write_http_response(
-  stream: &mut TcpStream,
-  status: &str,
-  body: &str,
-) -> Result<(), std::io::Error> {
-  let bytes = body.as_bytes();
-  let header = format!(
-    "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-    bytes.len()
-  );
-  stream.write_all(header.as_bytes()).await?;
-  stream.write_all(bytes).await?;
-  stream.flush().await
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
-  let mut buf = Vec::with_capacity(4096);
-  let mut tmp = [0u8; 2048];
-  let header_end = loop {
-    if buf.len() > 262_144 {
-      return Err("HTTP 请求头过大".to_string());
-    }
-    let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
-      .await
-      .map_err(|_| "读取 HTTP 请求超时".to_string())?
-      .map_err(|e| e.to_string())?;
-    if n == 0 {
-      return Err("连接已关闭".to_string());
-    }
-    buf.extend_from_slice(&tmp[..n]);
-    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-      break pos;
-    }
-  };
-
-  let head_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
-  let mut lines = head_str.lines();
-  let req_line = lines.next().unwrap_or("").to_string();
-  let mut headers = HashMap::new();
-  for line in lines {
-    if let Some((k, v)) = line.split_once(':') {
-      headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-    }
-  }
-  let is_chunked = headers
-    .get("transfer-encoding")
-    .map(|v| {
-      v.split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
-    })
-    .unwrap_or(false);
-
-  if is_chunked {
-    let mut raw = buf[header_end + 4..].to_vec();
-    let mut decoded = Vec::new();
-    let mut pos = 0usize;
-    loop {
-      while raw[pos..].windows(2).position(|w| w == b"\r\n").is_none() {
-        if raw.len() > 2 * 1024 * 1024 + 65_536 {
-          return Err("请求体过大".to_string());
-        }
-        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
-          .await
-          .map_err(|_| "读取 HTTP 请求体超时".to_string())?
-          .map_err(|e| e.to_string())?;
-        if n == 0 {
-          return Err("分块请求体未完整结束".to_string());
-        }
-        raw.extend_from_slice(&tmp[..n]);
-      }
-      let line_rel = raw[pos..].windows(2).position(|w| w == b"\r\n").unwrap();
-      let size_line = String::from_utf8_lossy(&raw[pos..pos + line_rel]);
-      let size_hex = size_line.split(';').next().unwrap_or("").trim();
-      let chunk_len = usize::from_str_radix(size_hex, 16)
-        .map_err(|_| "无效的 chunked 长度".to_string())?;
-      pos += line_rel + 2;
-      if chunk_len == 0 {
-        break;
-      }
-      if decoded.len().saturating_add(chunk_len) > 2 * 1024 * 1024 {
-        return Err("请求体过大".to_string());
-      }
-      while raw.len() < pos + chunk_len + 2 {
-        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
-          .await
-          .map_err(|_| "读取 HTTP 请求体超时".to_string())?
-          .map_err(|e| e.to_string())?;
-        if n == 0 {
-          return Err("分块请求体被提前关闭".to_string());
-        }
-        raw.extend_from_slice(&tmp[..n]);
-      }
-      decoded.extend_from_slice(&raw[pos..pos + chunk_len]);
-      pos += chunk_len + 2;
-    }
-    return Ok((req_line, headers, decoded));
-  }
-
-  let content_len: usize = headers
-    .get("content-length")
-    .and_then(|v| v.parse().ok())
-    .unwrap_or(0);
-  if content_len > 2 * 1024 * 1024 {
-    return Err("请求体过大".to_string());
-  }
-  let mut body = buf[header_end + 4..].to_vec();
-  while body.len() < content_len {
-    let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
-      .await
-      .map_err(|_| "读取 HTTP 请求体超时".to_string())?
-      .map_err(|e| e.to_string())?;
-    if n == 0 {
-      break;
-    }
-    body.extend_from_slice(&tmp[..n]);
-  }
-  body.truncate(content_len);
-  Ok((req_line, headers, body))
-}
-
 // ======================= Sinaps Hub: pairing MCP 6 digit =======================
 // Pengguna menekan "Buat kode pairing" di Hub → kode 6 digit berlaku 5 menit, sekali pakai,
 // maksimal 5 percobaan salah. Klien MCP lokal mengirim POST /pair {"code":"123456"} ke
@@ -828,126 +708,67 @@ async fn handle_local_mcp_http(
     let _ = write_http_response(&mut stream, status, &payload.to_string()).await;
     return Ok(());
   }
-  let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
-  let presented_token = auth_header
-    .strip_prefix("Bearer ")
-    .or_else(|| auth_header.strip_prefix("bearer "))
-    .map(str::trim)
-    .unwrap_or("");
-  if expected_token.is_empty() || !constant_time_eq(presented_token, expected_token) {
-    let _ = write_http_response(&mut stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
-    return Ok(());
-  }
-  if req_line.starts_with("GET ") {
-    let _ = write_http_response(
-      &mut stream,
-      "200 OK",
-      &json!({ "ok": true, "server": "diehao-desktop", "protocol": "mcp-jsonrpc-2.0" }).to_string(),
-    )
-    .await;
-    return Ok(());
-  }
-  let req: Value = match serde_json::from_slice(&body) {
-    Ok(v) => v,
-    Err(err) => {
-      let _ = write_http_response(
-        &mut stream,
-        "400 Bad Request",
-        &json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": err.to_string() } }).to_string(),
-      )
-      .await;
-      return Ok(());
-    }
+  let method = req_line.split_whitespace().next().unwrap_or("").to_string();
+  let extra = DesktopExtraTools { mgr };
+  let ctx = crate::sinaps_mcp_machines::ServerCtx {
+    scope: "desktop",
+    server_name: "diehao-desktop",
+    token: expected_token,
+    extra: Some(&extra),
+    get_health: true,
   };
-
-  let id = req.get("id").cloned().unwrap_or(Value::Null);
-  let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
-  let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-  if method == "notifications/initialized" || id.is_null() {
-    let _ = write_http_response(&mut stream, "202 Accepted", "{}").await;
-    return Ok(());
-  }
-
-  let reply = match method {
-    "initialize" => json!({
-      "jsonrpc": "2.0",
-      "id": id,
-      "result": {
-        "protocolVersion": "2024-11-05",
-        "capabilities": { "tools": {} },
-        "serverInfo": { "name": "diehao-desktop", "version": env!("CARGO_PKG_VERSION") }
-      }
-    }),
-    "tools/list" => json!({
-      "jsonrpc": "2.0",
-      "id": id,
-      "result": { "tools": desktop_tools_to_mcp_list() }
-    }),
-    "tools/call" => {
-      let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-      let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-      let cu_settings = mgr.get_computer_use_settings().await;
-      if !cu_settings.enabled {
-        json!({
-          "jsonrpc": "2.0",
-          "id": id,
-          "result": {
-            "content": [{ "type": "text", "text": "Sinaps Hub中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
-            "isError": true
-          }
-        })
-      } else if let Some(policy_err) = match (classify_tool_risk(tool_name, &tool_args), cu_settings.approval_mode) {
-        (DesktopToolRisk::ReadOnly, _) => None,
-        (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在Sinaps Hub设置中调整权限策略后再调用。"),
-        (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
-        _ => None,
-      } {
-        json!({
-          "jsonrpc": "2.0",
-          "id": id,
-          "result": {
-            "content": [{ "type": "text", "text": policy_err }],
-            "isError": true
-          }
-        })
-      } else {
-        match execute_desktop_tool(tool_name, &tool_args, &cu_settings).await {
-          Ok(out) => {
-            let mut contents = vec![json!({ "type": "text", "text": out.text })];
-            if let Some(b64) = out.screenshot_jpeg_b64 {
-              contents.push(json!({
-                "type": "image",
-                "data": b64,
-                "mimeType": "image/jpeg"
-              }));
-            }
-            json!({
-              "jsonrpc": "2.0",
-              "id": id,
-              "result": { "content": contents, "isError": false }
-            })
-          }
-          Err(err) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-              "content": [{ "type": "text", "text": err }],
-              "isError": true
-            }
-          }),
-        }
-      }
-    }
-    other => json!({
-      "jsonrpc": "2.0",
-      "id": id,
-      "error": { "code": -32601, "message": format!("Method not found: {other}") }
-    }),
-  };
-
-  let _ = write_http_response(&mut stream, "200 OK", &reply.to_string()).await;
+  let reply = crate::sinaps_mcp_machines::handle_http(&ctx, &method, &headers, &body).await;
+  let _ = write_http_response_with(&mut stream, reply.status, &reply.headers, &reply.body).await;
   Ok(())
+}
+
+/// Tool kendali komputer untuk dispatcher MCP bersama (Gelombang H). Tool mesin
+/// (`machine_list`/`machine_exec`) ditambahkan oleh `sinaps_mcp_machines` sendiri.
+struct DesktopExtraTools {
+  mgr: Arc<SessionManager>,
+}
+
+impl crate::sinaps_mcp_machines::ExtraTools for DesktopExtraTools {
+  fn list(&self) -> Vec<Value> {
+    desktop_tools_to_mcp_list()
+  }
+
+  fn call<'a>(&'a self, name: &'a str, args: Value) -> Option<crate::sinaps_mcp_machines::BoxFuture<'a, Value>> {
+    if !desktop_tool_schemas()
+      .iter()
+      .any(|t| t.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()) == Some(name))
+    {
+      return None;
+    }
+    Some(Box::pin(async move { call_desktop_tool(&self.mgr, name, &args).await }))
+  }
+}
+
+async fn call_desktop_tool(mgr: &Arc<SessionManager>, tool_name: &str, tool_args: &Value) -> Value {
+  let tool_error = |text: &str| json!({ "content": [{ "type": "text", "text": text }], "isError": true });
+  let cu_settings = mgr.get_computer_use_settings().await;
+  if !cu_settings.enabled {
+    return tool_error("Sinaps Hub中尚未开启「允许 AI 助手控制当前电脑」开关。");
+  }
+  let policy_err = match (classify_tool_risk(tool_name, tool_args), cu_settings.approval_mode) {
+    (DesktopToolRisk::ReadOnly, _) => None,
+    (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在Sinaps Hub设置中调整权限策略后再调用。"),
+    (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
+    _ => None,
+  };
+  if let Some(msg) = policy_err {
+    return tool_error(msg);
+  }
+  match execute_desktop_tool(tool_name, tool_args, &cu_settings).await {
+    Ok(out) => {
+      let mut contents = vec![json!({ "type": "text", "text": out.text })];
+      if let Some(b64) = out.screenshot_jpeg_b64 {
+        contents.push(json!({ "type": "image", "data": b64, "mimeType": "image/jpeg" }));
+      }
+      json!({ "content": contents, "isError": false })
+    }
+    Err(err) => tool_error(&err),
+  }
 }
 
 #[cfg(test)]

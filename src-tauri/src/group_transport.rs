@@ -93,6 +93,8 @@ pub fn normalize_external_agent_input(
         enable_computer_use,
         host_device_id: None,
         host_device_name: None,
+        enable_machine_tools: false,
+        cli_machine_ref: None,
       })
     }
     ExternalAgentKind::LocalCli => {
@@ -132,6 +134,8 @@ pub fn normalize_external_agent_input(
         enable_computer_use: false,
         host_device_id: None,
         host_device_name: None,
+        enable_machine_tools: false,
+        cli_machine_ref: None,
       })
     }
   }
@@ -319,7 +323,7 @@ fn infer_attachment_mime(att: &crate::protocol_client::DirectUploadAttachment) -
   }
 }
 
-fn build_openai_user_content(
+pub(crate) fn build_openai_user_content(
   user_prompt: &str,
   attachments: &[crate::protocol_client::DirectUploadAttachment],
 ) -> Value {
@@ -772,91 +776,31 @@ where
         .unwrap_or("{}");
       let args_val: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| serde_json::json!({}));
 
-      if machines_enabled && (tool_name == "machine_list" || tool_name == "machine_exec") && !mcp_bindings.contains_key(&tool_name) {
-        let ui = crate::session_manager::ui_text;
-        let content = if tool_name == "machine_list" {
-          machines.list_text()
-        } else {
-          match machines.prepare(&args_val) {
-            Err(e) => format!("ERROR: {e}"),
-            Ok(p) => {
-              // Perintah berbahaya SELALU butuh kartu (juga di AutoAll / "izinkan sesi"). Perintah aman
-              // diperlakukan seperti shell: AutoAll otomatis, mode lain minta kartu kecuali perintah
-              // PERSIS ini di mesin yang sama sudah diizinkan untuk sesi ini.
-              let dangerous = !p.danger.is_empty();
-              let need = dangerous
-                || match settings.approval_mode {
-                  ComputerUseApprovalMode::AutoAll => false,
-                  _ => !machines.session_approved(&p),
-                };
-              let mut approval = "auto";
-              let mut approved = true;
-              if need {
-                let step_lbl = format_step_label(step, current_limit);
-                on_progress(step_u8, lim_u8, format!("{}: {}", ui("等待确认", "Waiting for approval", "Menunggu persetujuan"), p.machine.label), trace_log.join("\n"));
-                let mut options = vec![DirectApprovalOption {
-                  label: ui("允许本次", "Allow once", "Izinkan sekali").to_string(),
-                  decision: "allow_once".to_string(),
-                  destructive: dangerous,
-                }];
-                if !dangerous {
-                  options.push(DirectApprovalOption {
-                    label: ui("本轮允许此命令", "Allow this exact command for this task", "Izinkan perintah persis ini selama tugas").to_string(),
-                    decision: "allow_session".to_string(),
-                    destructive: false,
-                  });
-                }
-                options.push(DirectApprovalOption { label: ui("拒绝", "Deny", "Tolak").to_string(), decision: "deny".to_string(), destructive: !dangerous });
-                let req = DirectApprovalRequest {
-                  provider: "desktop".to_string(),
-                  approval_id: Uuid::new_v4().hyphenated().to_string(),
-                  conversation_id: None,
-                  dispatch_id: None,
-                  display_hint: Some(
-                    if dangerous { ui("危险的远程命令", "Dangerous remote command", "Perintah jarak jauh berbahaya") } else { ui("远程机器命令", "Remote machine command", "Perintah mesin jarak jauh") }.to_string(),
-                  ),
-                  message_revision: None,
-                  allow_always_scope: None,
-                  input_mode: None,
-                  input_placeholder: None,
-                  summary: format!("{step_lbl}: {}", p.card_summary()),
-                  options,
-                };
-                match on_request_approval(req).await?.as_str() {
-                  "allow_once" => approval = "card",
-                  "allow_session" if !dangerous => {
-                    machines.approve_session(&p);
-                    approval = "card";
-                  }
-                  _ => approved = false,
-                }
-              }
-              if is_emergency_stopped() {
-                return Ok(format!(
-                  "{}\n\n{}",
-                  trace_log.join("\n"),
-                  ui("已触发急停，桌面控制任务已中止。", "Emergency stop triggered. The desktop control task was stopped.", "Tombol darurat ditekan. Tugas kontrol desktop dihentikan."),
-                )
-                .trim()
-                .to_string());
-              }
-              let short = {
-                let c = p.command.split_whitespace().collect::<Vec<_>>().join(" ");
-                let c = crate::sinaps_exec_guard::redact_secrets(&c);
-                if c.chars().count() > 60 { format!("{}…", c.chars().take(60).collect::<String>()) } else { c }
-              };
-              if !approved {
-                machines.log_denied(&p);
-                trace_log.push(format!("• [{step}] {}: {} $ {short}", ui("已拒绝", "Denied", "Ditolak"), p.machine.label));
-                ui("用户拒绝运行此命令。不要改写后重试；请回复用户。", "The user denied this command. Do not retry it rewritten; reply to the user.", "Amaan menolak perintah ini. Jangan coba lagi dengan perintah yang diubah; balas ke Amaan.").to_string()
-              } else {
-                let lbl = format!("{} $ {short}", p.machine.label);
-                on_progress(step_u8, lim_u8, lbl.clone(), format!("{}: {lbl}", format_step_label(step, current_limit)));
-                trace_log.push(format!("• [{step}] {lbl}"));
-                let timeout = args_val.get("timeout_sec").and_then(|v| v.as_u64());
-                machines.run(&p, timeout, approval).await
-              }
-            }
+      if machines_enabled && crate::sinaps_agent::is_machine_tool(&tool_name) && !mcp_bindings.contains_key(&tool_name) {
+        let step_lbl = format_step_label(step, current_limit);
+        let res = crate::sinaps_agent::handle_machine_tool(
+          &mut machines,
+          &tool_name,
+          &args_val,
+          settings.approval_mode,
+          crate::sinaps_agent::ToolStep { step, step_u8, lim_u8, label: &step_lbl },
+          &mut trace_log,
+          &mut on_progress,
+          &mut on_request_approval,
+          &is_emergency_stopped,
+        )
+        .await?;
+        let content = match res {
+          crate::sinaps_agent::MachineToolResult::Content(c) => c,
+          crate::sinaps_agent::MachineToolResult::Stopped => {
+            let ui = crate::session_manager::ui_text;
+            return Ok(format!(
+              "{}\n\n{}",
+              trace_log.join("\n"),
+              ui("已触发急停，桌面控制任务已中止。", "Emergency stop triggered. The desktop control task was stopped.", "Tombol darurat ditekan. Tugas kontrol desktop dihentikan."),
+            )
+            .trim()
+            .to_string());
           }
         };
         messages.push(serde_json::json!({ "role": "tool", "tool_call_id": call_id, "content": content }));

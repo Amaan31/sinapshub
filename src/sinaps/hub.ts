@@ -56,6 +56,8 @@ import {
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
+import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
+import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
 import {
   activeLock,
   connectionGuide,
@@ -75,6 +77,9 @@ import {
   reportSummary,
   sanitizeLocks,
   fmtKb,
+  isSandboxAgentKind,
+  sandboxIdsFromList,
+  validSandboxId,
   type GuideMachine,
   type MachineLock,
   type MachineReport,
@@ -203,7 +208,7 @@ interface Decision {
   text: string;
 }
 
-type MachineKind = "mi9se" | "laptop" | "other" | "instabox" | "e2b" | "daytona" | "codespaces" | "kaggle" | "colab" | "freestyle" | "server";
+type MachineKind = "mi9se" | "laptop" | "other" | "instabox" | "e2b" | "daytona" | "codespaces" | "kaggle" | "colab" | "freestyle" | "server" | "local";
 const MACHINE_KINDS: Array<{ id: MachineKind; label: string }> = [
   { id: "mi9se", label: "Mi 9 SE" },
   { id: "laptop", label: "Laptop" },
@@ -216,6 +221,8 @@ const MACHINE_KINDS: Array<{ id: MachineKind; label: string }> = [
   { id: "freestyle", label: "Freestyle" },
   { id: "server", label: "Other server" },
   { id: "other", label: "Other" },
+  // Gelombang H: perangkat ini sendiri; dibuat lewat tombol di kartu "HP ini sebagai mesin", tidak di pilihan jenis.
+  { id: "local", label: "This phone / this PC" },
 ];
 /** Jenis mesin yang key layanannya disimpan di brankas `cloud.<id>`. */
 const CLOUD_KEY_KINDS = new Set<MachineKind>(["instabox", "e2b", "daytona", "codespaces", "kaggle", "freestyle"]);
@@ -237,6 +244,8 @@ interface SavedDevice {
   sshAuth?: "appKey" | "password";
   /** Izinkan agen AI menjalankan perintah di mesin ini (bawaan MATI; agen hanya memakai kunci app). */
   agentAllowed?: boolean;
+  /** Gelombang H: id sandbox (InstaBox/E2B/Daytona) untuk agen. Data lama tanpa field ini tetap sah. */
+  sandboxId?: string;
 }
 
 const metas: Record<string, AccountMeta> = loadJson("accountMeta", {});
@@ -332,10 +341,20 @@ function splitHostPort(addr: string, defPort: number): { host: string; port: num
 }
 
 /** Daftar mesin untuk agen di Rust (tanpa rahasia). SSH dipakai bila ada; kalau tidak, adb. */
-function execMachineList(): Array<{ ref: string; label: string; kind: "ssh" | "adb"; host: string; port: number; user: string; agentAllowed: boolean }> {
-  const out: Array<{ ref: string; label: string; kind: "ssh" | "adb"; host: string; port: number; user: string; agentAllowed: boolean }> = [];
+type ExecMachine = { ref: string; label: string; kind: string; host: string; port: number; user: string; agentAllowed: boolean };
+function execMachineList(): ExecMachine[] {
+  const out: ExecMachine[] = [];
   for (const d of devices) {
-    if (CLOUD_KEY_KINDS.has(d.kind)) continue; // sandbox cloud: belum didukung untuk agen
+    if (d.kind === "local") {
+      out.push({ ref: `dev:${d.id}`, label: d.name, kind: "local", host: "local", port: 0, user: "", agentAllowed: d.agentAllowed === true });
+      continue;
+    }
+    if (isSandboxAgentKind(d.kind)) {
+      // Sandbox cloud: host = id sandbox. Key-nya diaktifkan terpisah (memori Rust, lihat sandboxKeyActivate).
+      if (d.sandboxId && validSandboxId(d.kind, d.sandboxId)) out.push({ ref: `dev:${d.id}`, label: d.name, kind: d.kind, host: d.sandboxId, port: 0, user: "", agentAllowed: d.agentAllowed === true });
+      continue;
+    }
+    if (CLOUD_KEY_KINDS.has(d.kind)) continue; // Codespaces/Kaggle/Freestyle: tidak ada exec lewat API resmi
     const ssh = d.ssh ? splitHostPort(d.ssh, 22) : null;
     const adb = d.adb ? splitHostPort(d.adb, 5555) : null;
     const allowed = d.agentAllowed === true;
@@ -377,6 +396,7 @@ async function sshConnOf(d: SavedDevice): Promise<{ host: string; port: number; 
 }
 
 function sshDeviceHtml(d: SavedDevice): string {
+  if (d.kind === "local") return localDeviceHtml(d, deviceLog[d.id]);
   const cloud = CLOUD_KEY_KINDS.has(d.kind);
   const id = escapeHtml(d.id);
   const auth = d.sshAuth ?? "appKey";
@@ -389,12 +409,74 @@ function sshDeviceHtml(d: SavedDevice): string {
     ${d.ssh && auth === "password" ? `<button class="sx-btn" data-act="dev-ssh-pw" data-id="${id}">${tHtml("Save SSH password")}</button>` : ""}
     ${d.ssh || d.adb ? `<button class="sx-btn" data-act="dev-exec-log" data-id="${id}">${tHtml("Command log")}</button><button class="sx-btn sx-danger" data-act="dev-exec-stop" data-id="${id}">${tHtml("Stop agent command")}</button>` : ""}</div>`;
   const agent = cloud
-    ? `<div class="sx-muted">${tHtml("AI agents: not supported for agents yet (cloud sandbox).")}</div>`
+    ? sandboxAgentHtml(d)
     : d.ssh || d.adb
       ? `<label class="sx-check"><input type="checkbox" data-dev-agent="${id}" ${d.agentAllowed ? "checked" : ""}/> ${tHtml("Allow AI agents to run commands on this machine")}</label>
          <div class="sx-muted">${tHtml("Agents only log in with this app's SSH key (or ADB key), never with a password. Dangerous commands always need your approval card; every command is logged here.")}${d.ssh && !d.sshUser ? ` ${tHtml("Set the SSH user so agents can use SSH.")}` : ""}</div>`
       : "";
   return `${sshLine}${sshBtns}${agent}${deviceLog[d.id] ? `<pre class="sx-ssh-log">${escapeHtml(deviceLog[d.id])}</pre>` : ""}`;
+}
+
+/** Sandbox cloud sebagai mesin agen (Gelombang H). Key per layanan hanya di memori Rust sampai app ditutup / brankas dikunci. */
+function sandboxAgentHtml(d: SavedDevice): string {
+  const id = escapeHtml(d.id);
+  if (d.kind === "codespaces") {
+    return `<div class="sx-muted">${tHtml("AI agents: GitHub Codespaces is not supported through the official API (the REST API cannot run commands). Alternative: run sshd in the codespace, connect it to Tailscale, then add it here as an SSH machine.")}</div>`;
+  }
+  if (!isSandboxAgentKind(d.kind)) return `<div class="sx-muted">${tHtml("AI agents: not supported for agents yet (cloud sandbox).")}</div>`;
+  const active = sandboxKeysActive.has(d.kind);
+  const idLine = d.sandboxId
+    ? `<div class="sx-muted">${tHtml("Sandbox ID")}: ${escapeHtml(d.sandboxId)}</div>`
+    : `<div class="sx-muted">${tHtml("Set the sandbox ID so agents can use this sandbox.")}</div>`;
+  const btns = `<div class="sx-row"><button class="sx-btn" data-act="dev-sbx-id" data-id="${id}">${tHtml("Set sandbox ID")}</button>
+    ${d.sandboxId ? `<button class="sx-btn" data-act="dev-exec-log" data-id="${id}">${tHtml("Command log")}</button><button class="sx-btn sx-danger" data-act="dev-exec-stop" data-id="${id}">${tHtml("Stop agent command")}</button>` : ""}
+    ${d.sandboxId && d.agentAllowed ? (active ? `<button class="sx-btn" data-act="dev-sbx-key-off" data-id="${id}">${tHtml("Turn off sandbox key")}</button>` : `<button class="sx-btn sx-primary" data-act="dev-sbx-key" data-id="${id}">${tHtml("Activate sandbox key (PIN)")}</button>`) : ""}</div>`;
+  const allow = d.sandboxId
+    ? `<label class="sx-check"><input type="checkbox" data-dev-agent="${id}" ${d.agentAllowed ? "checked" : ""}/> ${tHtml("Allow AI agents to run commands on this machine")}</label>
+       <div class="sx-muted">${active ? tHtml("Sandbox key active.") : tHtml("Sandbox key not active.")} ${tHtml("Agents can use this sandbox until the app is closed or the vault is locked.")} ${tHtml("Not tested with a real key yet.")}</div>`
+    : "";
+  return `${idLine}${btns}${allow}`;
+}
+
+/** Jenis sandbox yang key-nya aktif di memori Rust (cermin; sumber kebenaran ada di Rust). */
+const sandboxKeysActive = new Set<string>();
+/** Id sandbox dari tombol "Daftar mesin" terakhir, untuk dipilih saat mengisi id. */
+const cloudIds: Record<string, string[]> = {};
+
+async function refreshSandboxKeys(): Promise<void> {
+  try {
+    const kinds = await invoke<string[]>("sinaps_sandbox_key_status");
+    sandboxKeysActive.clear();
+    for (const k of kinds) sandboxKeysActive.add(k);
+  } catch {
+    // Build lama tanpa perintah ini: anggap tidak ada key aktif.
+    sandboxKeysActive.clear();
+  }
+}
+
+/** Salin key layanan dari brankas ke memori Rust untuk agen. Wajib konfirmasi + PIN. */
+async function sandboxKeyActivate(d: SavedDevice): Promise<void> {
+  if (!isSandboxAgentKind(d.kind)) return;
+  if (!vaultUnlocked()) return setFlash(t("Unlock the vault first"));
+  const secret = vaultGet(`cloud.${d.kind}`);
+  if (!secret) return setFlash(t("No {0} key in the vault yet. Add it in Devices.", kindLabel(d.kind)));
+  if (!window.confirm(t("Let AI agents use your {0} key? Agents can use this sandbox until the app is closed or the vault is locked. The key stays in memory only and is never sent to the AI.", kindLabel(d.kind)))) return;
+  if (!(await askPin(t("Activating a sandbox key for agents")))) return;
+  await guard("sandbox-key", async () => {
+    await invoke("sinaps_sandbox_key_set", { kind: d.kind, key: secret });
+    sandboxKeysActive.add(d.kind);
+    flash = t("Sandbox key active until the app is closed or the vault is locked.");
+  });
+}
+
+async function sandboxKeyClear(kind: string | null): Promise<void> {
+  try {
+    await invoke("sinaps_sandbox_key_clear", { kind });
+  } catch (e) {
+    console.warn("sinaps_sandbox_key_clear", e);
+  }
+  if (kind) sandboxKeysActive.delete(kind);
+  else sandboxKeysActive.clear();
 }
 
 const deviceLog: Record<string, string> = {};
@@ -412,6 +494,7 @@ let broadcastRunning = false;
 let wakeStatus = "";
 let resourceText = "";
 let deviceStatus: Record<string, string> = {};
+let termuxStatus: TermuxStatus | null = null;
 let localMcp: LocalMcpStatus | null = null;
 const handledApprovals = new Set<string>();
 let switchGuardUntil = 0;
@@ -427,8 +510,19 @@ function meta(a: { providerId: string; uuid: string }): AccountMeta {
   return metas[key];
 }
 
+// Akun situs Rumah Amaan (dibuat diam-diam oleh tab Rumah) bukan akun AI: disembunyikan dari Hub.
+function isRumahUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname === "rumah-amaan.youngsfarhan.workers.dev";
+  } catch {
+    return false;
+  }
+}
+
 function accounts(): AccountRecord[] {
-  return snap?.accounts ?? [];
+  const all = snap?.accounts ?? [];
+  const hidden = new Set((snap?.customProviders ?? []).filter((c) => isRumahUrl(c.entryUrl)).map((c) => c.id));
+  return hidden.size ? all.filter((a) => !hidden.has(a.providerId)) : all;
 }
 
 function findAcc(key: string): AccountRecord | undefined {
@@ -1731,6 +1825,16 @@ function pageDevices(): string {
        ${resourceText ? `<p>${escapeHtml(resourceText)}</p>` : ""}`
     )}
     ${card(
+      t("{0} as a machine", localMachineName(snap?.platform ?? "")),
+      localMachineCardHtml({
+        platform: snap?.platform ?? "",
+        hasLocal: devices.some((d) => d.kind === "local"),
+        hasTermux: devices.some((d) => d.ssh === TERMUX_SSH_ADDR),
+        termux: termuxStatus,
+        status: deviceStatus["local"] ?? "",
+      })
+    )}
+    ${card(
       t("Computers linked by sync"),
       `<p class="sx-muted">${tHtml("Computers signed in to the same cloud sync appear here. Remote control is switched on per computer in Settings > Computer use.")}</p>
        ${hosts
@@ -1756,7 +1860,7 @@ function pageDevices(): string {
          <input id="dev-adb" class="sx-input" maxlength="120" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
          <input id="dev-ssh" class="sx-input" maxlength="120" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
          <input id="dev-ssh-user" class="sx-input" maxlength="32" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
-         <select id="dev-kind" class="sx-select">${MACHINE_KINDS.map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
+         <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
        <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Pairing with a 6-digit code (Wireless debugging) is not supported yet. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
@@ -1769,7 +1873,7 @@ function pageDevices(): string {
        ${devices
          .map(
            (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))} · ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
-             <div class="sx-row"><button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
+             <div class="sx-row">${d.kind === "local" ? "" : `<button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button>`}<button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
              ${sshDeviceHtml(d)}
              ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
          )
@@ -1780,6 +1884,7 @@ function pageDevices(): string {
       `${vaultUnlocked() ? "" : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}${cloud}`
     )}
     ${phoneCard()}
+    ${card(t("Connect CLI agents (MCP)"), mcpmCardBody(isAndroid()))}
     ${rumahCard()}
     ${extensionsCard()}
     ${card(
@@ -1830,6 +1935,7 @@ function machinePool(): MachineEntry[] {
 function machineHow(e: MachineEntry | undefined): string {
   if (!e) return t("This machine is no longer in Devices on this phone.");
   if (e.kind === "host") return t("A computer linked by Sinaps Hub sync. It can be controlled only from Sinaps Hub (Settings > Computer use), not from an AI site.");
+  if (e.kind === "local") return t("The phone or PC running Sinaps Hub itself (local shell in the app's folder). Only AIs inside Sinaps Hub can use it, through the agent machine tools.");
   if (e.kind === "colab") return t("A Google Colab notebook in my Google account. Open it from Sinaps Hub; an AI site cannot open it by itself.");
   if (CLOUD_KEY_KINDS.has(e.kind)) return t("A cloud sandbox on my own {0} account. Using it needs my API key, which I share separately only after confirming.", e.kindLabel);
   return t("Reach it over Tailscale at the address above (SSH or the service port). I share login details separately.");
@@ -1853,6 +1959,7 @@ async function loadLeases(): Promise<void> {
     // Di luar app Tauri (pratinjau web) perintah ini tidak ada: status kunci ditulis "tidak diketahui".
     leasesError = errText(e);
   }
+  await refreshSandboxKeys();
   if (open && (page === "accounts" || page === "devices") && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea, #sinaps-hub select")) render();
 }
 
@@ -2388,7 +2495,7 @@ async function openSite(name: string, url: string, hosts: string): Promise<void>
     cp = (res.customProviders ?? []).find((c) => c.entryUrl.replace(/\/$/, "") === url.replace(/\/$/, ""));
   }
   if (!cp) throw new Error(t("Could not create the site"));
-  let acc = accounts().find((a) => a.providerId === cp?.id);
+  let acc = (snap?.accounts ?? []).find((a) => a.providerId === cp?.id);
   if (!acc) {
     const res = await invoke<ManagerSnapshot>("add_account", { providerId: cp.id, alias: name, proxyUrl: "", timezone: "" });
     applySnapshot(res);
@@ -2435,6 +2542,7 @@ async function cloudList(id: string): Promise<void> {
       deviceStatus[id] = `HTTP ${res.status}: ${res.body.slice(0, 300)}`;
     } else {
       deviceStatus[id] = summarizeMachines(id, res.body);
+      cloudIds[id] = sandboxIdsFromList(id, res.body);
     }
   } catch (e) {
     deviceStatus[id] = errText(e);
@@ -2555,6 +2663,10 @@ async function onClick(ev: Event): Promise<void> {
   const id = btn.dataset.id ?? "";
   if (act.startsWith("mc-") || act.startsWith("rep-")) {
     await onMachineAction(act, btn, key);
+    return;
+  }
+  if (act.startsWith("mcpm-")) {
+    await guard("mcpm", () => onMcpmAction(act, btn));
     return;
   }
   switch (act) {
@@ -3358,6 +3470,53 @@ async function onClick(ev: Event): Promise<void> {
       });
       return;
     }
+    case "local-add": {
+      if (devices.some((d) => d.kind === "local")) return;
+      devices.push({ id: uid("dv-"), name: localMachineName(snap?.platform ?? ""), kind: "local", address: "local", agentAllowed: false });
+      persist();
+      render();
+      return;
+    }
+    case "termux-add": {
+      if (devices.some((d) => d.ssh === TERMUX_SSH_ADDR)) return;
+      devices.push({ id: uid("dv-"), name: t("Termux on this phone"), kind: "other", address: TERMUX_SSH_ADDR, ssh: TERMUX_SSH_ADDR, sshUser: TERMUX_SSH_USER, sshAuth: "appKey", agentAllowed: false });
+      persist();
+      render();
+      return;
+    }
+    case "termux-guide-copy": {
+      if (!sshPublicKey) {
+        const st = await invoke<{ publicKey: string | null }>("sinaps_ssh_key_status").catch(() => ({ publicKey: null }));
+        sshPublicKey = st.publicKey ?? "";
+      }
+      await copyText(termuxGuideText(sshPublicKey), sshPublicKey ? t("Termux steps copied") : t("Termux steps copied. Create this app's SSH key first, then copy again so the key is included."));
+      return;
+    }
+    case "termux-status":
+    case "termux-perm":
+    case "termux-sshd":
+      await guard("termux", async () => {
+        const op = act === "termux-status" ? "termuxStatus" : act === "termux-perm" ? "termuxRequestPermission" : "termuxStartSshd";
+        try {
+          termuxStatus = await invoke<TermuxStatus>("sinaps_phone_control", { op });
+          deviceStatus["local"] =
+            act === "termux-sshd"
+              ? t("sshd command sent to Termux. Check with Test SSH on the Termux machine.")
+              : act === "termux-perm"
+                ? t("If no dialog appeared, allow it in App info > Permissions > Additional permissions, then press Check Termux.")
+                : "";
+        } catch (e) {
+          deviceStatus["local"] = String(e instanceof Error ? e.message : e);
+        }
+      });
+      return;
+    case "dev-local-terminal": {
+      const d = devices.find((x) => x.id === id);
+      if (d?.kind !== "local") return;
+      if (!(await askPin(t("Opening a terminal")))) return;
+      await openSshTerminal({ name: d.name, machineRef: `dev:${d.id}`, local: true });
+      return;
+    }
     case "dev-terminal": {
       const d = devices.find((x) => x.id === id);
       if (!d?.ssh) return;
@@ -3406,6 +3565,35 @@ async function onClick(ev: Event): Promise<void> {
       } catch (e) {
         deviceLog[d.id] = errText(e);
       }
+      render();
+      return;
+    }
+    case "dev-sbx-id": {
+      const d = devices.find((x) => x.id === id);
+      if (!d || !isSandboxAgentKind(d.kind)) return;
+      const known = cloudIds[d.kind] ?? [];
+      const hint = known.length ? `\n${t("From the last machine list: {0}", known.slice(0, 10).join(", "))}` : `\n${t("Tip: press List machines for this service under Cloud machines to see the IDs.")}`;
+      const value = window.prompt(`${t("Sandbox ID for {0}", d.name)}${hint}`, d.sandboxId ?? (validSandboxId(d.kind, d.address.trim()) ? d.address.trim() : known[0] ?? ""))?.trim();
+      if (value === undefined) return;
+      if (value && !validSandboxId(d.kind, value)) return setFlash(t("Invalid sandbox ID."));
+      d.sandboxId = value || undefined;
+      if (!value) d.agentAllowed = false;
+      persist();
+      render();
+      return;
+    }
+    case "dev-sbx-key": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      await sandboxKeyActivate(d);
+      render();
+      return;
+    }
+    case "dev-sbx-key-off": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      await sandboxKeyClear(d.kind);
+      flash = t("Sandbox key turned off. Agents can no longer use {0} sandboxes.", kindLabel(d.kind));
       render();
       return;
     }
@@ -3508,6 +3696,7 @@ async function onClick(ev: Event): Promise<void> {
       return;
     case "vault-lock":
       lockVault();
+      await sandboxKeyClear(null);
       render();
       return;
     case "vault-del": {
@@ -3551,6 +3740,10 @@ async function onChange(ev: Event): Promise<void> {
     }
     d.agentAllowed = el.checked;
     persist();
+    if (isSandboxAgentKind(d.kind)) {
+      if (el.checked && !sandboxKeysActive.has(d.kind)) await sandboxKeyActivate(d);
+      else if (!el.checked && !devices.some((x) => x.kind === d.kind && x.agentAllowed)) await sandboxKeyClear(d.kind);
+    }
     render();
     return;
   }
@@ -4216,6 +4409,8 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   });
   void loadLeases();
   scheduleKantorSync(0);
+  void initMcpmApprovals({ setFlash, render, notify: (title, body) => pushNotify({ kind: "machine", title, body }) });
+  void loadMcpmStatus();
   await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
     if (p.kind === "test") return;

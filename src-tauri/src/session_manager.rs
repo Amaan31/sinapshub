@@ -7386,6 +7386,15 @@ impl SessionManager {
       let app_clone = app.clone();
       let channel = tauri::ipc::Channel::new(move |body| {
         if let tauri::ipc::InvokeResponseBody::Json(raw_json) = body {
+          // Sinaps Hub Gelombang H: tombol Hentikan di notifikasi agen (SinapsAgentService).
+          if raw_json.contains("agentStopRequested")
+            && serde_json::from_str::<serde_json::Value>(&raw_json)
+              .ok()
+              .is_some_and(|v| v.get("kind").and_then(|k| k.as_str()) == Some("agentStopRequested"))
+          {
+            crate::sinaps_agent::stop_from_notification();
+            return Ok(());
+          }
           if let Ok(evt) =
             serde_json::from_str::<crate::platform::mobile::MobileSessionEvent>(&raw_json)
           {
@@ -8444,12 +8453,13 @@ impl SessionManager {
     };
 
     if let Some((pool_name, node_name, pinned, candidate_url)) = pool_probe {
-      let route_tag = format!(
-        "池「{}」· {} ({})",
-        pool_name,
-        node_name,
-        if pinned { "固定" } else { "自动" }
-      );
+      // Sinaps Hub: teks rute ikut bahasa app (dulu selalu Mandarin di hasil Cek IP).
+      let mode_word = if pinned { ui_text("固定", "pinned", "tetap") } else { ui_text("自动", "auto", "otomatis") };
+      let route_tag = if current_ui_lang() == UI_LANG_ZH {
+        format!("池「{}」· {} ({})", pool_name, node_name, mode_word)
+      } else {
+        format!("{} \"{}\" · {} ({})", ui_text("池", "Pool", "Kumpulan"), pool_name, node_name, mode_word)
+      };
       let proxy_str = candidate_url.to_string();
       let (res, exit_info) = tokio::join!(
         platform::test_account_proxy(&entry_url, &proxy_str),
@@ -8464,7 +8474,7 @@ impl SessionManager {
           .unwrap_or_default();
         result.exit_ip = Some(ip.clone());
         result.exit_location = loc;
-        result.message = format!("{route_tag} · {} · 出口 {ip}{loc_part}", result.message);
+        result.message = format!("{route_tag} · {} · {} {ip}{loc_part}", result.message, ui_text("出口", "exit", "IP keluar"));
       } else {
         result.message = format!("{route_tag} · {}", result.message);
       }
@@ -8531,7 +8541,7 @@ impl SessionManager {
         .unwrap_or_default();
       result.exit_ip = Some(ip.clone());
       result.exit_location = loc;
-      result.message = format!("{} · 出口 {ip}{loc_part}", result.message);
+      result.message = format!("{} · {} {ip}{loc_part}", result.message, ui_text("出口", "exit", "IP keluar"));
     }
     Ok(result)
   }
@@ -14890,6 +14900,70 @@ impl SessionManager {
           res = async {
             match ext.kind {
               ExternalAgentKind::OpenaiApi => {
+                // Sinaps Hub Gelombang H: agen API memakai mesin (desktop tanpa computer use + Android).
+                if crate::sinaps_agent::should_use_machine_loop(&ext, crate::sinaps_exec::has_agent_machines(), cfg!(desktop), cu_settings.enabled) {
+                  let _fg = crate::sinaps_agent::AgentForeground::start(&app_handle, crate::sinaps_agent::foreground_text(&ext.name, None));
+                  let app_prog_ev = app_handle.clone();
+                  let ext_name_ev = ext.name.clone();
+                  let prog_tx_loop = prog_tx.clone();
+                  let mgr_ap = Arc::clone(&mgr);
+                  let app_ap = app_handle.clone();
+                  let pid_ap = key.provider_id.clone();
+                  let uuid_ap = key.uuid.clone();
+                  let mid_ap = assistant_msg_id.clone();
+                  let loop_res = crate::sinaps_agent::execute_openai_machine_agent_loop(
+                    &ext,
+                    pick_ui_text(
+                      mgr.ui_lang(),
+                      "你是运行在多智能体管理台中的直连单聊助手，可使用机器工具在用户允许的机器上运行命令，并用清晰结构化的中文回复结果。",
+                      "You are a direct-chat assistant running inside a multi-agent console. You can run commands on the machines the user allows; reply with clear, well-structured results in English unless the user writes in another language.",
+                      "Kamu asisten chat langsung yang berjalan di konsol multi-agen. Kamu bisa menjalankan perintah di mesin yang diizinkan pengguna; balas hasilnya dengan jelas dan terstruktur dalam bahasa Indonesia, kecuali pengguna menulis dalam bahasa lain.",
+                    ),
+                    &prompt_to_send,
+                    &attachments,
+                    cu_settings.approval_mode,
+                    cu_settings.max_steps,
+                    move |step, max_steps, action, partial| {
+                      let _ = tauri::Emitter::emit(
+                        &app_prog_ev,
+                        crate::sinaps_agent::PROGRESS_EVENT,
+                        crate::desktop_tools::DesktopControlProgress { active: true, step, max_steps, action, target_name: ext_name_ev.clone() },
+                      );
+                      if !partial.trim().is_empty() {
+                        let _ = prog_tx_loop.send(partial);
+                      }
+                    },
+                    move |req| {
+                      let mgr_in = Arc::clone(&mgr_ap);
+                      let app_in = app_ap.clone();
+                      let pid_in = pid_ap.clone();
+                      let uuid_in = uuid_ap.clone();
+                      let mid_in = mid_ap.clone();
+                      Box::pin(async move {
+                        let rx = crate::desktop_tools::register_approval_waiter(req.approval_id.clone());
+                        mgr_in
+                          .update_direct_reply(
+                            &app_in,
+                            &pid_in,
+                            &uuid_in,
+                            &mid_in,
+                            GroupReplyStatus::WaitingApproval,
+                            None,
+                            Some(None),
+                            None,
+                            None,
+                            Some(Some(req)),
+                            true,
+                          )
+                          .await;
+                        Ok(rx.await.unwrap_or_else(|_| "deny".to_string()))
+                      })
+                    },
+                  )
+                  .await;
+                  crate::sinaps_agent::emit_progress_idle(&app_handle);
+                  return loop_res;
+                }
                 #[cfg(desktop)]
                 if ext.enable_computer_use && cu_settings.enabled {
                   let app_prog_ev = app_handle.clone();
@@ -14987,20 +15061,29 @@ impl SessionManager {
                 )
                 .await
               }
-              ExternalAgentKind::LocalCli => {
-                #[cfg(desktop)]
-                {
-                  crate::group_transport::execute_local_cli_turn(&ext, &prompt_to_send, |partial| {
+              ExternalAgentKind::LocalCli => match crate::sinaps_agent::cli_route(&ext, cfg!(mobile)) {
+                crate::sinaps_agent::CliRoute::Machine(machine_ref) => {
+                  let _fg = crate::sinaps_agent::AgentForeground::start(&app_handle, crate::sinaps_agent::foreground_text(&ext.name, Some(&machine_ref)));
+                  crate::sinaps_agent::execute_cli_on_machine(&ext, &machine_ref, &prompt_to_send, |partial| {
                     let _ = prog_tx.send(partial);
                   })
                   .await
                 }
-                #[cfg(not(desktop))]
-                {
-                  let _ = &prog_tx;
-                  Err("移动端暂不支持执行本地 CLI 成员".to_string())
+                crate::sinaps_agent::CliRoute::NeedsMachine => Err(crate::sinaps_agent::needs_machine_text()),
+                crate::sinaps_agent::CliRoute::Local => {
+                  #[cfg(desktop)]
+                  {
+                    crate::group_transport::execute_local_cli_turn(&ext, &prompt_to_send, |partial| {
+                      let _ = prog_tx.send(partial);
+                    })
+                    .await
+                  }
+                  #[cfg(not(desktop))]
+                  {
+                    Err(crate::sinaps_agent::needs_machine_text())
+                  }
                 }
-              }
+              },
             }
           } => Some(res),
         };
@@ -19980,6 +20063,8 @@ impl SessionManager {
               .host_device_name
               .map(|s| s.trim().to_string())
               .filter(|s| !s.is_empty()),
+            enable_machine_tools: ext.enable_machine_tools,
+            cli_machine_ref: None,
           }
         } else {
           let Ok(mut norm) = group_transport::normalize_external_agent_input(
@@ -20001,6 +20086,9 @@ impl SessionManager {
           };
           if !crate::protocol_client::is_safe_public_url(&norm.base_url, true) {
             continue;
+          }
+          if norm.kind == ExternalAgentKind::OpenaiApi {
+            norm.enable_machine_tools = ext.enable_machine_tools;
           }
           if norm.requires_host_binding() {
             norm.host_device_id = ext
@@ -20043,6 +20131,10 @@ impl SessionManager {
             }
             if existing.enable_computer_use != validated.enable_computer_use {
               existing.enable_computer_use = validated.enable_computer_use;
+              changed_ext = true;
+            }
+            if existing.enable_machine_tools != validated.enable_machine_tools {
+              existing.enable_machine_tools = validated.enable_machine_tools;
               changed_ext = true;
             }
             if changed_ext {
@@ -28328,6 +28420,8 @@ impl SessionManager {
     provider_preset: Option<String>,
     supports_vision: Option<bool>,
     enable_computer_use: Option<bool>,
+    enable_machine_tools: Option<bool>,
+    cli_machine_ref: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
     let mut locked = self.inner.lock().await;
     let existing_pos = id
@@ -28351,6 +28445,12 @@ impl SessionManager {
       enable_computer_use.unwrap_or(false),
       created_at,
     )?;
+    record.enable_machine_tools = record.kind == ExternalAgentKind::OpenaiApi && enable_machine_tools.unwrap_or(false);
+    record.cli_machine_ref = if record.kind == ExternalAgentKind::LocalCli {
+      crate::sinaps_agent::clean_machine_ref(cli_machine_ref.as_deref())?
+    } else {
+      None
+    };
 
     let local_dev_id = locked.store.settings.webdav.ensure_device_id();
     let existing_remote = existing_pos.and_then(|pos| {
@@ -34086,6 +34186,59 @@ impl SessionManager {
           .iter()
           .map(|(att, _)| att.clone())
           .collect();
+        // Sinaps Hub Gelombang H: agen API memakai mesin (desktop tanpa computer use + Android).
+        if crate::sinaps_agent::should_use_machine_loop(agent, crate::sinaps_exec::has_agent_machines(), cfg!(desktop), cu_settings.enabled) {
+          let _fg = crate::sinaps_agent::AgentForeground::start(app, crate::sinaps_agent::foreground_text(&agent.name, None));
+          let app_prog_ev = app.clone();
+          let agent_name_ev = agent.name.clone();
+          let prog_tx_loop = prog_tx.clone();
+          let mgr_ap = Arc::clone(self);
+          let app_ap = app.clone();
+          let gid_ap = group_id.to_string();
+          let mid_ap = msg_id.to_string();
+          let loop_res = crate::sinaps_agent::execute_openai_machine_agent_loop(
+            agent,
+            &system_section,
+            &user_section,
+            &uploads_only,
+            cu_settings.approval_mode,
+            cu_settings.max_steps,
+            move |step, max_steps, action, partial| {
+              let _ = app_prog_ev.emit(
+                crate::sinaps_agent::PROGRESS_EVENT,
+                crate::desktop_tools::DesktopControlProgress { active: true, step, max_steps, action, target_name: agent_name_ev.clone() },
+              );
+              if !partial.trim().is_empty() {
+                let _ = prog_tx_loop.send(partial);
+              }
+            },
+            move |req| {
+              let mgr_in = Arc::clone(&mgr_ap);
+              let app_in = app_ap.clone();
+              let gid_in = gid_ap.clone();
+              let mid_in = mid_ap.clone();
+              Box::pin(async move {
+                let rx = crate::desktop_tools::register_approval_waiter(req.approval_id.clone());
+                let _ = mgr_in
+                  .update_group_message_approval_state(
+                    &app_in,
+                    &gid_in,
+                    &mid_in,
+                    GroupReplyStatus::WaitingApproval,
+                    None,
+                    Some(None),
+                    Some(Some(req)),
+                    true,
+                  )
+                  .await;
+                Ok(rx.await.unwrap_or_else(|_| "deny".to_string()))
+              })
+            },
+          )
+          .await;
+          crate::sinaps_agent::emit_progress_idle(app);
+          loop_res
+        } else {
         #[cfg(desktop)]
         if agent.enable_computer_use && cu_settings.enabled {
           let app_prog_ev = app.clone();
@@ -34167,7 +34320,7 @@ impl SessionManager {
         }
         #[cfg(not(desktop))]
         {
-          let _ = &cu_settings;
+          let _ = &mcp_servers;
           group_transport::execute_openai_api_turn_with_attachments(
             agent,
             &system_section,
@@ -34179,8 +34332,23 @@ impl SessionManager {
           )
           .await
         }
+        }
       }
-      ExternalAgentKind::LocalCli => {
+      ExternalAgentKind::LocalCli => match crate::sinaps_agent::cli_route(agent, cfg!(mobile)) {
+        crate::sinaps_agent::CliRoute::Machine(machine_ref) => {
+          let _fg = crate::sinaps_agent::AgentForeground::start(app, crate::sinaps_agent::foreground_text(&agent.name, Some(&machine_ref)));
+          // Lampiran ada di perangkat ini, bukan di mesin; CLI di mesin hanya menerima teksnya.
+          let _ = &user_uploads_with_paths;
+          crate::sinaps_agent::execute_cli_on_machine(agent, &machine_ref, &full_prompt, |partial| {
+            let _ = prog_tx.send(partial);
+          })
+          .await
+        }
+        crate::sinaps_agent::CliRoute::NeedsMachine => {
+          let _ = (&full_prompt, &user_uploads_with_paths);
+          Err(crate::sinaps_agent::needs_machine_text())
+        }
+        crate::sinaps_agent::CliRoute::Local => {
         #[cfg(desktop)]
         {
           let cli_prompt = if user_uploads_with_paths.is_empty() {
@@ -34208,9 +34376,10 @@ impl SessionManager {
         #[cfg(not(desktop))]
         {
           let _ = (&full_prompt, &user_uploads_with_paths);
-          Err("移动端暂不支持本地 CLI 成员".to_string())
+          Err(crate::sinaps_agent::needs_machine_text())
         }
-      }
+        }
+      },
     };
 
     drop(prog_tx);
@@ -37588,6 +37757,8 @@ mod tests {
         Some("deepseek".to_string()),
         Some(false),
         Some(false),
+        None,
+        None,
       )
       .await
       .expect("create api agent");
@@ -37604,6 +37775,8 @@ mod tests {
         String::new(),
         "claude".to_string(),
         vec!["-p".to_string()],
+        None,
+        None,
         None,
         None,
         None,
@@ -38328,15 +38501,15 @@ mod tests {
   #[test]
   fn format_notification_preview_truncates_and_handles_media() {
     assert_eq!(
-      SessionManager::format_notification_preview("  第一行\n\n第二行  ", false, false),
+      SessionManager::format_notification_preview("  第一行\n\n第二行  ", false, UI_LANG_ZH),
       "第一行 第二行"
     );
     assert_eq!(
-      SessionManager::format_notification_preview("   ", true, false),
+      SessionManager::format_notification_preview("   ", true, UI_LANG_ZH),
       "[收到图片/附件回复]"
     );
     let long = "啊".repeat(90);
-    let out = SessionManager::format_notification_preview(&long, false, false);
+    let out = SessionManager::format_notification_preview(&long, false, UI_LANG_ZH);
     assert_eq!(out.chars().count(), 81);
     assert!(out.ends_with('…'));
   }

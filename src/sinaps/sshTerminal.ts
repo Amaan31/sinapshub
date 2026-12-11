@@ -5,6 +5,8 @@
 //   agen → konfirmasi ambil alih (force_release lalu acquire). Heartbeat 30 dtk, dilepas saat tutup.
 // - Kunci privat SSH app tidak pernah sampai ke WebView; password (bila dipilih) diambil dari brankas
 //   PIN oleh pemanggil dan hanya dikirim untuk koneksi ini.
+// - Gelombang H: `local: true` = shell lokal "HP ini / PC ini" (perintah sinaps_local_shell_*), tanpa
+//   cek kunci host; kunci sementara & ambil alih sama persis. Event data/closed memakai nama yang sama.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
@@ -41,6 +43,7 @@ let current: {
   name: string;
   machineRef: string;
   conn: SshConn;
+  local: boolean;
   holderId: string;
   leaseId: string | null;
   sessionId: string | null;
@@ -79,6 +82,10 @@ export function sshErrorText(e: unknown): string {
       return t("Too many terminals are open. Close one first.");
     case "SSH_SESSION_NOT_FOUND":
       return t("The terminal session has ended.");
+    case "LOCAL_SPAWN_FAILED":
+    case "LOCAL_HOME":
+    case "LOCAL_NO_RUNTIME":
+      return t("The local shell could not be started: {0}", raw);
     default:
       return raw;
   }
@@ -126,10 +133,15 @@ async function send(data: string): Promise<void> {
     setCtrl(false);
   }
   try {
-    await invoke("sinaps_ssh_write", { sessionId: c.sessionId, dataB64: toB64(new TextEncoder().encode(text)) });
+    await invoke(cmd(c, "write"), { sessionId: c.sessionId, dataB64: toB64(new TextEncoder().encode(text)) });
   } catch (e) {
     setStatus(sshErrorText(e), "error");
   }
+}
+
+/** Nama perintah Rust untuk sesi aktif: SSH atau shell lokal. */
+function cmd(c: { local: boolean } | null, op: "write" | "resize" | "close"): string {
+  return c?.local ? `sinaps_local_shell_${op}` : `sinaps_ssh_${op}`;
 }
 
 function setCtrl(on: boolean): void {
@@ -145,7 +157,7 @@ async function acquireLease(): Promise<boolean> {
     machineRef: c.machineRef,
     machineLabel: c.name,
     holder: { kind: "terminal", id: c.holderId, label: t("Amaan (terminal)") },
-    task: t("Terminal SSH"),
+    task: c.local ? t("Local terminal") : t("Terminal SSH"),
     wait: false,
   };
   let res = await invoke<AcquireResult>("sinaps_leases_acquire", req);
@@ -188,7 +200,7 @@ async function stopShell(): Promise<void> {
   c.heartbeat = null;
   const sid = c.sessionId;
   c.sessionId = null;
-  if (sid) await invoke("sinaps_ssh_close", { sessionId: sid }).catch(() => undefined);
+  if (sid) await invoke(cmd(c, "close"), { sessionId: sid }).catch(() => undefined);
   if (c.leaseId) {
     const lease = c.leaseId;
     c.leaseId = null;
@@ -240,7 +252,7 @@ async function start(): Promise<void> {
   if (!c || !c.alive) return;
   const rc = q<HTMLButtonElement>("[data-ssh=reconnect]");
   if (rc) rc.hidden = true;
-  if (!(await checkHost())) return;
+  if (!c.local && !(await checkHost())) return;
   try {
     if (!(await acquireLease())) {
       setStatus(t("Terminal not opened: the machine is in use."), "error");
@@ -252,16 +264,25 @@ async function start(): Promise<void> {
     if (rc) rc.hidden = false;
     return;
   }
-  setStatus(t("Connecting to {0}…", `${c.conn.user}@${c.conn.host}:${c.conn.port}`));
   c.fit.fit();
   try {
-    const sid = await invoke<string>("sinaps_ssh_open_shell", { conn: c.conn, cols: c.term.cols, rows: c.term.rows });
+    let sid: string;
+    let note = "";
+    if (c.local) {
+      setStatus(t("Opening the local shell…"));
+      const opened = await invoke<{ sessionId?: string; session_id?: string; pty: boolean }>("sinaps_local_shell_open", { cols: c.term.cols, rows: c.term.rows });
+      sid = opened.sessionId ?? opened.session_id ?? "";
+      if (!opened.pty) note = " · " + t("simple mode without PTY: full-screen programs (vim, top) do not work");
+    } else {
+      setStatus(t("Connecting to {0}…", `${c.conn.user}@${c.conn.host}:${c.conn.port}`));
+      sid = await invoke<string>("sinaps_ssh_open_shell", { conn: c.conn, cols: c.term.cols, rows: c.term.rows });
+    }
     if (!current?.alive || current !== c) {
-      void invoke("sinaps_ssh_close", { sessionId: sid }).catch(() => undefined);
+      void invoke(cmd(c, "close"), { sessionId: sid }).catch(() => undefined);
       return;
     }
     c.sessionId = sid;
-    setStatus(t("Connected"));
+    setStatus((c.local ? t("Local shell open") : t("Connected")) + note);
     c.term.focus();
   } catch (e) {
     setStatus(sshErrorText(e), String(e).startsWith("SSH_HOSTKEY_CHANGED") ? "danger" : "error");
@@ -277,7 +298,7 @@ function scheduleResize(): void {
     c.resizeTimer = null;
     if (!current?.alive) return;
     c.fit.fit();
-    if (c.sessionId) void invoke("sinaps_ssh_resize", { sessionId: c.sessionId, cols: c.term.cols, rows: c.term.rows }).catch(() => undefined);
+    if (c.sessionId) void invoke(cmd(c, "resize"), { sessionId: c.sessionId, cols: c.term.cols, rows: c.term.rows }).catch(() => undefined);
   }, 120);
 }
 
@@ -303,7 +324,10 @@ const KEYS: Array<[string, string]> = [
 ];
 
 /** Buka terminal. Pemanggil sudah meminta konfirmasi/PIN dan mengambil password dari brankas bila perlu. */
-export async function openSshTerminal(opts: { name: string; machineRef: string; conn: SshConn }): Promise<void> {
+export async function openSshTerminal(opts: { name: string; machineRef: string; conn?: SshConn; local?: boolean }): Promise<void> {
+  const local = opts.local === true;
+  const conn: SshConn = opts.conn ?? { host: "local", port: 0, user: "", auth: "appKey" };
+  const where = local ? t("local shell") : `${conn.user}@${conn.host}:${conn.port}`;
   closeSshTerminal();
   const el = document.createElement("div");
   el.className = "sx-ssh";
@@ -311,7 +335,7 @@ export async function openSshTerminal(opts: { name: string; machineRef: string; 
   el.setAttribute("aria-modal", "true");
   el.innerHTML = `
     <div class="sx-ssh-top">
-      <div class="sx-ssh-title">${escapeHtml(opts.name)} <span class="sx-muted">· ${escapeHtml(`${opts.conn.user}@${opts.conn.host}:${opts.conn.port}`)}</span></div>
+      <div class="sx-ssh-title">${escapeHtml(opts.name)} <span class="sx-muted">· ${escapeHtml(where)}</span></div>
       <button class="sx-btn" data-ssh="close">${tHtml("Close")}</button>
     </div>
     <div class="sx-ssh-status" role="status"></div>
@@ -340,7 +364,8 @@ export async function openSshTerminal(opts: { name: string; machineRef: string; 
     fit,
     name: opts.name,
     machineRef: opts.machineRef,
-    conn: opts.conn,
+    conn,
+    local,
     holderId,
     leaseId: null,
     sessionId: null,

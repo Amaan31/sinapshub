@@ -55,7 +55,7 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
   vec![
     SiteAdapterConfig {
       id: "muse".to_string(),
-      name: "Muse · Meta".to_string(),
+      name: "Muse".to_string(),
       host_patterns: svec(&["muse.ai", "*.muse.ai"]),
       composer_selectors: svec(&[
         "textarea[placeholder*=\"消息\"]",
@@ -761,7 +761,7 @@ mod tests {
     let reset_snap = reset_overrides(&dir).expect("reset overrides");
     assert!(!reset_snap.has_overrides);
     assert_eq!(resolve_adapter_for_host(&dir, "www.example.com").id, "generic");
-    assert_eq!(resolve_adapter_for_host(&dir, "muse.ai").name, "Muse · Meta");
+    assert_eq!(resolve_adapter_for_host(&dir, "muse.ai").name, "Muse");
     assert!(!get_adapters_snapshot(&dir).has_overrides);
     let _ = fs::remove_dir_all(&dir);
   }

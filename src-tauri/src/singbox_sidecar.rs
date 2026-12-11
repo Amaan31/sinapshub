@@ -2104,7 +2104,11 @@ mod desktop_runtime {
     let _ = std::fs::remove_file(&cfg_path);
 
     let mut result = res?;
-    let route_tag = format!("中转({}) → 落地代理", relay_spec.label);
+    let route_tag = match crate::session_manager::current_ui_lang() {
+    crate::session_manager::UI_LANG_ZH => format!("中转({}) → 落地代理", relay_spec.label),
+    crate::session_manager::UI_LANG_EN => format!("Relay ({}) → landing proxy", relay_spec.label),
+    _ => format!("Relay ({}) → proxy tujuan", relay_spec.label),
+  };
     result.route_label = Some(route_tag.clone());
     if let Some((ip, loc)) = exit_info {
       let loc_part = loc
@@ -2113,7 +2117,7 @@ mod desktop_runtime {
         .unwrap_or_default();
       result.exit_ip = Some(ip.clone());
       result.exit_location = loc;
-      result.message = format!("{route_tag} · {} · 出口 {ip}{loc_part}", result.message);
+      result.message = format!("{route_tag} · {} · {} {ip}{loc_part}", result.message, crate::session_manager::ui_text("出口", "exit", "IP keluar"));
     } else {
       result.message = format!("{route_tag} · {}", result.message);
     }
@@ -2181,7 +2185,13 @@ mod desktop_runtime {
               let body: Value = resp.json().await.unwrap_or(Value::Null);
               if status.is_success() {
                 if let Some(delay) = body.get("delay").and_then(|v| v.as_u64()).filter(|d| *d > 0) {
-                  final_res = Ok((delay, format!("节点连通 · 延迟 {delay}ms{suffix}")));
+                  final_res = Ok((
+                    delay,
+                    format!(
+                      "{} {delay}ms{suffix}",
+                      crate::session_manager::ui_text("节点连通 · 延迟", "Node connected · latency", "Node tersambung · latensi")
+                    ),
+                  ));
                   break;
                 }
                 final_res = Err("测速未返回有效延迟".to_string());
