@@ -412,6 +412,118 @@ impl Conn {
   }
 }
 
+/// Hasil `exec:` umum untuk agen (Gelombang G).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RawExec {
+  pub output: Vec<u8>,
+  /// 64 byte terakhir (untuk penanda kode keluar walau output terpotong).
+  pub tail: Vec<u8>,
+  pub truncated: bool,
+  pub timed_out: bool,
+  pub cancelled: bool,
+}
+
+impl Conn {
+  /// Seperti `run`, tapi output dipotong (bukan gagal) di `cap` byte, ada batas waktu total, dan
+  /// `stop()` dicek tiap ~1 detik (true → stream ditutup).
+  async fn run_capped(&mut self, service: &str, cap: usize, timeout: Duration, stop: &mut (dyn FnMut() -> bool + Send)) -> Result<RawExec, String> {
+    let local = self.next_id;
+    self.next_id = self.next_id.wrapping_add(1).max(1);
+    let mut name = service.as_bytes().to_vec();
+    name.push(0);
+    self.send(Packet { cmd: A_OPEN, arg0: local, arg1: 0, data: name }).await?;
+    let remote = loop {
+      let p = self.recv(Duration::from_secs(10)).await?;
+      match p.cmd {
+        A_OKAY if p.arg1 == local => break p.arg0,
+        A_CLSE if p.arg1 == local => return Err("ADB_SERVICE_REFUSED".into()),
+        _ => {}
+      }
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let mut res = RawExec::default();
+    loop {
+      if std::time::Instant::now() >= deadline || stop() {
+        if std::time::Instant::now() >= deadline {
+          res.timed_out = true;
+        } else {
+          res.cancelled = true;
+        }
+        let _ = self.send(Packet { cmd: A_CLSE, arg0: local, arg1: remote, data: vec![] }).await;
+        return Ok(res);
+      }
+      let p = match self.recv(Duration::from_secs(1)).await {
+        Err(e) if e == "ADB_TIMEOUT" => continue,
+        other => other?,
+      };
+      if p.arg1 != local {
+        continue;
+      }
+      match p.cmd {
+        A_WRTE => {
+          let room = cap.saturating_sub(res.output.len());
+          if p.data.len() > room {
+            res.truncated = true;
+          }
+          res.output.extend_from_slice(&p.data[..p.data.len().min(room)]);
+          res.tail.extend_from_slice(&p.data);
+          if res.tail.len() > 64 {
+            res.tail.drain(..res.tail.len() - 64);
+          }
+          self.send(Packet { cmd: A_OKAY, arg0: local, arg1: remote, data: vec![] }).await?;
+        }
+        A_CLSE => {
+          let _ = self.send(Packet { cmd: A_CLSE, arg0: local, arg1: remote, data: vec![] }).await;
+          return Ok(res);
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+pub const EXIT_MARK: &str = "@@SINAPS_EXIT=";
+
+/// Bungkus perintah agar stderr ikut dan kode keluar tercetak di akhir.
+pub fn wrap_exec_command(command: &str) -> String {
+  format!("exec:({command}\n) 2>&1; printf '\\n{EXIT_MARK}%s@@' $?")
+}
+
+/// Ambil kode keluar dari ekor output dan buang penandanya dari output.
+pub fn split_exit_mark(output: &mut Vec<u8>, tail: &[u8]) -> Option<i64> {
+  let tail_s = String::from_utf8_lossy(tail);
+  let pos = tail_s.rfind(EXIT_MARK)?;
+  let code = tail_s[pos + EXIT_MARK.len()..].trim_end_matches("@@").trim().parse().ok();
+  let mark = format!("\n{EXIT_MARK}");
+  let hay = String::from_utf8_lossy(output).into_owned();
+  if let Some(p) = hay.rfind(&mark) {
+    output.truncate(p);
+  }
+  code
+}
+
+/// Jalankan perintah shell (agen) pada sesi adb yang tersambung. Sesi dikunci selama perintah
+/// berjalan (layar Kendalikan menunggu).
+pub async fn exec_capped(address: &str, command: &str, cap: usize, timeout: Duration, mut stop: Box<dyn FnMut() -> bool + Send>) -> Result<(RawExec, Option<i64>), String> {
+  let service = wrap_exec_command(command);
+  with_session(address, move |s| {
+    Box::pin(async move {
+      let mut raw = s.conn.run_capped(&service, cap, timeout, stop.as_mut()).await?;
+      let tail = raw.tail.clone();
+      let code = split_exit_mark(&mut raw.output, &tail);
+      Ok((raw, code))
+    })
+  })
+  .await
+}
+
+pub async fn is_connected(address: &str) -> bool {
+  match normalize_address(address) {
+    Ok(a) => sessions().lock().await.contains_key(&a),
+    Err(_) => false,
+  }
+}
+
 fn io_err(e: std::io::Error) -> String {
   format!("ADB_IO: {e}")
 }

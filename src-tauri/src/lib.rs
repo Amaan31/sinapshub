@@ -22,10 +22,14 @@ mod self_hosted_sync;
 mod session_manager;
 mod sinaps_cookie_vault;
 mod sinaps_adb;
+mod sinaps_leases;
 mod sinaps_env;
+mod sinaps_exec;
+mod sinaps_exec_guard;
 mod sinaps_extensions;
 mod sinaps_kantor_sync;
 mod sinaps_secrets;
+mod sinaps_ssh;
 mod sinaps_tools;
 mod singbox_sidecar;
 mod site_adapters;
@@ -1251,7 +1255,150 @@ fn sinaps_kantor_exchange(
   if webview.label() != "manager" {
     return Err("Only the manager window can call this".to_string());
   }
-  sinaps_kantor_sync::exchange(local, storage::now_ms())
+  // Gelombang G: kunci sementara mesin ikut bundel sebagai rekaman `lease`. Registry di
+  // sinaps_leases tetap otoritatif; hasil gabung diterapkan balik (kunci perangkat lain).
+  let now = storage::now_ms();
+  let mut local = local;
+  local.machine_locks.retain(|l| !l.lease && !l.machine_ref.starts_with(sinaps_kantor_sync::LEASE_REF_PREFIX));
+  local.machine_locks.extend(sinaps_leases::export().into_iter().map(lease_to_lock));
+  let merged = sinaps_kantor_sync::exchange(local, now)?;
+  let incoming: Vec<sinaps_leases::LeaseRecord> = merged
+    .machine_locks
+    .iter()
+    .filter(|l| l.lease && l.machine_ref.starts_with(sinaps_kantor_sync::LEASE_REF_PREFIX))
+    .map(lock_to_lease)
+    .collect();
+  let lost = sinaps_leases::apply_remote(incoming, now);
+  if !lost.is_empty() {
+    use tauri::Emitter;
+    let _ = webview.emit("sinaps-leases-lost", &lost);
+  }
+  Ok(merged)
+}
+
+fn lease_to_lock(r: sinaps_leases::LeaseRecord) -> sinaps_kantor_sync::KantorMachineLock {
+  let (kind, id, label) = match &r.holder {
+    Some(h) => (h.kind.clone(), h.id.clone(), h.label.clone()),
+    None => (String::new(), String::new(), String::new()),
+  };
+  sinaps_kantor_sync::KantorMachineLock {
+    machine_ref: format!("{}{}", sinaps_kantor_sync::LEASE_REF_PREFIX, r.machine_ref),
+    machine_label: r.machine_label,
+    owner: if id.is_empty() { None } else { Some(serde_json::json!({ "providerId": format!("lease:{kind}"), "uuid": id })) },
+    owner_label: label,
+    linked_at: r.acquired_at,
+    based_on: r.based_on,
+    updated_at: r.updated_at,
+    released: r.released,
+    lease: true,
+    device: r.device,
+    task: r.task,
+    holder_kind: kind,
+    heartbeat_at: r.heartbeat_at,
+    ttl_ms: r.ttl_ms,
+  }
+}
+
+fn lock_to_lease(l: &sinaps_kantor_sync::KantorMachineLock) -> sinaps_leases::LeaseRecord {
+  let id = l
+    .owner
+    .as_ref()
+    .and_then(|o| o.get("uuid"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("")
+    .to_string();
+  sinaps_leases::LeaseRecord {
+    machine_ref: l.machine_ref.trim_start_matches(sinaps_kantor_sync::LEASE_REF_PREFIX).to_string(),
+    machine_label: l.machine_label.clone(),
+    holder: if id.is_empty() {
+      None
+    } else {
+      Some(sinaps_leases::LeaseHolder { kind: l.holder_kind.clone(), id, label: l.owner_label.clone() })
+    },
+    task: l.task.clone(),
+    lease_id: String::new(),
+    device: l.device.clone(),
+    acquired_at: l.linked_at,
+    heartbeat_at: l.heartbeat_at,
+    ttl_ms: l.ttl_ms,
+    updated_at: l.updated_at,
+    based_on: l.based_on,
+    released: l.released,
+  }
+}
+
+fn sinaps_manager_only(webview: &tauri::Webview) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("Only the manager window can call this".to_string());
+  }
+  Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SinapsLeasesState {
+  now: u64,
+  ttl_ms: u64,
+  leases: Vec<sinaps_leases::LeaseView>,
+}
+
+/// Gelombang G: kunci sementara mesin kerja (lihat sinaps_leases.rs).
+#[tauri::command]
+fn sinaps_leases_list(webview: tauri::Webview) -> Result<SinapsLeasesState, String> {
+  sinaps_manager_only(&webview)?;
+  let now = sinaps_leases::now_ms();
+  Ok(SinapsLeasesState { now, ttl_ms: sinaps_leases::ttl(), leases: sinaps_leases::views(now) })
+}
+
+#[tauri::command]
+fn sinaps_leases_acquire(
+  webview: tauri::Webview,
+  machine_ref: String,
+  machine_label: String,
+  holder: sinaps_leases::LeaseHolder,
+  task: String,
+  wait: bool,
+) -> Result<sinaps_leases::AcquireResult, String> {
+  sinaps_manager_only(&webview)?;
+  if machine_ref.trim().is_empty() || holder.id.trim().is_empty() {
+    return Err("LEASE_BAD_INPUT".to_string());
+  }
+  // Pemegang "agent" hanya boleh dibuat oleh loop agen di Rust, bukan dari WebView.
+  if holder.kind == "agent" {
+    return Err("LEASE_BAD_INPUT".to_string());
+  }
+  Ok(sinaps_leases::acquire(&machine_ref, &machine_label, holder, &task, wait, sinaps_leases::now_ms()))
+}
+
+#[tauri::command]
+fn sinaps_leases_heartbeat(webview: tauri::Webview, machine_ref: String, lease_id: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_leases::heartbeat(&machine_ref, &lease_id, sinaps_leases::now_ms()))
+}
+
+#[tauri::command]
+fn sinaps_leases_release(webview: tauri::Webview, machine_ref: String, lease_id: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_leases::release(&machine_ref, &lease_id, sinaps_leases::now_ms()))
+}
+
+#[tauri::command]
+fn sinaps_leases_force_release(webview: tauri::Webview, machine_ref: String) -> Result<Option<String>, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_leases::force_release(&machine_ref, sinaps_leases::now_ms()))
+}
+
+#[tauri::command]
+fn sinaps_leases_leave_queue(webview: tauri::Webview, machine_ref: String, holder_id: String) -> Result<(), String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_leases::leave_queue(&machine_ref, &holder_id);
+  Ok(())
+}
+
+#[tauri::command]
+fn sinaps_leases_set_ttl(webview: tauri::Webview, ttl_ms: u64) -> Result<u64, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_leases::set_ttl(ttl_ms))
 }
 
 /// Sinaps Hub: status updater bertanda tangan untuk kartu Keamanan.
@@ -1393,6 +1540,153 @@ async fn sinaps_adb_disconnect(webview: tauri::Webview, address: String) -> Resu
   sinaps_adb_manager_only(&webview)?;
   sinaps_adb::disconnect(&address).await;
   Ok(())
+}
+
+/// Sinaps Hub Gelombang G: SSH (terminal + agen). Kunci privat SSH app tidak pernah dikirim ke WebView;
+/// password datang dari brankas PIN di frontend per koneksi dan tidak disimpan di Rust.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SinapsSshConn {
+  host: String,
+  port: u16,
+  user: String,
+  /// "appKey" | "password"
+  auth: String,
+  #[serde(default)]
+  password: Option<String>,
+}
+
+fn sinaps_ssh_auth(c: &SinapsSshConn) -> Result<(sinaps_ssh::Target, sinaps_ssh::Auth), String> {
+  let dir = sinaps_ssh::data_dir()?;
+  let auth = match c.auth.as_str() {
+    "appKey" => sinaps_ssh::Auth::AppKey(Arc::new(sinaps_ssh::read_key_in(dir)?.ok_or_else(|| "SSH_KEY_MISSING".to_string())?)),
+    "password" => sinaps_ssh::Auth::Password(c.password.clone().filter(|p| !p.is_empty()).ok_or_else(|| "SSH_PASSWORD_MISSING".to_string())?),
+    _ => return Err("SSH_BAD_INPUT: auth".into()),
+  };
+  Ok((sinaps_ssh::Target { host: c.host.clone(), port: c.port, user: c.user.clone() }, auth))
+}
+
+#[tauri::command]
+fn sinaps_ssh_key_status(webview: tauri::Webview) -> Result<sinaps_ssh::KeyStatus, String> {
+  sinaps_adb_manager_only(&webview)?;
+  Ok(sinaps_ssh::key_status_in(sinaps_ssh::data_dir()?))
+}
+
+#[tauri::command]
+fn sinaps_ssh_key_create(webview: tauri::Webview) -> Result<sinaps_ssh::KeyStatus, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let dir = sinaps_ssh::data_dir()?;
+  sinaps_ssh::create_key_in(dir)?;
+  Ok(sinaps_ssh::key_status_in(dir))
+}
+
+/// Hanya kunci publik OpenSSH (`ssh-ed25519 AAAA... sinaps@hub`).
+#[tauri::command]
+fn sinaps_ssh_key_public(webview: tauri::Webview) -> Result<Option<String>, String> {
+  sinaps_adb_manager_only(&webview)?;
+  Ok(sinaps_ssh::key_status_in(sinaps_ssh::data_dir()?).public_key)
+}
+
+#[tauri::command]
+async fn sinaps_ssh_hostkey_check(webview: tauri::Webview, host: String, port: u16) -> Result<sinaps_ssh::HostKeyCheck, String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_ssh::check_host(sinaps_ssh::data_dir()?, &host, port).await
+}
+
+/// Percayai sidik jari yang sudah ditampilkan ke Amaan. Sidik jari harus sama dengan yang disajikan
+/// server SAAT INI (dicek ulang), jadi WebView tidak bisa menanam sidik jari sembarang.
+#[tauri::command]
+async fn sinaps_ssh_hostkey_trust(webview: tauri::Webview, host: String, port: u16, fingerprint: String, replace: bool) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  let dir = sinaps_ssh::data_dir()?;
+  let now = sinaps_ssh::check_host(dir, &host, port).await?;
+  if now.fingerprint != fingerprint {
+    return Err(format!("SSH_HOSTKEY_CHANGED: old={fingerprint} new={}", now.fingerprint));
+  }
+  sinaps_ssh::trust_host(dir, &now.host_id, &now.fingerprint, &now.algorithm, replace, storage::now_ms())
+}
+
+#[tauri::command]
+fn sinaps_ssh_hostkey_forget(webview: tauri::Webview, host: String, port: u16) -> Result<bool, String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_ssh::forget_host(sinaps_ssh::data_dir()?, &sinaps_ssh::host_id(&host, port))
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SinapsSshDataEvent {
+  session_id: String,
+  data_b64: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SinapsSshClosedEvent {
+  session_id: String,
+  reason: String,
+}
+
+#[tauri::command]
+async fn sinaps_ssh_open_shell(app: AppHandle, webview: tauri::Webview, conn: SinapsSshConn, cols: u32, rows: u32) -> Result<String, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let (target, auth) = sinaps_ssh_auth(&conn)?;
+  let sink: sinaps_ssh::ShellSink = Arc::new(move |ev| {
+    use tauri::Emitter;
+    match ev {
+      sinaps_ssh::ShellEvent::Data { session_id, data } => {
+        let _ = app.emit_to("manager", "sinaps-ssh-data", SinapsSshDataEvent { session_id, data_b64: sinaps_ssh::encode_b64(&data) });
+      }
+      sinaps_ssh::ShellEvent::Closed { session_id, reason } => {
+        let _ = app.emit_to("manager", "sinaps-ssh-closed", SinapsSshClosedEvent { session_id, reason });
+      }
+    }
+  });
+  sinaps_ssh::open_shell(sinaps_ssh::data_dir()?, &target, &auth, cols, rows, sink).await
+}
+
+#[tauri::command]
+fn sinaps_ssh_write(webview: tauri::Webview, session_id: String, data_b64: String) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_ssh::shell_write(&session_id, sinaps_ssh::decode_b64(&data_b64)?)
+}
+
+#[tauri::command]
+fn sinaps_ssh_resize(webview: tauri::Webview, session_id: String, cols: u32, rows: u32) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_ssh::shell_resize(&session_id, cols, rows)
+}
+
+#[tauri::command]
+fn sinaps_ssh_close(webview: tauri::Webview, session_id: String) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_ssh::shell_close(&session_id)
+}
+
+/// Tombol "Uji koneksi": perintah tetap `echo` + `uname`, bukan perintah bebas dari WebView.
+#[tauri::command]
+async fn sinaps_ssh_exec_once(webview: tauri::Webview, conn: SinapsSshConn) -> Result<sinaps_ssh::ExecResult, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let (target, auth) = sinaps_ssh_auth(&conn)?;
+  let opts = sinaps_ssh::ExecOptions { timeout_ms: 20_000, max_output: 4096, ..Default::default() };
+  sinaps_ssh::exec(sinaps_ssh::data_dir()?, &target, &auth, "echo sinaps-ok; uname -sm", opts).await
+}
+
+#[tauri::command]
+fn sinaps_exec_machines_set(webview: tauri::Webview, list: Vec<sinaps_exec::MachineConfig>) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_exec::set_machines(list)
+}
+
+#[tauri::command]
+fn sinaps_exec_log_read(webview: tauri::Webview, machine_ref: String, limit: Option<usize>) -> Result<Vec<sinaps_exec::LogEntry>, String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_exec::read_log(&machine_ref, limit.unwrap_or(100))
+}
+
+#[tauri::command]
+fn sinaps_exec_stop(webview: tauri::Webview, machine_ref: String) -> Result<bool, String> {
+  sinaps_adb_manager_only(&webview)?;
+  Ok(sinaps_exec::stop(&machine_ref))
 }
 
 /// Sinaps Hub: ekstensi Chrome (Windows/WebView2 saja).
@@ -3392,6 +3686,16 @@ pub fn run() {
       sinaps_kantor_sync::init(&app_data_dir);
       updater::init_signing_log(&app_data_dir);
       sinaps_adb::init(&app_data_dir);
+      sinaps_leases::init(&app_data_dir);
+      {
+        use tauri::Emitter;
+        let handle = app.handle().clone();
+        sinaps_leases::set_notifier(Box::new(move || {
+          let _ = handle.emit("sinaps-leases-changed", ());
+        }));
+      }
+      sinaps_ssh::init(&app_data_dir);
+      sinaps_exec::init(&app_data_dir);
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
 
@@ -3610,7 +3914,28 @@ pub fn run() {
       sinaps_adb_screencap,
       sinaps_adb_input,
       sinaps_adb_stats,
+      sinaps_leases_list,
+      sinaps_leases_acquire,
+      sinaps_leases_heartbeat,
+      sinaps_leases_release,
+      sinaps_leases_force_release,
+      sinaps_leases_leave_queue,
+      sinaps_leases_set_ttl,
       sinaps_adb_disconnect,
+      sinaps_ssh_key_status,
+      sinaps_ssh_key_create,
+      sinaps_ssh_key_public,
+      sinaps_ssh_hostkey_check,
+      sinaps_ssh_hostkey_trust,
+      sinaps_ssh_hostkey_forget,
+      sinaps_ssh_open_shell,
+      sinaps_ssh_write,
+      sinaps_ssh_resize,
+      sinaps_ssh_close,
+      sinaps_ssh_exec_once,
+      sinaps_exec_machines_set,
+      sinaps_exec_log_read,
+      sinaps_exec_stop,
       sinaps_extensions_set_enabled,
       sinaps_extensions_remove,
       sinaps_extensions_install,

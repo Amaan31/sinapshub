@@ -55,14 +55,19 @@ import {
 } from "./kantor-sync";
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
+import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import {
   activeLock,
   connectionGuide,
+  favoriteRefs,
+  fmtSpan,
+  liveLease,
+  queueOf,
+  sanitizeFavorites,
+  type LeasesState,
   freshness,
-  linkMachine,
   lostLinks,
   machinesContextLine,
-  machinesOf,
   newReporterToken,
   releaseAllOf,
   releaseMachine,
@@ -225,6 +230,13 @@ interface SavedDevice {
   adb?: string;
   /** Pengguna sudah menyetujui mengendalikan perangkat ini sekali. */
   adbConfirmed?: boolean;
+  /** Gelombang G: alamat SSH host:port (mis. 100.x.y.z:22) dan pengguna (mis. ubuntu). Data lama tanpa field ini tetap sah. */
+  ssh?: string;
+  sshUser?: string;
+  /** Cara login terminal: kunci SSH app (bawaan) atau password dari brankas `ssh.<id>`. */
+  sshAuth?: "appKey" | "password";
+  /** Izinkan agen AI menjalankan perintah di mesin ini (bawaan MATI; agen hanya memakai kunci app). */
+  agentAllowed?: boolean;
 }
 
 const metas: Record<string, AccountMeta> = loadJson("accountMeta", {});
@@ -275,6 +287,11 @@ let devices: SavedDevice[] = loadJson("devices", []);
 // Gelombang F: kunci mesin (eksklusif, ikut sinkron), pelapor VM Muse (token di brankas `reporter.<akun>`).
 let machineLocks: MachineLock[] = sanitizeLocks(loadJson("machineLocks", []));
 const machineReporters: Record<string, { id: string; createdAt: number }> = loadJson("machineReporters", {});
+// Gelombang G: mesin favorit per akun (bukan kunci) + status kunci sementara dari Rust.
+const machineFavorites: Record<string, string[]> = sanitizeFavorites(loadJson("machineFavorites", {}));
+let leasesState: LeasesState | null = null;
+let leasesFetchedAt = 0;
+let leasesError = "";
 const reporterReports: Record<string, MachineReport> = {};
 let reportsFetchedAt = 0;
 let reportsError = "";
@@ -297,10 +314,91 @@ function persist(): void {
   saveJson("devices", devices);
   saveJson("machineLocks", machineLocks);
   saveJson("machineReporters", machineReporters);
+  saveJson("machineFavorites", machineFavorites);
   saveJson("lastActive", lastActive);
   saveJson("tokenRefreshAt", tokenRefreshAt);
   scheduleKantorSync();
+  syncExecMachines();
 }
+
+// ======================= Mesin untuk agen (Gelombang G) =======================
+/** host:port → {host, port}; IPv6 dalam [..]. Port bawaan dipakai bila tidak ditulis. */
+function splitHostPort(addr: string, defPort: number): { host: string; port: number } | null {
+  const m = /^(\[([0-9a-fA-F:]+)\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?$/.exec(addr.trim());
+  if (!m) return null;
+  const port = m[3] ? Number(m[3]) : defPort;
+  if (!port || port > 65535) return null;
+  return { host: m[2] ?? m[1], port };
+}
+
+/** Daftar mesin untuk agen di Rust (tanpa rahasia). SSH dipakai bila ada; kalau tidak, adb. */
+function execMachineList(): Array<{ ref: string; label: string; kind: "ssh" | "adb"; host: string; port: number; user: string; agentAllowed: boolean }> {
+  const out: Array<{ ref: string; label: string; kind: "ssh" | "adb"; host: string; port: number; user: string; agentAllowed: boolean }> = [];
+  for (const d of devices) {
+    if (CLOUD_KEY_KINDS.has(d.kind)) continue; // sandbox cloud: belum didukung untuk agen
+    const ssh = d.ssh ? splitHostPort(d.ssh, 22) : null;
+    const adb = d.adb ? splitHostPort(d.adb, 5555) : null;
+    const allowed = d.agentAllowed === true;
+    if (ssh && d.sshUser) out.push({ ref: `dev:${d.id}`, label: d.name, kind: "ssh", ...ssh, user: d.sshUser, agentAllowed: allowed });
+    else if (adb) out.push({ ref: `dev:${d.id}`, label: d.name, kind: "adb", ...adb, user: "", agentAllowed: allowed });
+  }
+  return out;
+}
+
+let execMachinesSig = "";
+function syncExecMachines(force = false): void {
+  const list = execMachineList();
+  const sig = JSON.stringify(list);
+  if (!force && sig === execMachinesSig) return;
+  execMachinesSig = sig;
+  void invoke("sinaps_exec_machines_set", { list }).catch((e) => {
+    execMachinesSig = "";
+    console.warn("sinaps_exec_machines_set", e);
+  });
+}
+
+async function sshConnOf(d: SavedDevice): Promise<{ host: string; port: number; user: string; auth: "appKey" | "password"; password?: string } | null> {
+  const hp = d.ssh ? splitHostPort(d.ssh, 22) : null;
+  if (!hp || !d.sshUser) {
+    setFlash(t("Set the SSH address and user first."));
+    return null;
+  }
+  if ((d.sshAuth ?? "appKey") === "appKey") return { ...hp, user: d.sshUser, auth: "appKey" };
+  if (!vaultUnlocked()) {
+    setFlash(t("Unlock the vault first"));
+    return null;
+  }
+  const password = vaultGet(`ssh.${d.id}`);
+  if (!password) {
+    setFlash(sshErrorText("SSH_PASSWORD_MISSING"));
+    return null;
+  }
+  return { ...hp, user: d.sshUser, auth: "password", password };
+}
+
+function sshDeviceHtml(d: SavedDevice): string {
+  const cloud = CLOUD_KEY_KINDS.has(d.kind);
+  const id = escapeHtml(d.id);
+  const auth = d.sshAuth ?? "appKey";
+  const sshLine = d.ssh
+    ? `<div class="sx-muted">SSH ${escapeHtml(`${d.sshUser ?? "?"}@${d.ssh}`)} · ${auth === "appKey" ? tHtml("login with this app's SSH key") : tHtml("login with a password from the vault")}</div>`
+    : "";
+  const sshBtns = `<div class="sx-row">${d.ssh ? `<button class="sx-btn sx-primary" data-act="dev-terminal" data-id="${id}">${tHtml("Terminal")}</button><button class="sx-btn" data-act="dev-ssh-test" data-id="${id}">${tHtml("Test SSH")}</button>` : ""}
+    <button class="sx-btn" data-act="dev-ssh" data-id="${id}">${tHtml("Set SSH address")}</button>
+    ${d.ssh ? `<button class="sx-btn" data-act="dev-ssh-auth" data-id="${id}">${auth === "appKey" ? tHtml("Use a password instead") : tHtml("Use this app's SSH key instead")}</button>` : ""}
+    ${d.ssh && auth === "password" ? `<button class="sx-btn" data-act="dev-ssh-pw" data-id="${id}">${tHtml("Save SSH password")}</button>` : ""}
+    ${d.ssh || d.adb ? `<button class="sx-btn" data-act="dev-exec-log" data-id="${id}">${tHtml("Command log")}</button><button class="sx-btn sx-danger" data-act="dev-exec-stop" data-id="${id}">${tHtml("Stop agent command")}</button>` : ""}</div>`;
+  const agent = cloud
+    ? `<div class="sx-muted">${tHtml("AI agents: not supported for agents yet (cloud sandbox).")}</div>`
+    : d.ssh || d.adb
+      ? `<label class="sx-check"><input type="checkbox" data-dev-agent="${id}" ${d.agentAllowed ? "checked" : ""}/> ${tHtml("Allow AI agents to run commands on this machine")}</label>
+         <div class="sx-muted">${tHtml("Agents only log in with this app's SSH key (or ADB key), never with a password. Dangerous commands always need your approval card; every command is logged here.")}${d.ssh && !d.sshUser ? ` ${tHtml("Set the SSH user so agents can use SSH.")}` : ""}</div>`
+      : "";
+  return `${sshLine}${sshBtns}${agent}${deviceLog[d.id] ? `<pre class="sx-ssh-log">${escapeHtml(deviceLog[d.id])}</pre>` : ""}`;
+}
+
+const deviceLog: Record<string, string> = {};
+let sshPublicKey = "";
 
 let snap: ManagerSnapshot | null = null;
 let page: Page = "home";
@@ -1646,20 +1744,33 @@ function pageDevices(): string {
       t("My devices on Tailscale"),
       `<p class="sx-muted">${tHtml("Save the Tailscale address of the Mi 9 SE or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.")}</p>
        <p class="sx-muted">${tHtml("Machines saved here form the machine pool for accounts (Accounts > Work machines). For a cloud sandbox, pick its type and write the machine name or ID as the address; its key stays in the vault below.")}</p>
+       <p class="sx-muted">${tHtml("All accounts and AIs share these machines. While an AI or the terminal works on a machine it is locked for others, who queue or pick a free machine. The lock is released when the task ends, or automatically when no heartbeat arrives within the time below.")}</p>
+       <div class="sx-row">
+         <label class="sx-muted" for="lease-ttl">${tHtml("Auto release after (minutes)")}</label>
+         <input id="lease-ttl" class="sx-input sx-narrow" type="number" min="2" max="120" value="${Math.round((leasesState?.ttlMs ?? 600_000) / 60_000)}"/>
+         <button class="sx-btn" data-act="mc-ttl">${tHtml("Save")}</button>
+       </div>
        <div class="sx-row">
          <input id="dev-name" class="sx-input" maxlength="40" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
          <input id="dev-addr" class="sx-input" maxlength="120" placeholder="http://100.x.y.z:8080"/>
          <input id="dev-adb" class="sx-input" maxlength="120" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
+         <input id="dev-ssh" class="sx-input" maxlength="120" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
+         <input id="dev-ssh-user" class="sx-input" maxlength="32" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
          <select id="dev-kind" class="sx-select">${MACHINE_KINDS.map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
        <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Pairing with a 6-digit code (Wireless debugging) is not supported yet. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
        <div class="sx-row"><button class="sx-btn" data-act="adb-key-show">${tHtml("Show ADB key")}</button><button class="sx-btn sx-danger" data-act="adb-key-reset">${tHtml("Reset ADB key")}</button></div>
        ${deviceStatus["adb-key"] ? `<div class="sx-muted">${escapeHtml(deviceStatus["adb-key"])}</div>` : ""}
+       <p class="sx-muted">${tHtml("Terminal and AI agents use SSH. The app has its own SSH key (Ed25519); its private part never leaves the app. Paste the public key into ~/.ssh/authorized_keys on the machine (one line). The machine needs an Ed25519 host key (standard on Ubuntu).")}</p>
+       <div class="sx-row"><button class="sx-btn" data-act="ssh-key-show">${tHtml("This app's SSH key")}</button><button class="sx-btn" data-act="ssh-key-create">${tHtml("Create SSH key")}</button>${sshPublicKey ? `<button class="sx-btn" data-act="ssh-key-copy">${tHtml("Copy public key")}</button>` : ""}</div>
+       ${deviceStatus["ssh-key"] ? `<div class="sx-muted">${escapeHtml(deviceStatus["ssh-key"])}</div>` : ""}
+       ${sshPublicKey ? `<pre class="sx-ssh-log">${escapeHtml(sshPublicKey)}</pre><div class="sx-muted">${tHtml("On the machine run: mkdir -p ~/.ssh && chmod 700 ~/.ssh, then add this line to ~/.ssh/authorized_keys and run chmod 600 ~/.ssh/authorized_keys.")}</div>` : ""}
        ${devices
          .map(
            (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))} · ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
              <div class="sx-row"><button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
+             ${sshDeviceHtml(d)}
              ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
          )
          .join("")}`
@@ -1726,16 +1837,44 @@ function machineHow(e: MachineEntry | undefined): string {
 
 function guideMachinesOf(acc: AccountKey, withAddress: boolean): GuideMachine[] {
   const pool = machinePool();
-  return machinesOf(machineLocks, acc).map((l) => {
-    const e = pool.find((x) => x.ref === l.machineRef);
-    return { label: e?.label ?? l.machineLabel, kindLabel: e?.kindLabel ?? t("Other"), address: withAddress ? (e?.address ?? "") : "", how: machineHow(e) };
+  return favoriteRefs(machineLocks, machineFavorites, acc).map((ref) => {
+    const e = pool.find((x) => x.ref === ref);
+    const label = e?.label ?? machineLocks.find((l) => l.machineRef === ref)?.machineLabel ?? ref;
+    return { label, kindLabel: e?.kindLabel ?? t("Other"), address: withAddress ? (e?.address ?? "") : "", how: machineHow(e) };
   });
 }
 
+async function loadLeases(): Promise<void> {
+  try {
+    leasesState = await invoke<LeasesState>("sinaps_leases_list");
+    leasesFetchedAt = Date.now();
+    leasesError = "";
+  } catch (e) {
+    // Di luar app Tauri (pratinjau web) perintah ini tidak ada: status kunci ditulis "tidak diketahui".
+    leasesError = errText(e);
+  }
+  if (open && (page === "accounts" || page === "devices") && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea, #sinaps-hub select")) render();
+}
+
+/** Status kunci sementara satu mesin: Bebas / Sedang dipakai oleh X + tugas + sejak + antrean. */
 function holderHtml(ref: string): string {
-  const l = activeLock(machineLocks, ref);
-  if (!l) return `<span class="sx-tag ok">${tHtml("Free")}</span>`;
-  return `<span class="sx-tag">${escapeHtml(t("Used by {0}", l.ownerLabel))}</span> <button class="sx-link" data-act="mc-release" data-ref="${escapeHtml(ref)}">${tHtml("Release machine")}</button>`;
+  if (!leasesState) {
+    return `<span class="sx-tag">${tHtml("Lock status unknown")}</span>${leasesError ? ` <span class="sx-muted">${escapeHtml(leasesError.slice(0, 120))}</span>` : ""}`;
+  }
+  const now = Date.now();
+  const l = liveLease(leasesState, ref, now, leasesFetchedAt);
+  const q = queueOf(leasesState, ref);
+  const queueHtml = q.length
+    ? `<div class="sx-muted">${tHtml("Queue")}: ${q.map((e, i) => escapeHtml(`${i + 1}. ${e.holder.label}${e.task ? ` (${e.task})` : ""}`)).join(" · ")}</div>`
+    : "";
+  if (!l || !l.holder) return `<span class="sx-tag ok">${tHtml("Free")}</span>${queueHtml}`;
+  const rustNow = leasesState.now + Math.max(0, now - leasesFetchedAt);
+  const since = fmtSpan(rustNow - l.acquiredAt);
+  const left = fmtSpan(l.expiresAt - rustNow);
+  return `<span class="sx-tag">${escapeHtml(t("In use by {0}", l.holder.label))}</span>
+    <div class="sx-muted">${l.task ? `${escapeHtml(t("Task: {0}", l.task))} · ` : ""}${escapeHtml(t("for {0}", since))} · ${escapeHtml(t("auto release in {0} without heartbeat", left))}${l.remote ? ` · ${tHtml("locked on another device")}` : ""}</div>
+    ${queueHtml}
+    <button class="sx-link" data-act="mc-force" data-ref="${escapeHtml(ref)}">${tHtml("Force release")}</button>`;
 }
 
 /** Akun hilang dari daftar (dihapus di perangkat ini / lewat sinkron akun) → lepas mesinnya. */
@@ -1747,7 +1886,8 @@ function releaseMachinesOfVanished(prev: ManagerSnapshot | null, next: ManagerSn
 
 function forgetAccountMachines(acc: AccountKey): void {
   const key = k(acc);
-  const released = releaseAllOf(machineLocks, acc, Date.now());
+  const released = releaseAllOf(machineLocks, acc, Date.now()) + (machineFavorites[key] ? 1 : 0);
+  delete machineFavorites[key];
   const rep = machineReporters[key];
   if (rep) {
     void revokeReporterOnServer(rep.id).catch(() => undefined);
@@ -1821,42 +1961,38 @@ function reporterHtml(key: string): string {
 
 function accountMachinesHtml(a: AccountRecord, key: string): string {
   const pool = machinePool();
-  const mine = machinesOf(machineLocks, a);
+  const favs = favoriteRefs(machineLocks, machineFavorites, a);
   const muse = isMuseAcc(a);
   const own = hasOwnVm(a);
   const head = muse
     ? `${checkbox(`ownvm-${key}`, own, t("This account has its own Muse VM"), `data-meta="ownVm" data-key="${key}"`)}
-       ${own ? `<div><span class="sx-tag ok">${tHtml("Own Muse VM")}</span></div>${reporterHtml(k(a))}` : ""}`
+       ${own ? `<div><span class="sx-tag ok">${tHtml("Own Muse VM")}</span> <span class="sx-muted">${tHtml("Only this Muse account uses it; it is not in the shared pool.")}</span></div>${reporterHtml(k(a))}` : ""}`
     : "";
-  const list = mine
-    .map((l) => {
-      const e = pool.find((x) => x.ref === l.machineRef);
+  const list = favs
+    .map((ref) => {
+      const e = pool.find((x) => x.ref === ref);
+      const label = e?.label ?? machineLocks.find((l) => l.machineRef === ref)?.machineLabel ?? ref;
       const cloudKey = e && e.kind !== "host" && CLOUD_KEY_KINDS.has(e.kind);
-      return `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(e?.label ?? l.machineLabel)} <span class="sx-muted">· ${escapeHtml(e?.kindLabel ?? t("not on this phone"))}</span></div>
-        ${machineStats[l.machineRef] ? `<div class="sx-mc-stat">${escapeHtml(machineStats[l.machineRef])}</div>` : ""}
+      return `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(label)} <span class="sx-muted">· ${escapeHtml(e?.kindLabel ?? t("not on this phone"))}</span> ${holderHtml(ref)}</div>
+        ${machineStats[ref] ? `<div class="sx-mc-stat">${escapeHtml(machineStats[ref])}</div>` : ""}
         <div class="sx-row">
-          <button class="sx-btn" data-act="mc-measure" data-ref="${escapeHtml(l.machineRef)}">${tHtml("Measure")}</button>
-          ${cloudKey ? `<button class="sx-btn" data-act="mc-key-copy" data-ref="${escapeHtml(l.machineRef)}" data-key="${key}">${tHtml("Copy service key")}</button>` : ""}
-          <button class="sx-btn sx-warn" data-act="mc-release" data-ref="${escapeHtml(l.machineRef)}">${tHtml("Release machine")}</button>
+          <button class="sx-btn" data-act="mc-measure" data-ref="${escapeHtml(ref)}">${tHtml("Measure")}</button>
+          ${cloudKey ? `<button class="sx-btn" data-act="mc-key-copy" data-ref="${escapeHtml(ref)}" data-key="${key}">${tHtml("Copy service key")}</button>` : ""}
+          <button class="sx-btn" data-act="mc-unfav" data-ref="${escapeHtml(ref)}" data-key="${key}">${tHtml("Remove from favorites")}</button>
         </div></div>`;
     })
     .join("");
-  const empty = !mine.length && !own ? `<p class="sx-muted">${tHtml("No machine yet")}</p>` : "";
+  const empty = !favs.length && !own ? `<p class="sx-muted">${tHtml("No favorite machine yet")}</p>` : "";
   const options = pool
-    .filter((e) => ownerKeyOf(e.ref) !== k(a))
-    .map((e) => {
-      const l = activeLock(machineLocks, e.ref);
-      return l
-        ? `<option value="${escapeHtml(e.ref)}" disabled>${escapeHtml(`${e.label} (${e.kindLabel}) — ${t("Used by {0}", l.ownerLabel)}`)}</option>`
-        : `<option value="${escapeHtml(e.ref)}">${escapeHtml(`${e.label} (${e.kindLabel})`)}</option>`;
-    })
+    .filter((e) => !favs.includes(e.ref))
+    .map((e) => `<option value="${escapeHtml(e.ref)}">${escapeHtml(`${e.label} (${e.kindLabel})`)}</option>`)
     .join("");
   const picker = `<div class="sx-row">
-      ${options ? `<select class="sx-select" data-mc-select="1">${options}</select><button class="sx-btn" data-act="mc-link" data-key="${key}">${tHtml("Link")}</button>` : `<span class="sx-muted">${tHtml("No machines in Devices yet.")}</span>`}
+      ${options ? `<select class="sx-select" data-mc-select="1">${options}</select><button class="sx-btn" data-act="mc-link" data-key="${key}">${tHtml("Add to favorites")}</button>` : `<span class="sx-muted">${tHtml("No other machines in Devices.")}</span>`}
       <button class="sx-btn" data-page="devices">${tHtml("Add new machine")}</button>
     </div>
-    <p class="sx-muted">${tHtml("One machine belongs to one account at a time. Release it here before another account can pick it.")}</p>`;
-  const share = mine.length
+    <p class="sx-muted">${tHtml("Machines in Devices are shared by all accounts and AIs. A machine is locked only while an AI or the terminal is using it; others wait in the queue or pick a free machine. Favorites are only suggestions for this account.")}</p>`;
+  const share = favs.length
     ? `${checkbox(`mcctx-${key}`, Boolean(meta(a).machineContext), t("Include the machine list (names only) when sending tasks with account memory"), `data-meta="machineContext" data-key="${key}"`)}
        <div class="sx-row">
          <button class="sx-btn" data-act="mc-guide-copy" data-key="${key}">${tHtml("Copy connection guide")}</button>
@@ -1864,12 +2000,7 @@ function accountMachinesHtml(a: AccountRecord, key: string): string {
        </div>
        <p class="sx-muted">${tHtml("The guide has no keys or passwords. Keys stay in the vault; the app never sends them to AI sites by itself.")}</p>`
     : "";
-  return `<details class="sx-mc" open><summary>${tHtml("Work machines")}</summary>${head}${empty}${list}${picker}${share}</details>`;
-}
-
-function ownerKeyOf(ref: string): string {
-  const l = activeLock(machineLocks, ref);
-  return l?.owner ? k(l.owner) : "";
+  return `<details class="sx-mc" open><summary>${tHtml("Favorite machines")}</summary>${head}${empty}${list}${picker}${share}</details>`;
 }
 
 async function copyText(text: string, done: string): Promise<void> {
@@ -1937,19 +2068,43 @@ async function onMachineAction(act: string, btn: HTMLElement, key: string): Prom
       const sel = btn.closest(".sx-row")?.querySelector<HTMLSelectElement>("select[data-mc-select]");
       const e = machinePool().find((x) => x.ref === sel?.value);
       if (!e) return;
-      const r = linkMachine(machineLocks, e.ref, e.label, acc, accLabel(acc), Date.now());
-      if (!r.ok) return setFlash(t("{0} is used by {1}. Release it there first.", e.label, r.holderLabel));
+      const list = (machineFavorites[key] ??= []);
+      if (!list.includes(e.ref)) list.push(e.ref);
       persist();
-      setFlash(t("{0} linked to {1}", e.label, accLabel(acc)));
+      setFlash(t("{0} added to favorites of {1}", e.label, accLabel(acc)));
       return;
     }
-    case "mc-release": {
-      const l = activeLock(machineLocks, ref);
-      if (!l) return;
-      if (!window.confirm(t("Release {0} from {1}? Another account can then pick it.", l.machineLabel || ref, l.ownerLabel))) return;
-      releaseMachine(machineLocks, ref, Date.now());
+    case "mc-unfav": {
+      if (!acc) return;
+      machineFavorites[key] = (machineFavorites[key] ?? []).filter((x) => x !== ref);
+      if (!machineFavorites[key].length) delete machineFavorites[key];
+      // Tautan lama Gelombang F untuk akun ini ditandai dilepas (ikut sinkron, data tidak dihapus).
+      const legacy = activeLock(machineLocks, ref);
+      if (legacy?.owner && k(legacy.owner) === key) releaseMachine(machineLocks, ref, Date.now());
       persist();
       render();
+      return;
+    }
+    case "mc-force": {
+      const l = liveLease(leasesState, ref, Date.now(), leasesFetchedAt);
+      if (!l?.holder) return void loadLeases();
+      if (!window.confirm(t("Force release {0} from {1}? Its current task loses the machine and stops at the next command.", l.machineLabel || ref, l.holder.label))) return;
+      await guard("lease", async () => {
+        await invoke("sinaps_leases_force_release", { machineRef: ref });
+        flash = t("{0} released", l.machineLabel || ref);
+      });
+      await loadLeases();
+      return;
+    }
+    case "mc-ttl": {
+      const inp = document.querySelector<HTMLInputElement>("#lease-ttl");
+      const min = Number(inp?.value ?? "");
+      if (!Number.isFinite(min) || min <= 0) return setFlash(t("Write the minutes as a number"));
+      await guard("lease", async () => {
+        const ms = await invoke<number>("sinaps_leases_set_ttl", { ttlMs: Math.round(min * 60_000) });
+        flash = t("Auto release after {0} without heartbeat", fmtSpan(ms));
+      });
+      await loadLeases();
       return;
     }
     case "mc-measure":
@@ -3092,7 +3247,20 @@ async function onClick(ev: Event): Promise<void> {
       const address = val("dev-addr").trim();
       if (!address) return;
       const adb = val("dev-adb").trim();
-      devices.push({ id: uid("dv-"), name: val("dev-name").trim() || address, kind: val("dev-kind") as SavedDevice["kind"], address, ...(adb ? { adb } : {}) });
+      const ssh = val("dev-ssh").trim();
+      const sshUser = val("dev-ssh-user").trim();
+      if (ssh && (!splitHostPort(ssh, 22) || (sshUser && !/^[A-Za-z0-9._-]{1,32}$/.test(sshUser)))) {
+        setFlash(t("The SSH address or user is not valid. Use host:port, for example 100.x.y.z:22, and a user like ubuntu."));
+        return;
+      }
+      devices.push({
+        id: uid("dv-"),
+        name: val("dev-name").trim() || address,
+        kind: val("dev-kind") as SavedDevice["kind"],
+        address,
+        ...(adb ? { adb } : {}),
+        ...(ssh ? { ssh, ...(sshUser ? { sshUser } : {}) } : {}),
+      });
       persist();
       render();
       return;
@@ -3125,6 +3293,132 @@ async function onClick(ev: Event): Promise<void> {
       openAdbControl(d.name, d.adb);
       return;
     }
+    case "ssh-key-show":
+    case "ssh-key-create":
+      try {
+        if (act === "ssh-key-create") {
+          const st0 = await invoke<{ exists: boolean }>("sinaps_ssh_key_status");
+          if (st0.exists && !window.confirm(t("Replace this app's SSH key? Machines that trust the old key must get the new public key."))) return;
+          if (!(await askPin(t("Creating an SSH key")))) return;
+          await invoke("sinaps_ssh_key_create");
+        }
+        const st = await invoke<{ exists: boolean; publicKey: string | null; fingerprint: string | null; error: string | null }>("sinaps_ssh_key_status");
+        sshPublicKey = st.publicKey ?? "";
+        deviceStatus["ssh-key"] = st.error
+          ? sshErrorText(st.error)
+          : st.exists && st.fingerprint
+            ? t("This app's SSH key: {0}", st.fingerprint)
+            : t("No SSH key yet. Press Create SSH key.");
+      } catch (e) {
+        deviceStatus["ssh-key"] = sshErrorText(e);
+      }
+      render();
+      return;
+    case "ssh-key-copy":
+      if (sshPublicKey) await copyText(sshPublicKey, t("Public key copied"));
+      return;
+    case "dev-ssh": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      const addr = window.prompt(t("SSH address (host:port, e.g. 100.x.y.z:22). Leave empty to remove."), d.ssh ?? "");
+      if (addr === null) return;
+      const ssh = addr.trim();
+      if (ssh && !splitHostPort(ssh, 22)) return setFlash(t("The SSH address or user is not valid. Use host:port, for example 100.x.y.z:22, and a user like ubuntu."));
+      let user = d.sshUser ?? "";
+      if (ssh) {
+        const u = window.prompt(t("SSH user (e.g. ubuntu)"), user || "ubuntu");
+        if (u === null) return;
+        user = u.trim();
+        if (!/^[A-Za-z0-9._-]{1,32}$/.test(user)) return setFlash(t("The SSH address or user is not valid. Use host:port, for example 100.x.y.z:22, and a user like ubuntu."));
+      }
+      d.ssh = ssh || undefined;
+      d.sshUser = ssh ? user : undefined;
+      persist();
+      render();
+      return;
+    }
+    case "dev-ssh-auth": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      d.sshAuth = (d.sshAuth ?? "appKey") === "appKey" ? "password" : "appKey";
+      persist();
+      render();
+      return;
+    }
+    case "dev-ssh-pw": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      if (!vaultUnlocked()) return setFlash(t("Unlock the vault first"));
+      const pw = window.prompt(t("SSH password for {0} (stored in the PIN vault, empty = delete)", d.name), "");
+      if (pw === null) return;
+      if (!(await askPin(t("Saving an SSH password")))) return;
+      await guard(d.id, async () => {
+        await vaultSet(`ssh.${d.id}`, pw || null);
+        deviceStatus[d.id] = pw ? t("SSH password saved in the vault") : t("SSH password deleted");
+      });
+      return;
+    }
+    case "dev-terminal": {
+      const d = devices.find((x) => x.id === id);
+      if (!d?.ssh) return;
+      if (!(await askPin(t("Opening a terminal")))) return;
+      const conn = await sshConnOf(d);
+      if (!conn) return;
+      await openSshTerminal({ name: d.name, machineRef: `dev:${d.id}`, conn });
+      return;
+    }
+    case "dev-ssh-test": {
+      const d = devices.find((x) => x.id === id);
+      if (!d?.ssh) return;
+      const conn = await sshConnOf(d);
+      if (!conn) return;
+      deviceStatus[d.id] = t("Checking…");
+      render();
+      try {
+        const hk = await invoke<{ status: string; fingerprint: string }>("sinaps_ssh_hostkey_check", { host: conn.host, port: conn.port });
+        if (hk.status !== "trusted") {
+          deviceStatus[d.id] = hk.status === "changed" ? sshErrorText("SSH_HOSTKEY_CHANGED") : t("Host key not trusted yet ({0}). Open Terminal to check and trust it.", hk.fingerprint);
+        } else {
+          const r = await invoke<{ exitCode: number | null; stdout: string; stderr: string }>("sinaps_ssh_exec_once", { conn });
+          deviceStatus[d.id] = r.exitCode === 0 ? t("SSH works: {0}", r.stdout.replace(/\s+/g, " ").trim()) : t("SSH command failed (exit {0}): {1}", r.exitCode ?? "?", r.stderr.trim());
+        }
+      } catch (e) {
+        deviceStatus[d.id] = sshErrorText(e);
+      }
+      render();
+      return;
+    }
+    case "dev-exec-log": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      if (deviceLog[d.id]) {
+        delete deviceLog[d.id];
+        render();
+        return;
+      }
+      try {
+        const rows = await invoke<Array<{ at: number; holder: string; command: string; exitCode: number | null; durationMs: number; approval: string; note: string; output: string }>>("sinaps_exec_log_read", { machineRef: `dev:${d.id}`, limit: 50 });
+        deviceLog[d.id] = rows.length
+          ? rows
+              .map((r) => `${fmtTime(r.at)} · ${r.holder} · ${r.approval}${r.exitCode !== null ? ` · exit ${r.exitCode}` : ""} · ${Math.round(r.durationMs / 100) / 10}s${r.note ? ` · ${r.note}` : ""}\n$ ${r.command}${r.output ? `\n${r.output}` : ""}`)
+              .join("\n\n")
+          : t("No agent commands on this machine yet.");
+      } catch (e) {
+        deviceLog[d.id] = errText(e);
+      }
+      render();
+      return;
+    }
+    case "dev-exec-stop": {
+      try {
+        const stopped = await invoke<boolean>("sinaps_exec_stop", { machineRef: `dev:${id}` });
+        deviceStatus[id] = stopped ? t("Stop sent. Stopped in the app; the process on the machine may still be running.") : t("No agent command is running on this machine.");
+      } catch (e) {
+        deviceStatus[id] = errText(e);
+      }
+      render();
+      return;
+    }
     case "adb-key-show":
       try {
         const st = await invoke<{ exists: boolean; fingerprint: string | null; error: string | null }>("sinaps_adb_key_status");
@@ -3150,9 +3444,17 @@ async function onClick(ev: Event): Promise<void> {
       return;
     case "dev-del": {
       const d = devices.find((x) => x.id === id);
-      const holder = activeLock(machineLocks, `dev:${id}`);
-      if (holder && !window.confirm(t("{0} is used by {1}. Delete it and release it from that account?", d?.name ?? id, holder.ownerLabel))) return;
-      releaseMachine(machineLocks, `dev:${id}`, Date.now());
+      const ref = `dev:${id}`;
+      const live = liveLease(leasesState, ref, Date.now(), leasesFetchedAt);
+      if (live?.holder) {
+        if (!window.confirm(t("{0} is in use by {1}. Force release it and delete it?", d?.name ?? id, live.holder.label))) return;
+        await invoke("sinaps_leases_force_release", { machineRef: ref }).catch(() => undefined);
+      }
+      releaseMachine(machineLocks, ref, Date.now());
+      for (const key of Object.keys(machineFavorites)) {
+        machineFavorites[key] = machineFavorites[key].filter((x) => x !== ref);
+        if (!machineFavorites[key].length) delete machineFavorites[key];
+      }
       devices = devices.filter((x) => x.id !== id);
       persist();
       render();
@@ -3238,6 +3540,18 @@ async function onChange(ev: Event): Promise<void> {
     }
     if (el.dataset.meta === "machineContext") m.machineContext = el.checked;
     persist();
+    return;
+  }
+  if (el.dataset.devAgent) {
+    const d = devices.find((x) => x.id === el.dataset.devAgent);
+    if (!d) return;
+    if (el.checked && !window.confirm(t("Allow AI agents to run commands on {0}? Safe commands may run automatically in Auto mode; dangerous ones always ask you first.", d.name))) {
+      el.checked = false;
+      return;
+    }
+    d.agentAllowed = el.checked;
+    persist();
+    render();
     return;
   }
   if (el.dataset.roomSearch) {
@@ -3873,6 +4187,8 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   started = true;
   snapshotSink = opts.onSnapshot;
   startAvatarObserver();
+  // Gelombang G: registry mesin agen di Rust ikut daftar perangkat terkini (tanpa rahasia).
+  syncExecMachines(true);
   const app = document.querySelector("#app");
   if (app) {
     let queued = false;
@@ -3889,6 +4205,16 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   // Impor bundel (file, LAN, relay, WebDAV/cloud, termasuk tarik otomatis) menggabung data Kantor
   // di Rust lalu memancarkan event ini; ambil hasil gabungannya.
   await listen<number>("sinaps-kantor-changed", () => scheduleKantorSync(0));
+  await listen("sinaps-leases-changed", () => void loadLeases());
+  await listen<string[]>("sinaps-leases-lost", (event) => {
+    for (const label of event.payload ?? []) {
+      const body = t("{0} lost a machine lock: another device took the same machine earlier, or released it by force.", label);
+      pushNotify({ kind: "machine", title: t("Machine lock lost"), body });
+      flash = body;
+    }
+    void loadLeases();
+  });
+  void loadLeases();
   scheduleKantorSync(0);
   await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;

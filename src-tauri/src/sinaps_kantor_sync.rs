@@ -21,6 +21,10 @@
 //!   `merge_locks`: dua tautan aktif ke akun berbeda → yang LEBIH DULU menautkan menang (kecuali
 //!   salah satunya dibuat setelah melihat pelepasan tautan lawannya); lepas vs tautan → kejadian
 //!   terbaru menang. Rekaman kunci tidak pernah dihapus, hanya ditandai `released`.
+//! - Gelombang G: tautan permanen diganti kunci sementara (`lease: true`, dari sinaps_leases).
+//!   Lihat `lease_incoming_wins`: kunci yang masih berlaku (heartbeat + ttl) mengalahkan yang
+//!   kedaluwarsa; dua kunci hidup → yang lebih dulu diambil menang; tanda lepas hanya mengalahkan
+//!   kunci yang sama (Lepaskan paksa).
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -156,6 +160,60 @@ pub struct KantorMachineLock {
   pub updated_at: u64,
   #[serde(default)]
   pub released: bool,
+  /// Gelombang G: rekaman kunci sementara (lease) dari sinaps_leases. `false` = tautan permanen
+  /// lama Gelombang F, yang sekarang hanya dibaca sebagai "mesin favorit" di WebView.
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub lease: bool,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub device: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub task: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub holder_kind: String,
+  #[serde(default, skip_serializing_if = "is_zero")]
+  pub heartbeat_at: u64,
+  #[serde(default, skip_serializing_if = "is_zero")]
+  pub ttl_ms: u64,
+}
+
+fn is_false(b: &bool) -> bool {
+  !*b
+}
+fn is_zero(n: &u64) -> bool {
+  *n == 0
+}
+
+/// Rekaman lease disimpan dengan `machine_ref` berawalan ini supaya tidak pernah menimpa tautan
+/// lama (favorit) untuk mesin yang sama. App versi lama melihatnya sebagai mesin tak dikenal.
+pub const LEASE_REF_PREFIX: &str = "lease|";
+
+/// Kunci sementara masih berlaku pada `now_ms`? Tautan lama (bukan lease) tidak pernah dianggap hidup.
+pub fn lease_live(l: &KantorMachineLock, now_ms: u64) -> bool {
+  l.lease && !l.released && l.owner.is_some() && l.ttl_ms > 0 && l.heartbeat_at.saturating_add(l.ttl_ms) >= now_ms
+}
+
+/// Aturan gabung bila salah satu rekaman adalah lease (Gelombang G).
+pub fn lease_incoming_wins(cur: &KantorMachineLock, inc: &KantorMachineLock, now_ms: u64) -> bool {
+  if cur == inc {
+    return false;
+  }
+  let (cl, il) = (lease_live(cur, now_ms), lease_live(inc, now_ms));
+  let same_lease = cur.linked_at == inc.linked_at && owner_key(&cur.owner) == owner_key(&inc.owner);
+  match (cl, il) {
+    // Dua kunci hidup: yang lebih dulu diambil menang; kunci yang sama → heartbeat terbaru.
+    (true, true) if same_lease => inc.heartbeat_at > cur.heartbeat_at || inc.updated_at > cur.updated_at,
+    (true, true) => {
+      if inc.linked_at != cur.linked_at {
+        inc.linked_at < cur.linked_at
+      } else {
+        owner_key(&inc.owner) < owner_key(&cur.owner)
+      }
+    }
+    // Kunci hidup hanya kalah oleh tanda lepas yang lebih baru untuk kunci yang sama (Lepaskan paksa).
+    (true, false) => same_lease && inc.released && inc.updated_at > cur.updated_at,
+    (false, true) => !(same_lease && cur.released && cur.updated_at > inc.updated_at),
+    (false, false) => inc.updated_at > cur.updated_at,
+  }
 }
 
 fn owner_key(v: &Option<serde_json::Value>) -> String {
@@ -191,7 +249,7 @@ pub fn lock_incoming_wins(cur: &KantorMachineLock, inc: &KantorMachineLock) -> b
   inc.updated_at > cur.updated_at
 }
 
-fn merge_locks(base: &mut Vec<KantorMachineLock>, incoming: Vec<KantorMachineLock>, stats: &mut MergeStats) {
+fn merge_locks(base: &mut Vec<KantorMachineLock>, incoming: Vec<KantorMachineLock>, now_ms: u64, stats: &mut MergeStats) {
   for item in incoming {
     match base.iter().position(|x| x.machine_ref == item.machine_ref) {
       None => {
@@ -199,7 +257,12 @@ fn merge_locks(base: &mut Vec<KantorMachineLock>, incoming: Vec<KantorMachineLoc
         stats.added += 1;
       }
       Some(i) => {
-        if lock_incoming_wins(&base[i], &item) {
+        let wins = if base[i].lease || item.lease {
+          lease_incoming_wins(&base[i], &item, now_ms)
+        } else {
+          lock_incoming_wins(&base[i], &item)
+        };
+        if wins {
           base[i] = item;
           stats.updated += 1;
         }
@@ -355,6 +418,13 @@ pub fn sanitize(mut part: KantorSyncPart, now_ms: u64) -> KantorSyncPart {
     x.linked_at = clamp_ts(x.linked_at, now_ms);
     x.based_on = clamp_ts(x.based_on, now_ms);
     x.updated_at = clamp_ts(x.updated_at.max(x.linked_at), now_ms);
+    x.device = clip(&x.device, 64);
+    x.task = clip(&x.task, 200);
+    x.holder_kind = clip(&x.holder_kind, 20);
+    x.heartbeat_at = clamp_ts(x.heartbeat_at, now_ms);
+    if x.lease {
+      x.ttl_ms = x.ttl_ms.min(120 * 60_000);
+    }
   }
   part
 }
@@ -428,7 +498,7 @@ pub fn merge_into(base: &mut KantorSyncPart, incoming: KantorSyncPart, mode: Mer
   );
   merge_keyed(&mut base.tasks, incoming.tasks, mode, |x| x.id.clone(), |x| x.updated_at, |x| x.deleted, &mut stats);
   // Kunci mesin: aturan sama di kedua mode (lihat lock_incoming_wins).
-  merge_locks(&mut base.machine_locks, incoming.machine_locks, &mut stats);
+  merge_locks(&mut base.machine_locks, incoming.machine_locks, now_ms, &mut stats);
   stats
 }
 
@@ -691,5 +761,65 @@ mod tests {
     assert!(s.machine_locks[0].released, "lock without owner is treated as released");
     let old: KantorSyncPart = serde_json::from_str("{\"library\":[]}").unwrap();
     assert!(old.machine_locks.is_empty());
+  }
+
+  fn lease(machine: &str, holder: &str, acquired: u64, hb: u64, upd: u64, released: bool) -> KantorMachineLock {
+    KantorMachineLock {
+      machine_ref: machine.into(),
+      owner: Some(serde_json::json!({ "providerId": "lease:agent", "uuid": holder })),
+      owner_label: holder.into(),
+      linked_at: acquired,
+      updated_at: upd,
+      released,
+      lease: true,
+      device: "dev-b".into(),
+      heartbeat_at: hb,
+      ttl_ms: 600_000,
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn lease_expired_loses_to_live() {
+    let old = lease("m", "a", NOW - 2_000_000, NOW - 2_000_000, NOW - 2_000_000, false);
+    let live = lease("m", "b", NOW - 1_000, NOW - 1_000, NOW - 1_000, false);
+    let mut base = KantorSyncPart { machine_locks: vec![old.clone()], ..Default::default() };
+    merge_into(&mut base, KantorSyncPart { machine_locks: vec![live.clone()], ..Default::default() }, MergeMode::Import, NOW);
+    assert_eq!(base.machine_locks[0].owner_label, "b");
+    // Arah sebaliknya: kunci hidup tidak diganti rekaman kedaluwarsa.
+    merge_into(&mut base, KantorSyncPart { machine_locks: vec![old], ..Default::default() }, MergeMode::Import, NOW);
+    assert_eq!(base.machine_locks[0].owner_label, "b");
+  }
+
+  #[test]
+  fn lease_two_live_earlier_wins_and_force_release_same_lease() {
+    let a = lease("m", "a", NOW - 5_000, NOW - 100, NOW - 100, false);
+    let b = lease("m", "b", NOW - 4_000, NOW - 50, NOW - 50, false);
+    assert!(!lease_incoming_wins(&a, &b, NOW));
+    assert!(lease_incoming_wins(&b, &a, NOW));
+    let mut forced = a.clone();
+    forced.released = true;
+    forced.updated_at = NOW - 10;
+    assert!(lease_incoming_wins(&a, &forced, NOW), "Lepaskan paksa dari perangkat lain berlaku");
+    assert!(!lease_incoming_wins(&b, &forced, NOW), "tanda lepas kunci lain tidak membatalkan kunci b");
+    // Heartbeat lebih baru untuk kunci yang sama menggantikan salinan lama.
+    let mut a2 = a.clone();
+    a2.heartbeat_at = NOW - 1;
+    a2.updated_at = NOW - 1;
+    assert!(lease_incoming_wins(&a, &a2, NOW));
+  }
+
+  #[test]
+  fn legacy_permanent_link_never_live_against_lease() {
+    let legacy = lock("m", "muse:A", 100, 0, 100, false);
+    let mut l = lease("m", "b", NOW - 1_000, NOW - 1_000, NOW - 1_000, false);
+    l.machine_ref = format!("{LEASE_REF_PREFIX}m");
+    assert!(!lease_live(&legacy, NOW));
+    let mut base = KantorSyncPart { machine_locks: vec![legacy.clone()], ..Default::default() };
+    merge_into(&mut base, KantorSyncPart { machine_locks: vec![l], ..Default::default() }, MergeMode::Import, NOW);
+    assert_eq!(base.machine_locks.len(), 2, "favorit lama dan kunci sementara hidup berdampingan");
+    assert!(!base.machine_locks[0].lease && base.machine_locks[1].lease);
+    let raw = serde_json::to_string(&legacy).unwrap();
+    assert!(!raw.contains("\"lease\""), "rekaman lama tetap berbentuk lama saat diserialisasi");
   }
 }

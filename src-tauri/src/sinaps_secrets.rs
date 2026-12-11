@@ -38,6 +38,12 @@ fn load_or_create_key(store_path: &Path) -> Result<[u8; 32], String> {
   }
   let mut key = [0u8; 32];
   OsRng.fill_bytes(&mut key);
+  // Tulis ke file sementara dulu, lalu pasang dengan hard link (atomik, gagal bila sudah ada).
+  // Dengan create_new langsung, thread lain bisa membaca file yang masih kosong di antara
+  // pembuatan dan penulisan lalu menganggapnya rusak (ditemukan uji paralel Gelombang G).
+  let mut nonce = [0u8; 8];
+  OsRng.fill_bytes(&mut nonce);
+  let tmp = path.with_extension(format!("tmp-{}", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()));
   let mut opts = fs::OpenOptions::new();
   opts.write(true).create_new(true);
   #[cfg(unix)]
@@ -45,16 +51,19 @@ fn load_or_create_key(store_path: &Path) -> Result<[u8; 32], String> {
     use std::os::unix::fs::OpenOptionsExt;
     opts.mode(0o600);
   }
-  match opts.open(&path) {
-    Ok(mut file) => {
-      use std::io::Write;
-      file
-        .write_all(B64.encode(key).as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|e| format!("secret key write: {e}"))?;
-      Ok(key)
+  {
+    use std::io::Write;
+    let mut file = opts.open(&tmp).map_err(|e| format!("secret key create: {e}"))?;
+    if let Err(e) = file.write_all(B64.encode(key).as_bytes()).and_then(|_| file.sync_all()) {
+      let _ = fs::remove_file(&tmp);
+      return Err(format!("secret key write: {e}"));
     }
-    // Dibuat proses lain barusan: pakai milik dia.
+  }
+  let linked = fs::hard_link(&tmp, &path);
+  let _ = fs::remove_file(&tmp);
+  match linked {
+    Ok(()) => Ok(key),
+    // Dibuat proses/thread lain barusan (isinya sudah lengkap): pakai milik dia.
     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
       read_key(store_path).ok_or_else(|| "secret key file is invalid".to_string())
     }

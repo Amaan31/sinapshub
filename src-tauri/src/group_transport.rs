@@ -615,9 +615,25 @@ where
   ];
 
   let (mcp_schemas, mcp_bindings) = crate::mcp_bridge::discover_enabled_mcp_tools(mcp_servers).await;
-  let tools = crate::mcp_bridge::build_openai_tool_schemas_with_mcp(
+  let mut tools = crate::mcp_bridge::build_openai_tool_schemas_with_mcp(
     &desktop_tool_schemas(),
     &mcp_schemas,
+  );
+  // Sinaps Hub Gelombang G: mesin pinjaman (SSH/adb) yang diizinkan Amaan untuk agen.
+  let machines_enabled = crate::sinaps_exec::has_agent_machines();
+  if machines_enabled {
+    tools.extend(crate::sinaps_exec::tool_schemas());
+    if let Some(sys) = messages.first_mut().and_then(|m| m.get_mut("content")) {
+      *sys = Value::String(format!("{}\n\n{}", sys.as_str().unwrap_or(""), crate::sinaps_exec::prompt_text()));
+    }
+  }
+  let stop_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::new(is_emergency_stopped);
+  // Drop di akhir fungsi (semua jalur return) melepas kunci sementara mesin.
+  let mut machines = crate::sinaps_exec::AgentMachines::new(
+    &agent.id,
+    &format!("{} ({})", agent.name, crate::session_manager::ui_text("API 代理", "API agent", "agen API")),
+    user_prompt,
+    stop_check,
   );
   let format_step_label = |s: u32, lim: u32| -> String {
     if lim == 0 {
@@ -755,6 +771,97 @@ where
         .and_then(|v| v.as_str())
         .unwrap_or("{}");
       let args_val: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| serde_json::json!({}));
+
+      if machines_enabled && (tool_name == "machine_list" || tool_name == "machine_exec") && !mcp_bindings.contains_key(&tool_name) {
+        let ui = crate::session_manager::ui_text;
+        let content = if tool_name == "machine_list" {
+          machines.list_text()
+        } else {
+          match machines.prepare(&args_val) {
+            Err(e) => format!("ERROR: {e}"),
+            Ok(p) => {
+              // Perintah berbahaya SELALU butuh kartu (juga di AutoAll / "izinkan sesi"). Perintah aman
+              // diperlakukan seperti shell: AutoAll otomatis, mode lain minta kartu kecuali perintah
+              // PERSIS ini di mesin yang sama sudah diizinkan untuk sesi ini.
+              let dangerous = !p.danger.is_empty();
+              let need = dangerous
+                || match settings.approval_mode {
+                  ComputerUseApprovalMode::AutoAll => false,
+                  _ => !machines.session_approved(&p),
+                };
+              let mut approval = "auto";
+              let mut approved = true;
+              if need {
+                let step_lbl = format_step_label(step, current_limit);
+                on_progress(step_u8, lim_u8, format!("{}: {}", ui("等待确认", "Waiting for approval", "Menunggu persetujuan"), p.machine.label), trace_log.join("\n"));
+                let mut options = vec![DirectApprovalOption {
+                  label: ui("允许本次", "Allow once", "Izinkan sekali").to_string(),
+                  decision: "allow_once".to_string(),
+                  destructive: dangerous,
+                }];
+                if !dangerous {
+                  options.push(DirectApprovalOption {
+                    label: ui("本轮允许此命令", "Allow this exact command for this task", "Izinkan perintah persis ini selama tugas").to_string(),
+                    decision: "allow_session".to_string(),
+                    destructive: false,
+                  });
+                }
+                options.push(DirectApprovalOption { label: ui("拒绝", "Deny", "Tolak").to_string(), decision: "deny".to_string(), destructive: !dangerous });
+                let req = DirectApprovalRequest {
+                  provider: "desktop".to_string(),
+                  approval_id: Uuid::new_v4().hyphenated().to_string(),
+                  conversation_id: None,
+                  dispatch_id: None,
+                  display_hint: Some(
+                    if dangerous { ui("危险的远程命令", "Dangerous remote command", "Perintah jarak jauh berbahaya") } else { ui("远程机器命令", "Remote machine command", "Perintah mesin jarak jauh") }.to_string(),
+                  ),
+                  message_revision: None,
+                  allow_always_scope: None,
+                  input_mode: None,
+                  input_placeholder: None,
+                  summary: format!("{step_lbl}: {}", p.card_summary()),
+                  options,
+                };
+                match on_request_approval(req).await?.as_str() {
+                  "allow_once" => approval = "card",
+                  "allow_session" if !dangerous => {
+                    machines.approve_session(&p);
+                    approval = "card";
+                  }
+                  _ => approved = false,
+                }
+              }
+              if is_emergency_stopped() {
+                return Ok(format!(
+                  "{}\n\n{}",
+                  trace_log.join("\n"),
+                  ui("已触发急停，桌面控制任务已中止。", "Emergency stop triggered. The desktop control task was stopped.", "Tombol darurat ditekan. Tugas kontrol desktop dihentikan."),
+                )
+                .trim()
+                .to_string());
+              }
+              let short = {
+                let c = p.command.split_whitespace().collect::<Vec<_>>().join(" ");
+                let c = crate::sinaps_exec_guard::redact_secrets(&c);
+                if c.chars().count() > 60 { format!("{}…", c.chars().take(60).collect::<String>()) } else { c }
+              };
+              if !approved {
+                machines.log_denied(&p);
+                trace_log.push(format!("• [{step}] {}: {} $ {short}", ui("已拒绝", "Denied", "Ditolak"), p.machine.label));
+                ui("用户拒绝运行此命令。不要改写后重试；请回复用户。", "The user denied this command. Do not retry it rewritten; reply to the user.", "Amaan menolak perintah ini. Jangan coba lagi dengan perintah yang diubah; balas ke Amaan.").to_string()
+              } else {
+                let lbl = format!("{} $ {short}", p.machine.label);
+                on_progress(step_u8, lim_u8, lbl.clone(), format!("{}: {lbl}", format_step_label(step, current_limit)));
+                trace_log.push(format!("• [{step}] {lbl}"));
+                let timeout = args_val.get("timeout_sec").and_then(|v| v.as_u64());
+                machines.run(&p, timeout, approval).await
+              }
+            }
+          }
+        };
+        messages.push(serde_json::json!({ "role": "tool", "tool_call_id": call_id, "content": content }));
+        continue;
+      }
 
       let mcp_binding = mcp_bindings.get(&tool_name).cloned();
       let risk = if mcp_binding.is_some() {

@@ -7,6 +7,11 @@
 // - Kunci ikut sinkron terenkripsi (bagian `machineLocks` di KantorSyncPart, digabung di Rust:
 //   tautan yang lebih dulu menang). Rekaman dilepas disimpan sebagai tanda supaya perangkat lama
 //   tidak menghidupkan tautan lama.
+// Gelombang G (keputusan Amaan 11 Des 2026 13:40 WIB): mesin tertaut ke APP dan boleh dipakai
+// semua akun/AI. Eksklusif hanya selama dipakai, lewat KUNCI SEMENTARA (lease) di Rust
+// (sinaps_leases.rs). Tautan permanen Gelombang F di atas tidak dihapus; sekarang dibaca sebagai
+// "mesin favorit" akun itu (lihat `favoriteRefs`). Rekaman lease di sinkron memakai machineRef
+// berawalan `lease|` dan tidak pernah dianggap tautan.
 // Fungsi di sini murni (tanpa DOM / invoke) supaya mudah diuji.
 
 import reporterScript from "../../server/musetalk/reporter/sinaps-reporter.py?raw";
@@ -29,6 +34,7 @@ export interface MachineLock {
 }
 
 export const MAX_MACHINE_LOCKS = 1000;
+export const LEASE_REF_PREFIX = "lease|";
 /** Laporan pelapor lebih tua dari ini = basi (bukan angka live). */
 export const REPORT_STALE_MS = 15 * 60_000;
 
@@ -50,7 +56,7 @@ export function sanitizeLocks(raw: unknown): MachineLock[] {
     if (!x || typeof x !== "object") continue;
     const r = x as Record<string, unknown>;
     const ref = str(r.machineRef, 200).trim();
-    if (!ref || seen.has(ref)) continue;
+    if (!ref || seen.has(ref) || ref.startsWith(LEASE_REF_PREFIX) || r.lease === true) continue;
     const o = r.owner as Record<string, unknown> | null | undefined;
     const owner = o && typeof o === "object" && typeof o.providerId === "string" && typeof o.uuid === "string" && o.providerId && o.uuid
       ? { providerId: o.providerId.slice(0, 200), uuid: o.uuid.slice(0, 200) }
@@ -145,6 +151,78 @@ export function lostLinks(before: MachineLock[], after: MachineLock[]): LostLink
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- Gelombang G: favorit + kunci sementara
+
+/** Favorit akun = favorit lokal + tautan lama Gelombang F yang belum dilepas (bukan kunci). */
+export function favoriteRefs(locks: MachineLock[], favs: Record<string, string[]>, acc: AccountRef): string[] {
+  const key = ownerKey(acc);
+  const out = [...(favs[key] ?? [])];
+  for (const l of machinesOf(locks, acc)) if (!out.includes(l.machineRef)) out.push(l.machineRef);
+  return out;
+}
+
+export function sanitizeFavorites(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(v) || k.length > 420) continue;
+    const refs = [...new Set(v.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 200))].slice(0, 100);
+    if (refs.length) out[k] = refs;
+  }
+  return out;
+}
+
+export interface LeaseHolder {
+  kind: string;
+  id: string;
+  label: string;
+}
+
+export interface LeaseQueueEntry {
+  holder: LeaseHolder;
+  task: string;
+  since: number;
+  seenAt: number;
+}
+
+export interface LeaseView {
+  machineRef: string;
+  machineLabel: string;
+  holder: LeaseHolder | null;
+  task: string;
+  acquiredAt: number;
+  heartbeatAt: number;
+  expiresAt: number;
+  remote: boolean;
+  queue: LeaseQueueEntry[];
+}
+
+export interface LeasesState {
+  now: number;
+  ttlMs: number;
+  leases: LeaseView[];
+}
+
+/** Kunci yang masih berlaku untuk mesin ini (pakai jam Rust saat daftar diambil + selisih lokal). */
+export function liveLease(state: LeasesState | null, ref: string, nowMs: number, fetchedAtMs: number): LeaseView | undefined {
+  if (!state) return undefined;
+  const v = state.leases.find((x) => x.machineRef === ref);
+  if (!v || !v.holder) return undefined;
+  const rustNow = state.now + Math.max(0, nowMs - fetchedAtMs);
+  return v.expiresAt >= rustNow ? v : undefined;
+}
+
+export function queueOf(state: LeasesState | null, ref: string): LeaseQueueEntry[] {
+  return state?.leases.find((x) => x.machineRef === ref)?.queue ?? [];
+}
+
+/** "3 menit" dsb. untuk jarak waktu (dibulatkan ke bawah, minimal 0). */
+export function fmtSpan(ms: number): string {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  if (m < 60) return t("{0} min", m);
+  return t("{0} h {1} min", Math.floor(m / 60), m % 60);
 }
 
 // ---------------------------------------------------------------- tampilan angka

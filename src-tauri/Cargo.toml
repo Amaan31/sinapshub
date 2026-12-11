@@ -2,7 +2,7 @@
 name = "multi-agent-account-manager"
 version = "0.7.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [lib]
 name = "multi_agent_account_manager_lib"
@@ -37,6 +37,11 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 if-addrs = "0.13"
 snow = "0.9"
 futures-util = "0.3"
+# Sinaps Hub Gelombang G: klien SSH (terminal + agen). Apache-2.0; backend ring (sudah ada di Cargo.lock),
+# tanpa aws-lc-rs/flate2. Algoritme: curve25519 + ed25519 + chacha20/aes-gcm/aes-ctr. Butuh rustc >= 1.89.
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "cipher-aes-gcm", "cipher-aes-ctr"] }
+# Sudah ada di Cargo.lock (lewat dependensi lain); dipakai pengaman perintah agen (sinaps_exec_guard).
+regex = "1"
 hyper-util = { version = "0.1", features = ["client-proxy-system"] }
 tauri-plugin-notification = "2.8.1"
 
