@@ -555,6 +555,147 @@ pub async fn input(address: &str, action: InputAction) -> Result<(), String> {
   .await
 }
 
+// ======================= Sinaps Hub Gelombang F: ukur mesin (CPU/RAM/disk) =======================
+// Dipakai kartu "Mesin kerja" akun. Yang diukur adalah SELURUH perangkat (kernel yang sama dengan
+// container Ubuntu di dalamnya), bukan per akun. Nilai yang tidak bisa dibaca dikembalikan `None`.
+const STATS_SEP: &str = "@@SINAPS@@";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStats {
+  pub mem_total_kb: Option<u64>,
+  pub mem_available_kb: Option<u64>,
+  pub load1: Option<f64>,
+  pub cores: Option<u32>,
+  pub disk_total_kb: Option<u64>,
+  pub disk_used_kb: Option<u64>,
+  pub disk_available_kb: Option<u64>,
+}
+
+pub fn stats_command() -> String {
+  format!(
+    "exec:cat /proc/meminfo; echo {STATS_SEP}; cat /proc/loadavg; echo {STATS_SEP}; cat /sys/devices/system/cpu/present; echo {STATS_SEP}; df -k /data"
+  )
+}
+
+fn meminfo_kb(text: &str, key: &str) -> Option<u64> {
+  text.lines().find_map(|l| {
+    let rest = l.strip_prefix(key)?.strip_prefix(':')?;
+    rest.split_whitespace().next()?.parse().ok()
+  })
+}
+
+/// "0-7" → 8, "0" → 1, "0-3,6-7" → 6.
+pub fn count_cpus(present: &str) -> Option<u32> {
+  let s = present.trim();
+  if s.is_empty() {
+    return None;
+  }
+  let mut n = 0u32;
+  for part in s.split(',') {
+    let part = part.trim();
+    match part.split_once('-') {
+      Some((a, b)) => {
+        let (a, b): (u32, u32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        if b < a {
+          return None;
+        }
+        n = n.checked_add(b - a + 1)?;
+      }
+      None => {
+        part.parse::<u32>().ok()?;
+        n = n.checked_add(1)?;
+      }
+    }
+  }
+  if n == 0 || n > 4096 { None } else { Some(n) }
+}
+
+/// Baris data `df -k` (toybox/busybox; baris boleh terlipat bila nama filesystem panjang):
+/// ambil baris terakhir yang kolom ke-2 dari belakang berakhiran '%'.
+pub fn parse_df(text: &str) -> Option<(u64, u64, u64)> {
+  let joined = text.lines().skip(1).collect::<Vec<_>>().join(" ");
+  let tok: Vec<&str> = joined.split_whitespace().collect();
+  let pct = tok.iter().rposition(|t| t.ends_with('%') && t[..t.len() - 1].chars().all(|c| c.is_ascii_digit()))?;
+  if pct < 3 {
+    return None;
+  }
+  let total = tok[pct - 3].parse().ok()?;
+  let used = tok[pct - 2].parse().ok()?;
+  let avail = tok[pct - 1].parse().ok()?;
+  Some((total, used, avail))
+}
+
+pub fn parse_stats(out: &str) -> DeviceStats {
+  let parts: Vec<&str> = out.split(STATS_SEP).collect();
+  let mut st = DeviceStats::default();
+  if let Some(mem) = parts.first() {
+    st.mem_total_kb = meminfo_kb(mem, "MemTotal");
+    st.mem_available_kb = meminfo_kb(mem, "MemAvailable");
+  }
+  if let Some(load) = parts.get(1) {
+    st.load1 = load.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0);
+  }
+  if let Some(cpu) = parts.get(2) {
+    st.cores = count_cpus(cpu);
+  }
+  if let Some(df) = parts.get(3) {
+    if let Some((t, u, a)) = parse_df(df.trim_start_matches(['\r', '\n'])) {
+      st.disk_total_kb = Some(t);
+      st.disk_used_kb = Some(u);
+      st.disk_available_kb = Some(a);
+    }
+  }
+  st
+}
+
+/// Baca CPU/RAM/disk perangkat lewat sesi adb yang sudah tersambung.
+pub async fn stats(address: &str) -> Result<DeviceStats, String> {
+  with_session(address, |s| {
+    Box::pin(async move {
+      let out = s.conn.run(&stats_command(), SMALL_CAP).await?;
+      Ok(parse_stats(&String::from_utf8_lossy(&out)))
+    })
+  })
+  .await
+}
+
+#[cfg(test)]
+mod stats_tests {
+  use super::*;
+
+  const SAMPLE: &str = "MemTotal:        5765432 kB\nMemFree:          200000 kB\nMemAvailable:    3600000 kB\nBuffers: 1 kB\n@@SINAPS@@\n2.47 1.90 1.50 3/1234 5678\n@@SINAPS@@\n0-7\n@@SINAPS@@\nFilesystem      1K-blocks     Used Available Use% Mounted on\n/dev/block/dm-6 113000000 60000000  53000000  54% /data\n";
+
+  #[test]
+  fn parses_full_sample() {
+    let s = parse_stats(SAMPLE);
+    assert_eq!(s.mem_total_kb, Some(5_765_432));
+    assert_eq!(s.mem_available_kb, Some(3_600_000));
+    assert_eq!(s.load1, Some(2.47));
+    assert_eq!(s.cores, Some(8));
+    assert_eq!((s.disk_total_kb, s.disk_used_kb, s.disk_available_kb), (Some(113_000_000), Some(60_000_000), Some(53_000_000)));
+  }
+
+  #[test]
+  fn df_wrapped_and_garbage() {
+    let wrapped = "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/bootdevice/by-name/userdata\n  1000 400 600 40% /data\n";
+    assert_eq!(parse_df(wrapped), Some((1000, 400, 600)));
+    assert_eq!(parse_df("df: /data: Permission denied\n"), None);
+    assert_eq!(parse_df(""), None);
+  }
+
+  #[test]
+  fn cpus_and_missing_parts() {
+    assert_eq!(count_cpus("0"), Some(1));
+    assert_eq!(count_cpus("0-3,6-7\n"), Some(6));
+    assert_eq!(count_cpus("x"), None);
+    assert_eq!(count_cpus("3-1"), None);
+    let s = parse_stats("cat: /proc/meminfo: Permission denied\n");
+    assert_eq!(s, DeviceStats::default());
+    assert!(stats_command().starts_with("exec:"));
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

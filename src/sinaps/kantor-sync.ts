@@ -59,6 +59,18 @@ export interface KantorTask {
   updatedAt: number;
   deleted: boolean;
 }
+/** Kunci mesin (Gelombang F). Digabung di Rust (`lock_incoming_wins`): bentrok dua akun → yang
+ * lebih dulu menautkan menang; selain itu kejadian terbaru menang. Rekaman dilepas tetap dikirim. */
+export interface KantorMachineLock {
+  machineRef: string;
+  machineLabel: string;
+  owner: { providerId: string; uuid: string } | null;
+  ownerLabel: string;
+  linkedAt: number;
+  basedOn: number;
+  updatedAt: number;
+  released: boolean;
+}
 export interface KantorSyncPart {
   schemaVersion: number;
   reactions: KantorReaction[];
@@ -66,6 +78,8 @@ export interface KantorSyncPart {
   decisions: KantorDecision[];
   roomSummaries: KantorRoomSummary[];
   tasks: KantorTask[];
+  /** Tidak ada di bundel lama (sebelum Gelombang F). */
+  machineLocks?: KantorMachineLock[];
 }
 
 // ---- Bentuk data lokal (struktural, sama dengan yang dipakai hub.ts) ----
@@ -105,6 +119,8 @@ export interface LocalKantorState {
   decisions: LocalDecision[];
   roomSummaries: Record<string, LocalSummary>;
   tasks: LocalTask[];
+  /** Disalin apa adanya (sudah membawa updatedAt sendiri), tidak lewat sidik/tanda hapus. */
+  machineLocks?: KantorMachineLock[];
 }
 
 export interface KantorSyncMeta {
@@ -184,7 +200,7 @@ function entries(state: LocalKantorState, roomOf: (messageId: string) => string)
 
 /** Sidik gabungan seluruh data lokal; dipakai untuk mendeteksi perubahan selama exchange. */
 export function kantorFingerprint(state: LocalKantorState): string {
-  return JSON.stringify([state.reactions, state.library, state.decisions, state.roomSummaries, state.tasks]);
+  return JSON.stringify([state.reactions, state.library, state.decisions, state.roomSummaries, state.tasks, state.machineLocks ?? []]);
 }
 
 /** Ubah data lokal jadi bagian bundel. Memperbarui `meta` (sidik, waktu, tanda hapus). */
@@ -201,6 +217,7 @@ export function buildKantorPart(
     decisions: [],
     roomSummaries: [],
     tasks: [],
+    machineLocks: (state.machineLocks ?? []).map((l) => ({ ...l, owner: l.owner ? { ...l.owner } : null })),
   };
   const seen = new Set<string>();
   for (const e of entries(state, roomOf)) {
@@ -257,7 +274,14 @@ function pushRecord(part: KantorSyncPart, key: string, rec: Content): void {
 /** Terapkan hasil gabungan dari Rust: data lokal diganti hasil gabungan (yang selalu memuat
  * semua data lokal), lalu sidik di `meta` disetel ulang supaya tidak dianggap suntingan lokal. */
 export function applyKantorMerged(merged: KantorSyncPart, meta: KantorSyncMeta, roomOf: (messageId: string) => string): LocalKantorState {
-  const state: LocalKantorState = { reactions: {}, library: [], decisions: [], roomSummaries: {}, tasks: [] };
+  const state: LocalKantorState = {
+    reactions: {},
+    library: [],
+    decisions: [],
+    roomSummaries: {},
+    tasks: [],
+    machineLocks: (merged.machineLocks ?? []).map((l) => ({ ...l, owner: l.owner ? { ...l.owner } : null })),
+  };
   const nextTomb: KantorSyncMeta["tomb"] = {};
   const nextTs: Record<string, number> = {};
   const others: KantorReaction[] = [];

@@ -55,6 +55,25 @@ import {
 } from "./kantor-sync";
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
+import {
+  activeLock,
+  connectionGuide,
+  freshness,
+  linkMachine,
+  lostLinks,
+  machinesContextLine,
+  machinesOf,
+  newReporterToken,
+  releaseAllOf,
+  releaseMachine,
+  reporterInstallText,
+  reportSummary,
+  sanitizeLocks,
+  fmtKb,
+  type GuideMachine,
+  type MachineLock,
+  type MachineReport,
+} from "./machines";
 
 // ======================= Status & data lokal =======================
 type Page =
@@ -77,6 +96,10 @@ interface AccountMeta {
   employee?: boolean;
   memory?: string;
   autoApprove?: { enabled: boolean; read: boolean; write: boolean; run: boolean };
+  /** Akun Muse: punya VM Muse sendiri. undefined = bawaan (aktif untuk Muse). */
+  ownVm?: boolean;
+  /** Sertakan daftar mesin (tanpa alamat/rahasia) saat mengirim tugas dengan ingatan akun. */
+  machineContext?: boolean;
 }
 
 interface HubSettings {
@@ -175,10 +198,28 @@ interface Decision {
   text: string;
 }
 
+type MachineKind = "mi9se" | "laptop" | "other" | "instabox" | "e2b" | "daytona" | "codespaces" | "kaggle" | "colab" | "freestyle" | "server";
+const MACHINE_KINDS: Array<{ id: MachineKind; label: string }> = [
+  { id: "mi9se", label: "Mi 9 SE" },
+  { id: "laptop", label: "Laptop" },
+  { id: "instabox", label: "InstaBox" },
+  { id: "e2b", label: "E2B" },
+  { id: "daytona", label: "Daytona" },
+  { id: "codespaces", label: "GitHub Codespaces" },
+  { id: "kaggle", label: "Kaggle" },
+  { id: "colab", label: "Google Colab" },
+  { id: "freestyle", label: "Freestyle" },
+  { id: "server", label: "Other server" },
+  { id: "other", label: "Other" },
+];
+/** Jenis mesin yang key layanannya disimpan di brankas `cloud.<id>`. */
+const CLOUD_KEY_KINDS = new Set<MachineKind>(["instabox", "e2b", "daytona", "codespaces", "kaggle", "freestyle"]);
+
 interface SavedDevice {
   id: string;
   name: string;
-  kind: "mi9se" | "laptop" | "other";
+  /** Data lama hanya punya mi9se/laptop/other; jenis lain ditambahkan Gelombang F. */
+  kind: MachineKind;
   address: string;
   /** Alamat adb TCP (host:port, mis. 100.x.y.z:5555) untuk tombol Kendalikan. */
   adb?: string;
@@ -231,6 +272,13 @@ let librarySearch = "";
 // Data Kantor ikut bundel sinkron terenkripsi (lihat kantor-sync.ts).
 let kantorMeta: KantorSyncMeta = Object.assign(emptyKantorMeta(), loadJson<Partial<KantorSyncMeta>>("kantorSyncMeta", {}));
 let devices: SavedDevice[] = loadJson("devices", []);
+// Gelombang F: kunci mesin (eksklusif, ikut sinkron), pelapor VM Muse (token di brankas `reporter.<akun>`).
+let machineLocks: MachineLock[] = sanitizeLocks(loadJson("machineLocks", []));
+const machineReporters: Record<string, { id: string; createdAt: number }> = loadJson("machineReporters", {});
+const reporterReports: Record<string, MachineReport> = {};
+let reportsFetchedAt = 0;
+let reportsError = "";
+const machineStats: Record<string, string> = {};
 const lastActive: Record<string, number> = loadJson("lastActive", {});
 const tokenRefreshAt: Record<string, number> = loadJson("tokenRefreshAt", {});
 
@@ -247,6 +295,8 @@ function persist(): void {
   saveJson("roomSummaries", roomSummaries);
   saveJson("decisions", decisions);
   saveJson("devices", devices);
+  saveJson("machineLocks", machineLocks);
+  saveJson("machineReporters", machineReporters);
   saveJson("lastActive", lastActive);
   saveJson("tokenRefreshAt", tokenRefreshAt);
   scheduleKantorSync();
@@ -422,7 +472,10 @@ async function sendTo(acc: AccountKey, text: string): Promise<void> {
 }
 
 function withMemory(acc: AccountKey, text: string, useMemory: boolean): string {
-  const mem = useMemory ? (metas[k(acc)]?.memory ?? "").trim() : "";
+  const m = metas[k(acc)];
+  const parts = [useMemory ? (m?.memory ?? "").trim() : ""];
+  if (useMemory && m?.machineContext) parts.push(machinesContextLine(guideMachinesOf(acc, false)));
+  const mem = parts.filter(Boolean).join("\n");
   return mem ? `${t("Context for you (account memory):")}\n${mem}\n\n${text}` : text;
 }
 
@@ -743,6 +796,7 @@ let snapshotSink: ((s: ManagerSnapshot) => void) | null = null;
 
 function onSnapshot(next: ManagerSnapshot, fromBackendEvent = false): void {
   diffForNotifications(next);
+  releaseMachinesOfVanished(snap, next);
   snap = next;
   if (desktopModes === null && next.platform === "android") void loadDesktopModes();
   if (!fromBackendEvent) snapshotSink?.(next);
@@ -937,6 +991,7 @@ function pageAccounts(): string {
         ${checkbox(`emp-${key}`, Boolean(m.employee), t("Employee mode (this account can receive coded tasks on the Office board)"), `data-meta="employee" data-key="${key}"`)}
         <label class="sx-field"><span>${tHtml("Account memory")}</span><textarea data-meta="memory" data-key="${key}" rows="2" maxlength="4000" placeholder="${tHtml("Facts this account should always know")}">${escapeHtml(m.memory ?? "")}</textarea></label>
         ${desktopControlsHtml(a, key)}
+        ${accountMachinesHtml(a, key)}
         <div class="sx-row">
           <button class="sx-btn" data-act="open-acc" data-key="${key}">${tHtml("Open")}</button>
           <button class="sx-btn" data-act="rename" data-key="${key}">${tHtml("Rename")}</button>
@@ -1000,7 +1055,7 @@ function pageHealth(): string {
        ${wakeStatus ? `<p class="sx-muted">${escapeHtml(wakeStatus)}</p>` : ""}`
     )}
     ${card(
-      t("App CPU / RAM"),
+      t("App CPU / RAM (total for the whole app)"),
       `<p class="sx-muted">${tHtml("All account pages share one browser engine, so usage can only be measured for the whole app. Warm accounts are the ones using memory now.")}</p>
        <div class="sx-row"><button class="sx-btn" data-act="resource">${tHtml("Measure now")}</button></div>
        ${resourceText ? `<p>${escapeHtml(resourceText)}</p>` : ""}
@@ -1582,7 +1637,7 @@ function pageDevices(): string {
       `<p class="sx-muted">${tHtml("Computers signed in to the same cloud sync appear here. Remote control is switched on per computer in Settings > Computer use.")}</p>
        ${hosts
          .map(
-           (h) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(h.deviceName)} <span class="sx-muted">· ${escapeHtml(h.platform)}</span></div>
+           (h) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(h.deviceName)} <span class="sx-muted">· ${escapeHtml(h.platform)}</span> ${holderHtml(`host:${h.deviceId}`)}</div>
              <div class="sx-muted">${h.remoteControlEnabled ? tHtml("Remote control allowed") : tHtml("Remote control off")} · ${tHtml("Last seen")} ${escapeHtml(fmtTime(h.lastSeenMs))}</div></div>`
          )
          .join("") || `<div class="sx-empty">${tHtml("No linked computers yet")}</div>`}`
@@ -1590,11 +1645,12 @@ function pageDevices(): string {
     ${card(
       t("My devices on Tailscale"),
       `<p class="sx-muted">${tHtml("Save the Tailscale address of the Mi 9 SE or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.")}</p>
+       <p class="sx-muted">${tHtml("Machines saved here form the machine pool for accounts (Accounts > Work machines). For a cloud sandbox, pick its type and write the machine name or ID as the address; its key stays in the vault below.")}</p>
        <div class="sx-row">
          <input id="dev-name" class="sx-input" maxlength="40" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
          <input id="dev-addr" class="sx-input" maxlength="120" placeholder="http://100.x.y.z:8080"/>
          <input id="dev-adb" class="sx-input" maxlength="120" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
-         <select id="dev-kind" class="sx-select"><option value="mi9se">Mi 9 SE</option><option value="laptop">${tHtml("Laptop")}</option><option value="other">${tHtml("Other")}</option></select>
+         <select id="dev-kind" class="sx-select">${MACHINE_KINDS.map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
        <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Pairing with a 6-digit code (Wireless debugging) is not supported yet. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
@@ -1602,7 +1658,7 @@ function pageDevices(): string {
        ${deviceStatus["adb-key"] ? `<div class="sx-muted">${escapeHtml(deviceStatus["adb-key"])}</div>` : ""}
        ${devices
          .map(
-           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}</span></div>
+           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))} · ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
              <div class="sx-row"><button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
              ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
          )
@@ -1620,6 +1676,365 @@ function pageDevices(): string {
       `<p class="sx-muted">${tHtml("Opens Colab as its own isolated site with a separate login.")}</p>
        <div class="sx-row"><button class="sx-btn" data-act="open-site" data-name="Colab" data-url="https://colab.research.google.com/" data-hosts="accounts.google.com">${tHtml("Open Colab")}</button></div>`
     )}`;
+}
+
+// ======================= Mesin kerja per akun (Gelombang F) =======================
+interface MachineEntry {
+  ref: string;
+  label: string;
+  kind: MachineKind | "host";
+  kindLabel: string;
+  address: string;
+  device?: SavedDevice;
+}
+
+function isMuseAcc(a: AccountKey): boolean {
+  return a.providerId === "muse";
+}
+
+function hasOwnVm(a: AccountKey): boolean {
+  return isMuseAcc(a) && metas[k(a)]?.ownVm !== false;
+}
+
+function kindLabel(kind: MachineKind | "host"): string {
+  if (kind === "host") return t("Synced PC");
+  return t(MACHINE_KINDS.find((x) => x.id === kind)?.label ?? "Other");
+}
+
+function machinePool(): MachineEntry[] {
+  const out: MachineEntry[] = devices.map((d) => ({
+    ref: `dev:${d.id}`,
+    label: d.name,
+    kind: MACHINE_KINDS.some((x) => x.id === d.kind) ? d.kind : "other",
+    kindLabel: kindLabel(MACHINE_KINDS.some((x) => x.id === d.kind) ? d.kind : "other"),
+    address: d.address,
+    device: d,
+  }));
+  for (const h of snap?.remoteHosts ?? []) {
+    out.push({ ref: `host:${h.deviceId}`, label: h.deviceName, kind: "host", kindLabel: kindLabel("host"), address: "" });
+  }
+  return out;
+}
+
+function machineHow(e: MachineEntry | undefined): string {
+  if (!e) return t("This machine is no longer in Devices on this phone.");
+  if (e.kind === "host") return t("A computer linked by Sinaps Hub sync. It can be controlled only from Sinaps Hub (Settings > Computer use), not from an AI site.");
+  if (e.kind === "colab") return t("A Google Colab notebook in my Google account. Open it from Sinaps Hub; an AI site cannot open it by itself.");
+  if (CLOUD_KEY_KINDS.has(e.kind)) return t("A cloud sandbox on my own {0} account. Using it needs my API key, which I share separately only after confirming.", e.kindLabel);
+  return t("Reach it over Tailscale at the address above (SSH or the service port). I share login details separately.");
+}
+
+function guideMachinesOf(acc: AccountKey, withAddress: boolean): GuideMachine[] {
+  const pool = machinePool();
+  return machinesOf(machineLocks, acc).map((l) => {
+    const e = pool.find((x) => x.ref === l.machineRef);
+    return { label: e?.label ?? l.machineLabel, kindLabel: e?.kindLabel ?? t("Other"), address: withAddress ? (e?.address ?? "") : "", how: machineHow(e) };
+  });
+}
+
+function holderHtml(ref: string): string {
+  const l = activeLock(machineLocks, ref);
+  if (!l) return `<span class="sx-tag ok">${tHtml("Free")}</span>`;
+  return `<span class="sx-tag">${escapeHtml(t("Used by {0}", l.ownerLabel))}</span> <button class="sx-link" data-act="mc-release" data-ref="${escapeHtml(ref)}">${tHtml("Release machine")}</button>`;
+}
+
+/** Akun hilang dari daftar (dihapus di perangkat ini / lewat sinkron akun) → lepas mesinnya. */
+function releaseMachinesOfVanished(prev: ManagerSnapshot | null, next: ManagerSnapshot): void {
+  if (!prev || prev.accounts.length === 0 || next.accounts.length === 0) return;
+  const now = new Set(next.accounts.map((a) => k(a)));
+  for (const a of prev.accounts) if (!now.has(k(a))) forgetAccountMachines(a);
+}
+
+function forgetAccountMachines(acc: AccountKey): void {
+  const key = k(acc);
+  const released = releaseAllOf(machineLocks, acc, Date.now());
+  const rep = machineReporters[key];
+  if (rep) {
+    void revokeReporterOnServer(rep.id).catch(() => undefined);
+    delete machineReporters[key];
+    delete reporterReports[rep.id];
+    if (vaultUnlocked() && vaultGet(`reporter.${key}`)) void vaultSet(`reporter.${key}`, null).catch(() => undefined);
+  }
+  if (released || rep) persist();
+}
+
+function mirrorBase(): string | null {
+  return officeServer.cloudflareUrl.trim() ? officeBase(officeServer.cloudflareUrl, ".workers.dev") : null;
+}
+
+function mirrorAppToken(): string | null {
+  return vaultUnlocked() ? vaultGet(OFFICE_CF_TOKEN) : null;
+}
+
+async function revokeReporterOnServer(id: string): Promise<void> {
+  const base = mirrorBase();
+  const tok = mirrorAppToken();
+  if (!base || !tok) throw new Error(t("Cloudflare mirror or its device token is not set up, so the token could not be revoked on the server."));
+  const res = await officeHttp("POST", `${base}/v1/machines/reporters/revoke`, { authorization: `Bearer ${tok}`, "content-type": "application/json" }, JSON.stringify({ id }));
+  if (res.status !== 200) throw new Error(t("Server answered HTTP {0}", res.status));
+}
+
+async function fetchReports(force: boolean): Promise<void> {
+  if (Object.keys(machineReporters).length === 0) return;
+  if (!force && Date.now() - reportsFetchedAt < 60_000) return;
+  const base = mirrorBase();
+  const tok = mirrorAppToken();
+  reportsFetchedAt = Date.now();
+  if (!base || !tok) {
+    reportsError = vaultUnlocked() ? t("Cloudflare mirror or its device token is not set up.") : t("Unlock the vault to read reporter numbers.");
+    render();
+    return;
+  }
+  try {
+    const res = await officeHttp("GET", `${base}/v1/machines/reports`, { authorization: `Bearer ${tok}` });
+    const body = parseJson(res.body);
+    if (res.status !== 200 || !body || !Array.isArray(body.reports)) throw new Error(t("Server answered HTTP {0}", res.status));
+    for (const id of Object.keys(reporterReports)) delete reporterReports[id];
+    for (const r of body.reports as MachineReport[]) if (r && typeof r.id === "string") reporterReports[r.id] = r;
+    reportsError = "";
+  } catch (e) {
+    reportsError = errText(e);
+  }
+  render();
+}
+
+function reporterHtml(key: string): string {
+  const rep = machineReporters[key];
+  const intro = `<p class="sx-muted">${tHtml("The app cannot read a Muse VM directly. Numbers appear only after this Muse installs the capacity reporter, which sends CPU, RAM and disk every 5 minutes.")}</p>`;
+  if (!rep) {
+    return `${intro}<div class="sx-row"><button class="sx-btn" data-act="rep-create" data-key="${escapeHtml(key)}">${tHtml("Create reporter token")}</button></div>`;
+  }
+  const r = reporterReports[rep.id];
+  const f = freshness(r?.received_at, Date.now());
+  let line: string;
+  if (!r || !f) line = escapeHtml(t("No report yet"));
+  else if (f.stale) line = `<span class="sx-tag bad">${tHtml("Stale")}</span> ${escapeHtml(t("last update {0} minutes ago; these are old numbers, not live", f.minutes))}<br/><span class="sx-muted">${escapeHtml(reportSummary(r))}</span>`;
+  else line = `${escapeHtml(reportSummary(r))}<br/><span class="sx-muted">${escapeHtml(t("last update {0} minutes ago", f.minutes))}</span>`;
+  return `${intro}<div class="sx-mc-stat">${line}</div>
+    ${reportsError ? `<div class="sx-muted">${escapeHtml(reportsError)}</div>` : ""}
+    <div class="sx-row">
+      <button class="sx-btn" data-act="rep-refresh" data-key="${escapeHtml(key)}">${tHtml("Refresh numbers")}</button>
+      <button class="sx-btn" data-act="rep-copy" data-key="${escapeHtml(key)}">${tHtml("Copy reporter command")}</button>
+      <button class="sx-btn sx-danger" data-act="rep-revoke" data-key="${escapeHtml(key)}">${tHtml("Revoke reporter token")}</button>
+    </div>`;
+}
+
+function accountMachinesHtml(a: AccountRecord, key: string): string {
+  const pool = machinePool();
+  const mine = machinesOf(machineLocks, a);
+  const muse = isMuseAcc(a);
+  const own = hasOwnVm(a);
+  const head = muse
+    ? `${checkbox(`ownvm-${key}`, own, t("This account has its own Muse VM"), `data-meta="ownVm" data-key="${key}"`)}
+       ${own ? `<div><span class="sx-tag ok">${tHtml("Own Muse VM")}</span></div>${reporterHtml(k(a))}` : ""}`
+    : "";
+  const list = mine
+    .map((l) => {
+      const e = pool.find((x) => x.ref === l.machineRef);
+      const cloudKey = e && e.kind !== "host" && CLOUD_KEY_KINDS.has(e.kind);
+      return `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(e?.label ?? l.machineLabel)} <span class="sx-muted">· ${escapeHtml(e?.kindLabel ?? t("not on this phone"))}</span></div>
+        ${machineStats[l.machineRef] ? `<div class="sx-mc-stat">${escapeHtml(machineStats[l.machineRef])}</div>` : ""}
+        <div class="sx-row">
+          <button class="sx-btn" data-act="mc-measure" data-ref="${escapeHtml(l.machineRef)}">${tHtml("Measure")}</button>
+          ${cloudKey ? `<button class="sx-btn" data-act="mc-key-copy" data-ref="${escapeHtml(l.machineRef)}" data-key="${key}">${tHtml("Copy service key")}</button>` : ""}
+          <button class="sx-btn sx-warn" data-act="mc-release" data-ref="${escapeHtml(l.machineRef)}">${tHtml("Release machine")}</button>
+        </div></div>`;
+    })
+    .join("");
+  const empty = !mine.length && !own ? `<p class="sx-muted">${tHtml("No machine yet")}</p>` : "";
+  const options = pool
+    .filter((e) => ownerKeyOf(e.ref) !== k(a))
+    .map((e) => {
+      const l = activeLock(machineLocks, e.ref);
+      return l
+        ? `<option value="${escapeHtml(e.ref)}" disabled>${escapeHtml(`${e.label} (${e.kindLabel}) — ${t("Used by {0}", l.ownerLabel)}`)}</option>`
+        : `<option value="${escapeHtml(e.ref)}">${escapeHtml(`${e.label} (${e.kindLabel})`)}</option>`;
+    })
+    .join("");
+  const picker = `<div class="sx-row">
+      ${options ? `<select class="sx-select" data-mc-select="1">${options}</select><button class="sx-btn" data-act="mc-link" data-key="${key}">${tHtml("Link")}</button>` : `<span class="sx-muted">${tHtml("No machines in Devices yet.")}</span>`}
+      <button class="sx-btn" data-page="devices">${tHtml("Add new machine")}</button>
+    </div>
+    <p class="sx-muted">${tHtml("One machine belongs to one account at a time. Release it here before another account can pick it.")}</p>`;
+  const share = mine.length
+    ? `${checkbox(`mcctx-${key}`, Boolean(meta(a).machineContext), t("Include the machine list (names only) when sending tasks with account memory"), `data-meta="machineContext" data-key="${key}"`)}
+       <div class="sx-row">
+         <button class="sx-btn" data-act="mc-guide-copy" data-key="${key}">${tHtml("Copy connection guide")}</button>
+         <button class="sx-btn" data-act="mc-guide-send" data-key="${key}">${tHtml("Send guide to this account")}</button>
+       </div>
+       <p class="sx-muted">${tHtml("The guide has no keys or passwords. Keys stay in the vault; the app never sends them to AI sites by itself.")}</p>`
+    : "";
+  return `<details class="sx-mc" open><summary>${tHtml("Work machines")}</summary>${head}${empty}${list}${picker}${share}</details>`;
+}
+
+function ownerKeyOf(ref: string): string {
+  const l = activeLock(machineLocks, ref);
+  return l?.owner ? k(l.owner) : "";
+}
+
+async function copyText(text: string, done: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    setFlash(done);
+  } catch (e) {
+    setFlash(`${t("Could not copy to the clipboard")}: ${errText(e)}`);
+  }
+}
+
+function fmtDeviceStats(st: { memTotalKb: number | null; memAvailableKb: number | null; load1: number | null; cores: number | null; diskTotalKb: number | null; diskUsedKb: number | null; diskAvailableKb: number | null }): string {
+  const used = st.memTotalKb !== null && st.memAvailableKb !== null ? st.memTotalKb - st.memAvailableKb : null;
+  return `${t("Whole device")}: ${t("CPU")} ${st.cores ?? "—"} ${t("cores")}${st.load1 !== null ? `, load ${st.load1}` : ""} · ${t("RAM")} ${fmtKb(used)} / ${fmtKb(st.memTotalKb)} (${t("free {0}", fmtKb(st.memAvailableKb))}) · ${t("Disk")} ${fmtKb(st.diskUsedKb)} / ${fmtKb(st.diskTotalKb)} (${t("free {0}", fmtKb(st.diskAvailableKb))}) · ${new Date().toLocaleTimeString()}`;
+}
+
+async function measureMachine(ref: string): Promise<void> {
+  const e = machinePool().find((x) => x.ref === ref);
+  if (!e) {
+    machineStats[ref] = t("Not available: this machine is not in Devices on this phone.");
+    return render();
+  }
+  if (e.kind === "host") {
+    machineStats[ref] = t("Not available: the app cannot read another computer's CPU/RAM yet.");
+    return render();
+  }
+  const d = e.device;
+  if (!d?.adb) {
+    machineStats[ref] = CLOUD_KEY_KINDS.has(e.kind as MachineKind) || e.kind === "colab"
+      ? t("Not available: measuring {0} needs its own API, which is not built yet.", e.kindLabel)
+      : t("Not available: set an ADB address for this device in Devices to measure it.");
+    return render();
+  }
+  if (!d.adbConfirmed) {
+    if (!window.confirm(t("Measure {0} over ADB? The app connects to it the same way as Control. The first time, the device asks you to allow this app's ADB key.", d.name))) return;
+    if (!(await askPin(t("Connecting to a device")))) return;
+    d.adbConfirmed = true;
+    persist();
+  }
+  machineStats[ref] = t("Measuring…");
+  render();
+  type Stats = Parameters<typeof fmtDeviceStats>[0];
+  try {
+    let st: Stats;
+    try {
+      st = await invoke<Stats>("sinaps_adb_stats", { address: d.adb });
+    } catch (err) {
+      if (!errText(err).startsWith("ADB_NOT_CONNECTED")) throw err;
+      await invoke("sinaps_adb_connect", { address: d.adb });
+      st = await invoke<Stats>("sinaps_adb_stats", { address: d.adb });
+    }
+    machineStats[ref] = fmtDeviceStats(st);
+  } catch (err) {
+    machineStats[ref] = `${t("Not available")}: ${adbErrorText(err, d.adb)}`;
+  }
+  render();
+}
+
+async function onMachineAction(act: string, btn: HTMLElement, key: string): Promise<void> {
+  const ref = btn.dataset.ref ?? "";
+  const acc = key ? findAcc(key) : undefined;
+  switch (act) {
+    case "mc-link": {
+      if (!acc) return;
+      const sel = btn.closest(".sx-row")?.querySelector<HTMLSelectElement>("select[data-mc-select]");
+      const e = machinePool().find((x) => x.ref === sel?.value);
+      if (!e) return;
+      const r = linkMachine(machineLocks, e.ref, e.label, acc, accLabel(acc), Date.now());
+      if (!r.ok) return setFlash(t("{0} is used by {1}. Release it there first.", e.label, r.holderLabel));
+      persist();
+      setFlash(t("{0} linked to {1}", e.label, accLabel(acc)));
+      return;
+    }
+    case "mc-release": {
+      const l = activeLock(machineLocks, ref);
+      if (!l) return;
+      if (!window.confirm(t("Release {0} from {1}? Another account can then pick it.", l.machineLabel || ref, l.ownerLabel))) return;
+      releaseMachine(machineLocks, ref, Date.now());
+      persist();
+      render();
+      return;
+    }
+    case "mc-measure":
+      await measureMachine(ref);
+      return;
+    case "mc-guide-copy":
+    case "mc-guide-send": {
+      if (!acc) return;
+      const text = connectionGuide(accLabel(acc), guideMachinesOf(acc, true));
+      if (act === "mc-guide-copy") {
+        if (!window.confirm(`${t("Copy this text? It has no keys or passwords.")}\n\n${text}`)) return;
+        await copyText(text, t("Connection guide copied"));
+        return;
+      }
+      if (!window.confirm(`${t("Send this text to {0}? It has no keys or passwords.", accLabel(acc))}\n\n${text}`)) return;
+      await guard("send", async () => {
+        await sendTo(acc, text);
+        flash = t("Sent to {0}", accLabel(acc));
+      });
+      return;
+    }
+    case "mc-key-copy": {
+      const e = machinePool().find((x) => x.ref === ref);
+      if (!e || e.kind === "host" || !CLOUD_KEY_KINDS.has(e.kind)) return;
+      if (!vaultUnlocked()) return setFlash(t("Unlock the vault first"));
+      const secret = vaultGet(`cloud.${e.kind}`);
+      if (!secret) return setFlash(t("No {0} key in the vault yet. Add it in Devices.", e.kindLabel));
+      if (!window.confirm(t("Copy the {0} key to the clipboard? Paste it only where you trust. The app never sends keys to AI sites by itself.", e.kindLabel))) return;
+      if (!(await askPin(t("Copying a service key")))) return;
+      await copyText(secret, t("Key copied. Clear the clipboard after use."));
+      return;
+    }
+    case "rep-create": {
+      if (!acc) return;
+      const base = mirrorBase();
+      if (!base) return setFlash(t("Set up the Cloudflare mirror first (Office > Server & safeguards)."));
+      if (!vaultUnlocked()) return setFlash(t("Unlock the vault first"));
+      const appTok = mirrorAppToken();
+      if (!appTok) return setFlash(t("Cloudflare mirror: device token not saved in the vault"));
+      await guard("reporter", async () => {
+        const { token, hash } = await newReporterToken();
+        const res = await officeHttp("POST", `${base}/v1/machines/reporters`, { authorization: `Bearer ${appTok}`, "content-type": "application/json" }, JSON.stringify({ label: accLabel(acc).slice(0, 60), token_hash: hash }));
+        const body = parseJson(res.body);
+        if (res.status !== 200 || !body || typeof body.id !== "string") {
+          throw new Error(res.status === 404 ? t("The mirror Worker is older than 1.1.0; paste the new worker.js first.") : t("Server answered HTTP {0}", res.status));
+        }
+        await vaultSet(`reporter.${key}`, token);
+        machineReporters[key] = { id: body.id, createdAt: Date.now() };
+        persist();
+        flash = t("Reporter token created and saved in the vault. Next: Copy reporter command.");
+      });
+      return;
+    }
+    case "rep-copy": {
+      const rep = machineReporters[key];
+      const base = mirrorBase();
+      if (!rep || !base) return;
+      if (!vaultUnlocked()) return setFlash(t("Unlock the vault first"));
+      const token = vaultGet(`reporter.${key}`);
+      if (!token) return setFlash(t("The reporter token is not in this phone's vault. Revoke it and create a new one."));
+      if (!window.confirm(t("Copy the reporter command? It contains this account's reporter token. Paste it yourself into this Muse account's chat; the app does not send it anywhere."))) return;
+      if (!(await askPin(t("Copying a reporter token")))) return;
+      await copyText(reporterInstallText(`${base}/v1/machines/report`, token), t("Reporter command copied. Paste it into the Muse chat."));
+      return;
+    }
+    case "rep-revoke": {
+      const rep = machineReporters[key];
+      if (!rep) return;
+      if (!window.confirm(t("Revoke this reporter token? The script on the Muse VM stops sending."))) return;
+      try {
+        await revokeReporterOnServer(rep.id);
+      } catch (e) {
+        if (!window.confirm(`${errText(e)}\n${t("Forget the token on this phone anyway? It stays valid on the server until revoked there.")}`)) return;
+      }
+      delete machineReporters[key];
+      delete reporterReports[rep.id];
+      if (vaultUnlocked()) await vaultSet(`reporter.${key}`, null).catch(() => undefined);
+      persist();
+      setFlash(t("Reporter token revoked"));
+      return;
+    }
+    case "rep-refresh":
+      await fetchReports(true);
+      return;
+  }
 }
 
 function pageSecurity(): string {
@@ -1956,6 +2371,7 @@ async function onClick(ev: Event): Promise<void> {
   const pageBtn = target.closest<HTMLElement>("[data-page]");
   if (pageBtn) {
     page = pageBtn.dataset.page as Page;
+    if (page === "accounts") void fetchReports(false);
     if (page === "notify") {
       notifications.forEach((n) => (n.read = true));
       saveJson("notifications", notifications);
@@ -1982,6 +2398,10 @@ async function onClick(ev: Event): Promise<void> {
   const act = btn.dataset.act ?? "";
   const key = btn.dataset.key ?? "";
   const id = btn.dataset.id ?? "";
+  if (act.startsWith("mc-") || act.startsWith("rep-")) {
+    await onMachineAction(act, btn, key);
+    return;
+  }
   switch (act) {
     case "close":
       close();
@@ -2045,7 +2465,10 @@ async function onClick(ev: Event): Promise<void> {
     case "remove-acc":
       if (!window.confirm(t("Delete this account from the app?"))) return;
       if (!(await askPin(t("Deleting an account")))) return;
-      await guard("remove", async () => applySnapshot(await invoke("remove_account", { ...accFromKey(key) })));
+      await guard("remove", async () => {
+        applySnapshot(await invoke("remove_account", { ...accFromKey(key) }));
+        forgetAccountMachines(accFromKey(key));
+      });
       void loadVaultStatus();
       return;
     case "avatar": {
@@ -2725,11 +3148,16 @@ async function onClick(ev: Event): Promise<void> {
         deviceStatus["adb-key"] = t("ADB key deleted");
       });
       return;
-    case "dev-del":
-      devices = devices.filter((d) => d.id !== id);
+    case "dev-del": {
+      const d = devices.find((x) => x.id === id);
+      const holder = activeLock(machineLocks, `dev:${id}`);
+      if (holder && !window.confirm(t("{0} is used by {1}. Delete it and release it from that account?", d?.name ?? id, holder.ownerLabel))) return;
+      releaseMachine(machineLocks, `dev:${id}`, Date.now());
+      devices = devices.filter((x) => x.id !== id);
       persist();
       render();
       return;
+    }
     case "dev-check": {
       const d = devices.find((x) => x.id === id);
       if (!d) return;
@@ -2802,6 +3230,13 @@ async function onChange(ev: Event): Promise<void> {
     if (el.dataset.meta === "role") m.role = el.value.trim().slice(0, 40) || undefined;
     if (el.dataset.meta === "memory") m.memory = el.value.slice(0, 4000) || undefined;
     if (el.dataset.meta === "employee") m.employee = el.checked;
+    if (el.dataset.meta === "ownVm") {
+      m.ownVm = el.checked;
+      persist();
+      render();
+      return;
+    }
+    if (el.dataset.meta === "machineContext") m.machineContext = el.checked;
     persist();
     return;
   }
@@ -3282,7 +3717,7 @@ function roomOfMessage(messageId: string): string {
 }
 
 function kantorLocalState() {
-  return { reactions, library, decisions, roomSummaries, tasks };
+  return { reactions, library, decisions, roomSummaries, tasks, machineLocks };
 }
 
 let kantorTimer: number | null = null;
@@ -3320,6 +3755,13 @@ async function runKantorSync(): Promise<void> {
     for (const key of Object.keys(roomSummaries)) delete roomSummaries[key];
     Object.assign(roomSummaries, next.roomSummaries);
     tasks = next.tasks as TaskItem[];
+    const lost = lostLinks(machineLocks, sanitizeLocks(next.machineLocks));
+    machineLocks = sanitizeLocks(next.machineLocks);
+    for (const x of lost) {
+      const body = t("{0} was linked to {1} first on another device, so the link to {2} on this device was cancelled.", x.machineLabel, x.winnerLabel, x.lostOwnerLabel);
+      pushNotify({ kind: "machine", title: t("Machine link cancelled"), body });
+      flash = body;
+    }
     kantorMeta.lastSyncAt = Date.now();
     kantorMeta.lastError = undefined;
     saveJson("kantorSyncMeta", kantorMeta);
@@ -3329,6 +3771,8 @@ async function runKantorSync(): Promise<void> {
       saveJson("decisions", decisions);
       saveJson("roomSummaries", roomSummaries);
       saveJson("tasks", tasks);
+      saveJson("machineLocks", machineLocks);
+      if (open && (page === "accounts" || page === "devices") && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea, #sinaps-hub select")) render();
       if (open && page === "office" && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea")) render();
     }
   } catch (err) {

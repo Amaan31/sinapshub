@@ -1,7 +1,7 @@
 // Logika murni Worker cermin Kantor (tanpa binding Cloudflare) supaya bisa diuji dengan `node --test`.
 
 export const SERVICE = "sinaps-kantor-mirror";
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 
 // Batas Workers Free / D1 Free (developers.cloudflare.com, dicek 11 Des 2026). Bisa ditimpa lewat [vars].
 export const DEFAULT_LIMITS = Object.freeze({
@@ -310,4 +310,63 @@ export function bearer(request) {
   if (!h.toLowerCase().startsWith("bearer ")) return null;
   const tok = h.slice(7).trim();
   return tok.length >= 16 && tok.length <= 512 ? tok : null;
+}
+
+// ---------------------------------------------------------------- pelapor kapasitas mesin
+
+export const REPORT_MIN_INTERVAL_MS = 60_000; // laporan lebih rapat dari ini ditolak (too_soon)
+export const REPORTERS_PER_OWNER = 20;
+const KB_MAX = 2 ** 50; // ~1 EiB dalam kB: batas wajar, menolak angka ngawur
+const REPORT_INT_FIELDS = ["mem_total_kb", "mem_used_kb", "mem_avail_kb", "disk_total_kb", "disk_used_kb", "disk_avail_kb"];
+
+function numIn(v, min, max, integer) {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) return undefined;
+  return integer ? Math.round(v) : Math.round(v * 100) / 100;
+}
+
+// Ambil HANYA angka kapasitas dari body laporan; field lain diabaikan (tidak pernah disimpan).
+// Kembalikan null kalau ada angka yang tidak masuk akal.
+export function sanitizeMachineReport(body, nowMs = Date.now()) {
+  if (!body || typeof body !== "object") return null;
+  const at = normalizeTs(body.reported_at);
+  if (!at) return null;
+  const atMs = Date.parse(at);
+  // Jam VM boleh meleset, tapi tidak lebih dari 1 hari ke depan.
+  if (!Number.isFinite(atMs) || atMs > nowMs + 86_400_000) return null;
+  const out = { reported_at: at };
+  const cpu = numIn(body.cpu_count, 1, 4096, true);
+  const quota = numIn(body.cpu_quota, 0.01, 4096, false);
+  const loads = ["load1", "load5", "load15"].map((f) => numIn(body[f], 0, 100_000, false));
+  if (cpu === undefined || quota === undefined || loads.includes(undefined)) return null;
+  out.cpu_count = cpu;
+  out.cpu_quota = quota;
+  [out.load1, out.load5, out.load15] = loads;
+  for (const f of REPORT_INT_FIELDS) {
+    const v = numIn(body[f], 0, KB_MAX, true);
+    if (v === undefined) return null;
+    out[f] = v;
+  }
+  if (out.mem_total_kb !== null && out.mem_avail_kb !== null && out.mem_avail_kb > out.mem_total_kb) return null;
+  if (out.disk_total_kb !== null && out.disk_avail_kb !== null && out.disk_avail_kb > out.disk_total_kb) return null;
+  if (out.mem_total_kb === null && out.disk_total_kb === null && out.cpu_count === null) return null;
+  return out;
+}
+
+export const MACHINE_REPORT_COLUMNS = Object.freeze([
+  "cpu_count", "cpu_quota", "load1", "load5", "load15", ...REPORT_INT_FIELDS,
+]);
+
+export function isSha256Hex(v) {
+  return typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+}
+
+export function isReporterId(v) {
+  return typeof v === "string" && /^[0-9a-f]{32}$/.test(v);
+}
+
+export function newReporterId() {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 }

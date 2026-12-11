@@ -171,3 +171,27 @@ test("RateLimiter per menit", () => {
 test("reset pemakaian 00:00 UTC", () => {
   assert.equal(new Date(nextResetMs(Date.UTC(2026, 11, 11, 23, 59))).toISOString(), "2026-12-12T00:00:00.000Z");
 });
+
+test("pelapor: query daftar laporan & auth memakai indeks (tanpa SCAN penuh)", async () => {
+  const { MACHINE_REPORT_COLUMNS } = await import("../src/logic.js");
+  const d = db();
+  const plan = (sql, ...p) => d.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...p).map((r) => r.detail).join(" | ");
+  const cols = MACHINE_REPORT_COLUMNS.map((c) => `m.${c}`).join(", ");
+  const list = plan(`SELECT r.id, r.label, ${cols} FROM machine_reporters r LEFT JOIN machine_reports m ON m.reporter_id = r.id WHERE r.owner_user = ? AND r.revoked_at IS NULL ORDER BY r.id LIMIT 50`, "u");
+  assert.doesNotMatch(list, /SCAN r\b|SCAN machine_reporters|TEMP B-TREE/, list);
+  const auth = plan("SELECT id, owner_user FROM machine_reporters WHERE token_hash = ? AND revoked_at IS NULL", "h");
+  assert.doesNotMatch(auth, /SCAN/, auth);
+});
+
+test("pelapor: sanitizeMachineReport hanya menyimpan angka kapasitas", async () => {
+  const { sanitizeMachineReport } = await import("../src/logic.js");
+  const now = Date.parse("2026-12-11T06:00:00Z");
+  const ok = sanitizeMachineReport({ reported_at: "2026-12-11T05:59:00Z", cpu_count: 4, cpu_quota: null, load1: 1.234, mem_total_kb: 100, mem_avail_kb: 50, mem_used_kb: 50, disk_total_kb: null, hostname: "x" }, now);
+  assert.equal(ok.load1, 1.23);
+  assert.equal(ok.cpu_quota, null);
+  assert.equal("hostname" in ok, false);
+  assert.equal(sanitizeMachineReport({ reported_at: "kemarin", cpu_count: 4 }, now), null);
+  assert.equal(sanitizeMachineReport({ reported_at: "2026-12-11T05:59:00Z", cpu_count: -1 }, now), null);
+  assert.equal(sanitizeMachineReport({ reported_at: "2026-12-11T05:59:00Z", cpu_count: "4" }, now), null);
+  assert.equal(sanitizeMachineReport({ reported_at: "2026-12-11T05:59:00Z" }, now), null);
+});

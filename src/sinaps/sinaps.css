@@ -795,3 +795,24 @@ html.sx-open body {
   flex: 1;
   min-width: 140px;
 }
+/* Gelombang F: mesin kerja per akun */
+.sx-mc {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #1a2647);
+  border-radius: 10px;
+  min-width: 0;
+}
+.sx-mc > summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.sx-mc-stat {
+  margin: 4px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.sx-mc select option:disabled {
+  color: var(--text-sub, #93a3c8);
+}

@@ -20494,6 +20494,8 @@ impl SessionManager {
       .build_sync_bundle_payload(app, include_proxy, account_keys.as_deref())
       .await?;
     let account_count = payload.accounts.len();
+    // Gelombang F: kata sandi ekspor selalu baru → minimal 8 karakter.
+    crate::sync_bundle::validate_new_sync_passphrase(&passphrase)?;
     let bundle_json = crate::sync_bundle::encrypt_sync_bundle(&payload, &passphrase)?;
     let filename = format!("account-manager-sync-{}.maam", now_ms() / 1000);
 
@@ -20557,8 +20559,8 @@ impl SessionManager {
     let _ = self.stop_lan_sync_share(app).await;
 
     let pass = match passphrase.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-      Some(p) => crate::sync_bundle::validate_sync_passphrase(p)?,
-      None => crate::sync_bundle::generate_lan_pin(),
+      Some(p) => crate::sync_bundle::validate_new_sync_passphrase(p)?,
+      None => crate::sync_bundle::generate_lan_passcode(),
     };
 
     let (payload, cookie_account_count) = self
@@ -20768,7 +20770,11 @@ impl SessionManager {
     account_keys: Option<Vec<String>>,
   ) -> Result<crate::sync_bundle::CloudSyncPushResult, String> {
     crate::sync_bundle::validate_cloud_sync_request_config(&cfg, false)?;
-    let _ = crate::sync_bundle::validate_sync_passphrase(&passphrase)?;
+    {
+      // Gelombang F: kata sandi yang diganti (beda dari yang tersimpan) wajib minimal 8 karakter.
+      let stored = self.inner.lock().await.store.settings.webdav.sync_passphrase.clone();
+      crate::sync_bundle::validate_sync_passphrase_against(&passphrase, &stored)?;
+    }
     let _guard = self.webdav_sync_lock.lock().await;
     if cfg.provider == CloudSyncProvider::SelfHosted {
       self
@@ -20848,7 +20854,8 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     if auto_sync_enabled {
       crate::sync_bundle::validate_cloud_sync_request_config(&cfg, false)?;
-      let _ = crate::sync_bundle::validate_sync_passphrase(sync_passphrase)?;
+      let stored = self.inner.lock().await.store.settings.webdav.sync_passphrase.clone();
+      crate::sync_bundle::validate_sync_passphrase_against(sync_passphrase, &stored)?;
     }
     let clean_file = crate::sync_bundle::normalize_cloud_filename(cfg.filename.as_deref());
     let clean_slot = crate::sync_bundle::normalize_cloud_slot_id(&cfg.slot_id)
@@ -22508,7 +22515,13 @@ impl SessionManager {
     is_register: bool,
     sync_realtime_enabled: bool,
   ) -> Result<ManagerSnapshot, String> {
-    let _ = crate::sync_bundle::validate_sync_passphrase(&sync_passphrase)?;
+    if is_register {
+      // Akun server sendiri baru → kata sandi sinkron baru (min. 8). Masuk ke akun lama tetap
+      // menerima kata sandi lama supaya data yang sudah ada bisa dibuka.
+      crate::sync_bundle::validate_new_sync_passphrase(&sync_passphrase)?;
+    } else {
+      let _ = crate::sync_bundle::validate_sync_passphrase(&sync_passphrase)?;
+    }
     let local_dev_id = {
       let mut locked = self.inner.lock().await;
       let prev = locked.store.settings.webdav.sync_device_id.clone();

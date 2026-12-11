@@ -355,6 +355,7 @@ export const BACKEND_GEN_EXACT: ReadonlyArray<readonly [string, string, string]>
   ["可用积分", "Available credits", "Kredit tersedia"],
   ["同步口令不正确，请核对后重试", "Wrong sync passphrase. Check and try again.", "Kata sandi sinkron salah. Cek lalu coba lagi."],
   ["同步口令至少需要 4 个字符", "Sync passphrase needs at least 4 characters", "Kata sandi sinkron minimal 4 karakter"],
+  ["新同步口令至少需要 8 个字符", "New sync passphrase needs at least 8 characters", "Kata sandi sinkron baru minimal 8 karakter"],
   ["同步口令错误或备份文件已损坏", "Wrong sync passphrase or the backup file is corrupted", "Kata sandi sinkron salah atau file cadangan rusak"],
   ["同步口令长度不能超过 256 字节", "Sync passphrase can't be longer than 256 bytes", "Kata sandi sinkron maksimal 256 byte"],
   ["同步响应为空", "Sync response is empty", "Respons sinkron kosong"],

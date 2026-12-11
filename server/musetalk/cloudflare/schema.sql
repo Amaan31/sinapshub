@@ -216,3 +216,36 @@ CREATE TABLE IF NOT EXISTS sync_state (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- Pelapor kapasitas mesin (Gelombang F): skrip kecil di VM Muse mengirim angka CPU/RAM/disk.
+-- Token pelapor dibuat APP; server hanya menerima & menyimpan SHA-256-nya. Token ini hanya bisa
+-- menulis laporan mesinnya sendiri (tidak bisa baca apa pun). Dicabut = revoked_at diisi.
+CREATE TABLE IF NOT EXISTS machine_reporters (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  owner_user TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS machine_reporters_owner_idx ON machine_reporters (owner_user, id);
+
+-- Hanya laporan TERAKHIR per pelapor (satu baris, ditimpa) supaya tulisan D1 tetap kecil:
+-- tiap 5 menit = 288 tulis/hari per mesin. Hanya angka kapasitas; tidak ada isi file/chat/proses.
+CREATE TABLE IF NOT EXISTS machine_reports (
+  reporter_id TEXT PRIMARY KEY,
+  owner_user TEXT NOT NULL,
+  reported_at TEXT NOT NULL,   -- jam menurut VM
+  received_at TEXT NOT NULL,   -- jam server (dipakai app untuk "terakhir update")
+  cpu_count INTEGER,           -- inti yang terlihat proses (affinity)
+  cpu_quota REAL,              -- kuota cgroup dalam inti (NULL = tanpa batas / tidak terbaca)
+  load1 REAL,
+  load5 REAL,
+  load15 REAL,
+  mem_total_kb INTEGER,
+  mem_used_kb INTEGER,
+  mem_avail_kb INTEGER,
+  disk_total_kb INTEGER,
+  disk_used_kb INTEGER,
+  disk_avail_kb INTEGER
+);

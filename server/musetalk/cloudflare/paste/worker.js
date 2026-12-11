@@ -2,7 +2,7 @@
 // Logika murni Worker cermin Kantor (tanpa binding Cloudflare) supaya bisa diuji dengan `node --test`.
 
 export const SERVICE = "sinaps-kantor-mirror";
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 
 // Batas Workers Free / D1 Free (developers.cloudflare.com, dicek 11 Des 2026). Bisa ditimpa lewat [vars].
 export const DEFAULT_LIMITS = Object.freeze({
@@ -313,6 +313,65 @@ export function bearer(request) {
   return tok.length >= 16 && tok.length <= 512 ? tok : null;
 }
 
+// ---------------------------------------------------------------- pelapor kapasitas mesin
+
+export const REPORT_MIN_INTERVAL_MS = 60_000; // laporan lebih rapat dari ini ditolak (too_soon)
+export const REPORTERS_PER_OWNER = 20;
+const KB_MAX = 2 ** 50; // ~1 EiB dalam kB: batas wajar, menolak angka ngawur
+const REPORT_INT_FIELDS = ["mem_total_kb", "mem_used_kb", "mem_avail_kb", "disk_total_kb", "disk_used_kb", "disk_avail_kb"];
+
+function numIn(v, min, max, integer) {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) return undefined;
+  return integer ? Math.round(v) : Math.round(v * 100) / 100;
+}
+
+// Ambil HANYA angka kapasitas dari body laporan; field lain diabaikan (tidak pernah disimpan).
+// Kembalikan null kalau ada angka yang tidak masuk akal.
+export function sanitizeMachineReport(body, nowMs = Date.now()) {
+  if (!body || typeof body !== "object") return null;
+  const at = normalizeTs(body.reported_at);
+  if (!at) return null;
+  const atMs = Date.parse(at);
+  // Jam VM boleh meleset, tapi tidak lebih dari 1 hari ke depan.
+  if (!Number.isFinite(atMs) || atMs > nowMs + 86_400_000) return null;
+  const out = { reported_at: at };
+  const cpu = numIn(body.cpu_count, 1, 4096, true);
+  const quota = numIn(body.cpu_quota, 0.01, 4096, false);
+  const loads = ["load1", "load5", "load15"].map((f) => numIn(body[f], 0, 100_000, false));
+  if (cpu === undefined || quota === undefined || loads.includes(undefined)) return null;
+  out.cpu_count = cpu;
+  out.cpu_quota = quota;
+  [out.load1, out.load5, out.load15] = loads;
+  for (const f of REPORT_INT_FIELDS) {
+    const v = numIn(body[f], 0, KB_MAX, true);
+    if (v === undefined) return null;
+    out[f] = v;
+  }
+  if (out.mem_total_kb !== null && out.mem_avail_kb !== null && out.mem_avail_kb > out.mem_total_kb) return null;
+  if (out.disk_total_kb !== null && out.disk_avail_kb !== null && out.disk_avail_kb > out.disk_total_kb) return null;
+  if (out.mem_total_kb === null && out.disk_total_kb === null && out.cpu_count === null) return null;
+  return out;
+}
+
+export const MACHINE_REPORT_COLUMNS = Object.freeze([
+  "cpu_count", "cpu_quota", "load1", "load5", "load15", ...REPORT_INT_FIELDS,
+]);
+
+export function isSha256Hex(v) {
+  return typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+}
+
+export function isReporterId(v) {
+  return typeof v === "string" && /^[0-9a-f]{32}$/.test(v);
+}
+
+export function newReporterId() {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
 // Worker cermin Kantor Sinaps Hub (Cloudflare Workers + D1, akun Cloudflare terpisah).
 // Supabase = sumber utama. Worker ini: cermin baca keyset, terima cermin dari app, rem pemakaian,
 // cron (ping Supabase anti-pause, rekonsiliasi keyset, ringkasan pemakaian harian), ekspor untuk backup Drive.
@@ -335,9 +394,12 @@ const state = {
   flushedAt: 0,
   auth: new Map(),
   members: new Map(),
+  reporters: new Map(),
 };
 const perToken = new RateLimiter(120);
 const perIp = new RateLimiter(10);
+const perReporter = new RateLimiter(3); // per menit per isolate; batas utama = REPORT_MIN_INTERVAL_MS di D1
+const REPORT_BODY_MAX = 4096;
 
 function json(data, status = 200, extra = {}) {
   return new Response(JSON.stringify(data), {
@@ -626,6 +688,90 @@ async function handleExport(env, url) {
   return json({ ok: true, table, rows, next: rows.length === limit ? formatUpdatedCursor(rows[rows.length - 1]) : null });
 }
 
+// ---------------------------------------------------------------- pelapor kapasitas mesin
+
+async function authReporter(request, env) {
+  const tok = bearer(request);
+  if (!tok) return null;
+  const hash = await sha256Hex(tok);
+  const hit = state.reporters.get(hash);
+  if (hit && Date.now() - hit.at < AUTH_CACHE_MS) return hit.value;
+  const res = track(await env.DB.prepare("SELECT id, owner_user FROM machine_reporters WHERE token_hash = ? AND revoked_at IS NULL").bind(hash).all());
+  const row = res.results && res.results[0];
+  const value = row ? { id: row.id, owner: row.owner_user } : null;
+  state.reporters.set(hash, { at: Date.now(), value });
+  if (state.reporters.size > 2000) state.reporters.clear();
+  return value;
+}
+
+async function handleMachineReport(request, env, b) {
+  const len = Number(request.headers.get("content-length") || "0");
+  if (len > REPORT_BODY_MAX) return err(413, "too_large", "Laporan terlalu besar.");
+  const rep = await authReporter(request, env);
+  if (!rep) return err(401, "unauthorized", "Token pelapor tidak ada atau sudah dicabut.");
+  if (!perReporter.hit(rep.id)) return err(429, "too_soon", "Laporan terlalu rapat. Kirim paling sering tiap 1 menit.", { retryAfterSec: 60 });
+  if (!allowedInMode(b.mode, "write")) return brakeResponse(b);
+  const text = await request.text();
+  if (text.length > REPORT_BODY_MAX) return err(413, "too_large", "Laporan terlalu besar.");
+  let raw;
+  try {
+    raw = JSON.parse(text || "{}");
+  } catch {
+    return err(400, "bad_json", "Body tidak valid.");
+  }
+  const now = Date.now();
+  const clean = sanitizeMachineReport(raw, now);
+  if (!clean) return err(400, "bad_report", "Angka laporan tidak valid.");
+  const receivedAt = normalizeTs(new Date(now).toISOString());
+  const minPrev = normalizeTs(new Date(now - REPORT_MIN_INTERVAL_MS + 2_000).toISOString());
+  const cols = ["reporter_id", "owner_user", "reported_at", "received_at", ...MACHINE_REPORT_COLUMNS];
+  const sets = cols.slice(2).map((c) => `${c} = excluded.${c}`).join(", ");
+  const sql = `INSERT INTO machine_reports (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ` +
+    `ON CONFLICT(reporter_id) DO UPDATE SET ${sets} WHERE machine_reports.received_at <= ?`;
+  const values = [rep.id, rep.owner, clean.reported_at, receivedAt, ...MACHINE_REPORT_COLUMNS.map((c) => clean[c]), minPrev];
+  const r = track(await env.DB.prepare(sql).bind(...values).run());
+  if (!((r.meta && r.meta.changes) || 0)) return err(429, "too_soon", "Laporan terlalu rapat. Kirim paling sering tiap 1 menit.", { retryAfterSec: 60 });
+  return json({ ok: true, receivedAt });
+}
+
+async function handleCreateReporter(request, env, who) {
+  const body = await readBody(request);
+  if (body.error) return err(400, body.error, "Body tidak valid.");
+  const v = body.value || {};
+  if (!isSha256Hex(v.token_hash)) return err(400, "bad_token_hash", "token_hash harus SHA-256 hex (64 huruf kecil). Token aslinya tetap di app.");
+  const count = track(await env.DB.prepare("SELECT COUNT(*) AS n FROM machine_reporters WHERE owner_user = ? AND revoked_at IS NULL").bind(who.owner).all());
+  const n = (count.results && count.results[0] && count.results[0].n) || 0;
+  if (n >= REPORTERS_PER_OWNER) return err(409, "too_many", `Maksimal ${REPORTERS_PER_OWNER} pelapor aktif. Cabut yang tidak dipakai.`);
+  const id = newReporterId();
+  try {
+    track(await env.DB.prepare("INSERT INTO machine_reporters (id, token_hash, owner_user, label, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, v.token_hash, who.owner, String(v.label || "mesin").slice(0, 60), new Date().toISOString()).run());
+  } catch {
+    return err(409, "duplicate", "Token ini sudah terdaftar.");
+  }
+  return json({ ok: true, id });
+}
+
+async function handleRevokeReporter(request, env, who) {
+  const body = await readBody(request);
+  if (body.error) return err(400, body.error, "Body tidak valid.");
+  const id = body.value && body.value.id;
+  if (!isReporterId(id)) return err(400, "bad_id", "id pelapor tidak valid.");
+  const r = track(await env.DB.prepare("UPDATE machine_reporters SET revoked_at = ? WHERE id = ? AND owner_user = ? AND revoked_at IS NULL")
+    .bind(new Date().toISOString(), id, who.owner).run());
+  state.reporters.clear();
+  return json({ ok: true, revoked: (r.meta && r.meta.changes) || 0 });
+}
+
+async function handleListReports(env, who) {
+  const cols = ["reported_at", "received_at", ...MACHINE_REPORT_COLUMNS].map((c) => `m.${c}`).join(", ");
+  const res = track(await env.DB.prepare(
+    `SELECT r.id, r.label, r.created_at, ${cols} FROM machine_reporters r LEFT JOIN machine_reports m ON m.reporter_id = r.id ` +
+      "WHERE r.owner_user = ? AND r.revoked_at IS NULL ORDER BY r.id LIMIT 50",
+  ).bind(who.owner).all());
+  return json({ ok: true, now: new Date().toISOString(), reports: res.results || [] });
+}
+
 // ---------------------------------------------------------------- cron
 
 async function setState(env, key, value) {
@@ -742,6 +888,9 @@ async function route(request, env, ctx) {
     return handleRegister(request, env);
   }
 
+  // Token pelapor bukan token perangkat: hanya boleh menulis laporan mesinnya sendiri.
+  if (path === "/v1/machines/report" && request.method === "POST") return handleMachineReport(request, env, b);
+
   const who = await authDevice(request, env);
   if (!who) return err(401, "unauthorized", "Token perangkat tidak ada atau sudah dicabut.");
   if (!perToken.hit(who.key)) return err(429, "rate_limited", "Terlalu banyak permintaan. Tunggu sebentar.");
@@ -777,6 +926,16 @@ async function route(request, env, ctx) {
   if (path === "/v1/library" && request.method === "GET") {
     if (!allowedInMode(b.mode, "read")) return brakeResponse(b);
     return handlePersonalLibrary(env, url, who, b);
+  }
+
+  if (path === "/v1/machines/reporters" && request.method === "POST") {
+    if (!allowedInMode(b.mode, "write")) return brakeResponse(b);
+    return handleCreateReporter(request, env, who);
+  }
+  if (path === "/v1/machines/reporters/revoke" && request.method === "POST") return handleRevokeReporter(request, env, who);
+  if (path === "/v1/machines/reports" && request.method === "GET") {
+    if (!allowedInMode(b.mode, "read")) return brakeResponse(b);
+    return handleListReports(env, who);
   }
 
   if (path === "/v1/mirror" && request.method === "POST") {

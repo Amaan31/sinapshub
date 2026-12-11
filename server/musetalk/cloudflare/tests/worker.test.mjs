@@ -233,3 +233,96 @@ test("Pustaka pribadi (room_id NULL) hanya bisa ditulis/dibaca pemiliknya", asyn
   const r2 = await call(env, "GET", "/v1/library", { token: theirs });
   assert.equal(r2.body.rows.length, 0);
 });
+
+// ---------------------------------------------------------------- pelapor kapasitas mesin (Gelombang F)
+
+async function sha(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const goodReport = () => ({
+  reported_at: new Date().toISOString(),
+  cpu_count: 2, cpu_quota: 1.5, load1: 0.42, load5: 0.3, load15: 0.2,
+  mem_total_kb: 6291456, mem_used_kb: 2097152, mem_avail_kb: 4194304,
+  disk_total_kb: 104857600, disk_used_kb: 52428800, disk_avail_kb: 52428800,
+  // field liar harus dibuang, tidak pernah disimpan
+  hostname: "rahasia", env: { SECRET: "x" },
+});
+
+test("pelapor: app daftar hash token → VM lapor → app baca angka + jam server", async () => {
+  const env = freshEnv();
+  const app = await appToken(env, ME);
+  const reporterTok = "pelapor-token-acak-yang-panjang-0123456789abcdef";
+  const reg = await call(env, "POST", "/v1/machines/reporters", { token: app, body: { label: "VM Muse A", token_hash: await sha(reporterTok) } });
+  assert.equal(reg.status, 200);
+  assert.match(reg.body.id, /^[0-9a-f]{32}$/);
+  const rep = await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: goodReport() });
+  assert.equal(rep.status, 200, JSON.stringify(rep.body));
+  const raw = env.DB.raw.prepare("SELECT * FROM machine_reports").all();
+  assert.equal(raw.length, 1);
+  assert.equal(JSON.stringify(raw).includes("rahasia"), false);
+  assert.equal(raw[0].cpu_quota, 1.5);
+  const list = await call(env, "GET", "/v1/machines/reports", { token: app });
+  assert.equal(list.status, 200);
+  assert.equal(list.body.reports.length, 1);
+  assert.equal(list.body.reports[0].label, "VM Muse A");
+  assert.equal(list.body.reports[0].mem_avail_kb, 4194304);
+  assert.ok(list.body.reports[0].received_at);
+  // laporan kedua dalam < 1 menit ditolak, data lama tetap
+  const again = await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: goodReport() });
+  assert.equal(again.status, 429);
+  assert.equal(again.body.error, "too_soon");
+});
+
+test("pelapor: token pelapor tidak bisa membaca apa pun & token orang lain tidak bisa melihat laporan", async () => {
+  const env = freshEnv();
+  const app = await appToken(env, ME);
+  const other = await appToken(env, OTHER);
+  const reporterTok = "pelapor-token-acak-yang-panjang-zzzzzzzzzzzzzz";
+  await call(env, "POST", "/v1/machines/reporters", { token: app, body: { label: "VM", token_hash: await sha(reporterTok) } });
+  await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: goodReport() });
+  for (const p of ["/v1/status", "/v1/machines/reports", "/v1/rooms"]) {
+    const r = await call(env, "GET", p, { token: reporterTok });
+    assert.equal(r.status, 401, p);
+  }
+  const r = await call(env, "GET", "/v1/machines/reports", { token: other });
+  assert.equal(r.body.reports.length, 0);
+});
+
+test("pelapor: angka ngawur & hash salah ditolak; cabut → laporan ditolak dan hilang dari daftar", async () => {
+  const env = freshEnv();
+  const app = await appToken(env, ME);
+  const bad = await call(env, "POST", "/v1/machines/reporters", { token: app, body: { token_hash: "bukan-hash" } });
+  assert.equal(bad.status, 400);
+  const reporterTok = "pelapor-token-acak-yang-panjang-yyyyyyyyyyyyyy";
+  const reg = await call(env, "POST", "/v1/machines/reporters", { token: app, body: { label: "VM", token_hash: await sha(reporterTok) } });
+  const nonsense = { ...goodReport(), mem_avail_kb: 9e15, mem_total_kb: 10 };
+  assert.equal((await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: nonsense })).status, 400);
+  const future = { ...goodReport(), reported_at: new Date(Date.now() + 3 * 86_400_000).toISOString() };
+  assert.equal((await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: future })).status, 400);
+  // orang lain tidak bisa mencabut pelapor saya
+  const other = await appToken(env, OTHER);
+  const rv0 = await call(env, "POST", "/v1/machines/reporters/revoke", { token: other, body: { id: reg.body.id } });
+  assert.equal(rv0.body.revoked, 0);
+  const rv = await call(env, "POST", "/v1/machines/reporters/revoke", { token: app, body: { id: reg.body.id } });
+  assert.equal(rv.body.revoked, 1);
+  const after = await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: goodReport() });
+  assert.equal(after.status, 401);
+  const list = await call(env, "GET", "/v1/machines/reports", { token: app });
+  assert.equal(list.body.reports.length, 0);
+});
+
+test("pelapor: rem 70% menunda laporan (429 brake), baca daftar tetap jalan", async () => {
+  const env = freshEnv();
+  const app = await appToken(env, ME);
+  const reporterTok = "pelapor-token-acak-yang-panjang-xxxxxxxxxxxxxx";
+  await call(env, "POST", "/v1/machines/reporters", { token: app, body: { label: "VM", token_hash: await sha(reporterTok) } });
+  __test.state.base.rowsWritten = 75_000;
+  __test.state.loadedAt = Date.now();
+  const r = await call(env, "POST", "/v1/machines/report", { token: reporterTok, body: goodReport() });
+  assert.equal(r.status, 429);
+  assert.equal(r.body.error, "brake");
+  const list = await call(env, "GET", "/v1/machines/reports", { token: app });
+  assert.equal(list.status, 200);
+});

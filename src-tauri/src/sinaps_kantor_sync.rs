@@ -17,6 +17,10 @@
 //!   lama hidup lagi. Reaksi berupa status (aktif/tidak) sehingga ikut aturan "terbaru menang".
 //! - Bundel lama tanpa bagian ini: tidak ada yang berubah.
 //! - Versi skema lebih baru dari yang dikenal: bagian ini dilewati (tidak ditebak).
+//! - Gelombang F: kunci mesin (`machineLocks`) — satu mesin hanya untuk satu akun. Lihat
+//!   `merge_locks`: dua tautan aktif ke akun berbeda → yang LEBIH DULU menautkan menang (kecuali
+//!   salah satunya dibuat setelah melihat pelepasan tautan lawannya); lepas vs tautan → kejadian
+//!   terbaru menang. Rekaman kunci tidak pernah dihapus, hanya ditandai `released`.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +34,7 @@ const MAX_LIBRARY: usize = 2_000;
 const MAX_DECISIONS: usize = 5_000;
 const MAX_SUMMARIES: usize = 1_000;
 const MAX_TASKS: usize = 2_000;
+const MAX_LOCKS: usize = 1_000;
 const MAX_ID: usize = 200;
 /// Jam perangkat lain boleh maju paling banyak 1 hari; lebih dari itu dipotong supaya
 /// satu perangkat dengan jam salah tidak "menang selamanya".
@@ -128,6 +133,81 @@ pub struct KantorTask {
   pub deleted: bool,
 }
 
+/// Kunci mesin (Gelombang F): mesin `machine_ref` sedang dipegang akun `owner`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KantorMachineLock {
+  pub machine_ref: String,
+  #[serde(default)]
+  pub machine_label: String,
+  /// `{ providerId, uuid }` akun pemegang (tetap disimpan saat dilepas, untuk riwayat).
+  #[serde(default)]
+  pub owner: Option<serde_json::Value>,
+  #[serde(default)]
+  pub owner_label: String,
+  /// Waktu tautan dibuat (dipakai untuk aturan "yang lebih dulu menang").
+  #[serde(default)]
+  pub linked_at: u64,
+  /// `updatedAt` rekaman pelepasan yang dilihat perangkat saat menautkan (0 = mesin belum pernah
+  /// dilepas di perangkat itu). Tautan yang dibuat setelah melihat pelepasan menggantikan tautan lama.
+  #[serde(default)]
+  pub based_on: u64,
+  #[serde(default)]
+  pub updated_at: u64,
+  #[serde(default)]
+  pub released: bool,
+}
+
+fn owner_key(v: &Option<serde_json::Value>) -> String {
+  match v {
+    Some(serde_json::Value::Object(o)) => format!(
+      "{}:{}",
+      o.get("providerId").and_then(|x| x.as_str()).unwrap_or(""),
+      o.get("uuid").and_then(|x| x.as_str()).unwrap_or("")
+    ),
+    _ => String::new(),
+  }
+}
+
+/// Siapa yang menang antara dua rekaman kunci untuk mesin yang sama. `true` = `inc` menggantikan `cur`.
+pub fn lock_incoming_wins(cur: &KantorMachineLock, inc: &KantorMachineLock) -> bool {
+  if cur == inc {
+    return false;
+  }
+  let both_active = !cur.released && !inc.released;
+  if both_active && owner_key(&cur.owner) != owner_key(&inc.owner) {
+    // Bentrok: dua akun berbeda memegang mesin yang sama.
+    let inc_saw_release = inc.based_on > 0 && inc.based_on >= cur.linked_at;
+    let cur_saw_release = cur.based_on > 0 && cur.based_on >= inc.linked_at;
+    if inc_saw_release != cur_saw_release {
+      return inc_saw_release;
+    }
+    if inc.linked_at != cur.linked_at {
+      return inc.linked_at < cur.linked_at;
+    }
+    return owner_key(&inc.owner) < owner_key(&cur.owner);
+  }
+  // Pemilik sama, atau salah satu dilepas: kejadian terbaru menang; seri = data yang ada tetap.
+  inc.updated_at > cur.updated_at
+}
+
+fn merge_locks(base: &mut Vec<KantorMachineLock>, incoming: Vec<KantorMachineLock>, stats: &mut MergeStats) {
+  for item in incoming {
+    match base.iter().position(|x| x.machine_ref == item.machine_ref) {
+      None => {
+        base.push(item);
+        stats.added += 1;
+      }
+      Some(i) => {
+        if lock_incoming_wins(&base[i], &item) {
+          base[i] = item;
+          stats.updated += 1;
+        }
+      }
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KantorSyncPart {
@@ -143,6 +223,8 @@ pub struct KantorSyncPart {
   pub room_summaries: Vec<KantorRoomSummary>,
   #[serde(default)]
   pub tasks: Vec<KantorTask>,
+  #[serde(default)]
+  pub machine_locks: Vec<KantorMachineLock>,
 }
 
 impl Default for KantorSyncPart {
@@ -154,6 +236,7 @@ impl Default for KantorSyncPart {
       decisions: Vec::new(),
       room_summaries: Vec::new(),
       tasks: Vec::new(),
+      machine_locks: Vec::new(),
     }
   }
 }
@@ -165,6 +248,7 @@ impl KantorSyncPart {
       && self.decisions.is_empty()
       && self.room_summaries.is_empty()
       && self.tasks.is_empty()
+      && self.machine_locks.is_empty()
   }
 }
 
@@ -257,6 +341,21 @@ pub fn sanitize(mut part: KantorSyncPart, now_ms: u64) -> KantorSyncPart {
     x.updated_at = clamp_ts(x.updated_at.max(x.created_at), now_ms);
     x.created_at = clamp_ts(x.created_at, now_ms);
   }
+  part.machine_locks.retain(|x| valid_id(&x.machine_ref));
+  part.machine_locks.truncate(MAX_LOCKS);
+  for x in &mut part.machine_locks {
+    x.machine_label = clip(&x.machine_label, 120);
+    x.owner_label = clip(&x.owner_label, 200);
+    if !matches!(x.owner, None | Some(serde_json::Value::Object(_))) {
+      x.owner = None;
+    }
+    if x.owner.is_none() {
+      x.released = true;
+    }
+    x.linked_at = clamp_ts(x.linked_at, now_ms);
+    x.based_on = clamp_ts(x.based_on, now_ms);
+    x.updated_at = clamp_ts(x.updated_at.max(x.linked_at), now_ms);
+  }
   part
 }
 
@@ -328,6 +427,8 @@ pub fn merge_into(base: &mut KantorSyncPart, incoming: KantorSyncPart, mode: Mer
     &mut stats,
   );
   merge_keyed(&mut base.tasks, incoming.tasks, mode, |x| x.id.clone(), |x| x.updated_at, |x| x.deleted, &mut stats);
+  // Kunci mesin: aturan sama di kedua mode (lihat lock_incoming_wins).
+  merge_locks(&mut base.machine_locks, incoming.machine_locks, &mut stats);
   stats
 }
 
@@ -524,5 +625,71 @@ mod tests {
     std::fs::write(&path, "{broken").unwrap();
     assert!(merge_file(&path, KantorSyncPart::default(), MergeMode::Import, NOW).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+  }
+
+  fn lock(machine: &str, owner: &str, linked: u64, based: u64, upd: u64, released: bool) -> KantorMachineLock {
+    let (p, u) = owner.split_once(':').unwrap_or(("", ""));
+    KantorMachineLock {
+      machine_ref: machine.into(),
+      owner: if owner.is_empty() { None } else { Some(serde_json::json!({ "providerId": p, "uuid": u })) },
+      owner_label: owner.into(),
+      linked_at: linked,
+      based_on: based,
+      updated_at: upd,
+      released,
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn lock_conflict_first_linker_wins_both_directions() {
+    let a = lock("dev:mi9", "muse:A", 100, 0, 100, false);
+    let b = lock("dev:mi9", "chatgpt:B", 200, 0, 200, false);
+    for (first, second, winner) in [(a.clone(), b.clone(), "muse:A"), (b.clone(), a.clone(), "muse:A")] {
+      let mut base = KantorSyncPart { machine_locks: vec![first], ..Default::default() };
+      merge_into(&mut base, KantorSyncPart { machine_locks: vec![second], ..Default::default() }, MergeMode::Import, NOW);
+      assert_eq!(owner_key(&base.machine_locks[0].owner), winner);
+      assert_eq!(base.machine_locks.len(), 1);
+    }
+  }
+
+  #[test]
+  fn lock_release_then_relink_supersedes_old_holder() {
+    // A menaut (100), lalu dilepas (150). B menaut setelah melihat pelepasan itu (based_on 150).
+    let released = lock("dev:mi9", "muse:A", 100, 0, 150, true);
+    let relinked = lock("dev:mi9", "chatgpt:B", 300, 150, 300, false);
+    let stale_a = lock("dev:mi9", "muse:A", 100, 0, 100, false);
+    // Perangkat yang belum tahu pelepasan (masih A aktif) menerima tautan B → B menang.
+    let mut base = KantorSyncPart { machine_locks: vec![stale_a.clone()], ..Default::default() };
+    merge_into(&mut base, KantorSyncPart { machine_locks: vec![relinked.clone()], ..Default::default() }, MergeMode::Import, NOW);
+    assert_eq!(owner_key(&base.machine_locks[0].owner), "chatgpt:B");
+    // Pelepasan lebih baru mengalahkan salinan aktif lama dari pemilik yang sama.
+    let mut base2 = KantorSyncPart { machine_locks: vec![stale_a], ..Default::default() };
+    merge_into(&mut base2, KantorSyncPart { machine_locks: vec![released.clone()], ..Default::default() }, MergeMode::Import, NOW);
+    assert!(base2.machine_locks[0].released);
+    // Tautan baru setelah pelepasan mengalahkan rekaman pelepasan.
+    merge_into(&mut base2, KantorSyncPart { machine_locks: vec![relinked], ..Default::default() }, MergeMode::Local, NOW);
+    assert!(!base2.machine_locks[0].released);
+    assert_eq!(owner_key(&base2.machine_locks[0].owner), "chatgpt:B");
+    // Salinan pelepasan lama datang lagi: tidak membatalkan tautan B.
+    merge_into(&mut base2, KantorSyncPart { machine_locks: vec![released], ..Default::default() }, MergeMode::Import, NOW);
+    assert!(!base2.machine_locks[0].released);
+  }
+
+  #[test]
+  fn lock_two_relinks_after_same_release_first_wins_and_sanitize() {
+    let b = lock("cloud:e2b", "chatgpt:B", 300, 150, 300, false);
+    let c = lock("cloud:e2b", "claude:C", 310, 150, 310, false);
+    assert!(!lock_incoming_wins(&b, &c));
+    assert!(lock_incoming_wins(&c, &b));
+    let bad = KantorSyncPart {
+      machine_locks: vec![lock("", "muse:A", 1, 0, 1, false), lock("x", "", 1, 0, 1, false)],
+      ..Default::default()
+    };
+    let s = sanitize(bad, NOW);
+    assert_eq!(s.machine_locks.len(), 1);
+    assert!(s.machine_locks[0].released, "lock without owner is treated as released");
+    let old: KantorSyncPart = serde_json::from_str("{\"library\":[]}").unwrap();
+    assert!(old.machine_locks.is_empty());
   }
 }

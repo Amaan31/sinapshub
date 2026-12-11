@@ -1380,6 +1380,14 @@ async fn sinaps_adb_input(webview: tauri::Webview, address: String, action: sina
   sinaps_adb::input(&address, action).await
 }
 
+/// Gelombang F: CPU/RAM/disk seluruh perangkat (untuk kartu "Mesin kerja"). Butuh sesi Kendalikan/ukur
+/// yang sudah tersambung lewat sinaps_adb_connect.
+#[tauri::command]
+async fn sinaps_adb_stats(webview: tauri::Webview, address: String) -> Result<sinaps_adb::DeviceStats, String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_adb::stats(&address).await
+}
+
 #[tauri::command]
 async fn sinaps_adb_disconnect(webview: tauri::Webview, address: String) -> Result<(), String> {
   sinaps_adb_manager_only(&webview)?;
@@ -3601,6 +3609,7 @@ pub fn run() {
       sinaps_adb_connect,
       sinaps_adb_screencap,
       sinaps_adb_input,
+      sinaps_adb_stats,
       sinaps_adb_disconnect,
       sinaps_extensions_set_enabled,
       sinaps_extensions_remove,

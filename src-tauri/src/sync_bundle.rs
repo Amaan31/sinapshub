@@ -191,6 +191,29 @@ pub fn validate_sync_passphrase(raw: &str) -> Result<String, String> {
   Ok(trimmed.to_string())
 }
 
+/// Sinaps Hub (Gelombang F): batas minimal untuk kata sandi sinkron BARU (ekspor .maam, bagi LAN,
+/// konfigurasi cloud yang kata sandinya diganti, daftar akun server sendiri). Kata sandi lama yang
+/// sudah tersimpan dan semua jalur buka/impor tetap memakai `validate_sync_passphrase` (min. 4)
+/// supaya backup dan sinkron lama tetap bisa dibuka.
+pub const NEW_SYNC_PASSPHRASE_MIN_CHARS: usize = 8;
+
+pub fn validate_new_sync_passphrase(raw: &str) -> Result<String, String> {
+  let pass = validate_sync_passphrase(raw)?;
+  if pass.chars().count() < NEW_SYNC_PASSPHRASE_MIN_CHARS {
+    return Err("新同步口令至少需要 8 个字符".to_string());
+  }
+  Ok(pass)
+}
+
+/// Kata sandi yang sedang dipakai: baru → wajib 8; sama dengan yang tersimpan → aturan lama (4).
+pub fn validate_sync_passphrase_against(raw: &str, stored: &str) -> Result<String, String> {
+  if !stored.trim().is_empty() && raw.trim() == stored.trim() {
+    validate_sync_passphrase(raw)
+  } else {
+    validate_new_sync_passphrase(raw)
+  }
+}
+
 pub fn encrypt_sync_bundle(payload: &SyncBundlePayload, passphrase: &str) -> Result<String, String> {
   let pass = validate_sync_passphrase(passphrase)?;
   let plaintext = serde_json::to_vec(payload).map_err(|e| format!("序列化同步数据失败: {e}"))?;
@@ -458,6 +481,14 @@ pub fn decrypt_sync_blob_envelope(
   cipher
     .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
     .map_err(|_| "同步口令不匹配或附件密文已损坏".to_string())
+}
+
+/// Kode bagi LAN otomatis (Gelombang F): 8 digit, memenuhi batas kata sandi sinkron baru.
+pub fn generate_lan_passcode() -> String {
+  let mut buf = [0u8; 8];
+  OsRng.fill_bytes(&mut buf);
+  let val = 10_000_000 + (u64::from_le_bytes(buf) % 90_000_000);
+  format!("{val:08}")
 }
 
 pub fn generate_lan_pin() -> String {
@@ -2588,5 +2619,24 @@ mod tests {
     .is_ok());
     assert!(validate_github_gist_raw_url("http://gist.githubusercontent.com/a").is_err());
     assert!(validate_github_gist_raw_url("https://evil.example.com/raw").is_err());
+  }
+
+  #[test]
+  fn new_passphrase_needs_8_but_old_still_opens() {
+    assert!(validate_new_sync_passphrase("1234567").is_err());
+    assert_eq!(validate_new_sync_passphrase(" 12345678 ").unwrap(), "12345678");
+    // Kata sandi lama 4 karakter yang tersimpan tetap diterima bila tidak diganti.
+    assert!(validate_sync_passphrase_against("abcd", "abcd").is_ok());
+    assert!(validate_sync_passphrase_against("abcde", "abcd").is_err());
+    assert!(validate_sync_passphrase_against("abcdefgh", "abcd").is_ok());
+    assert!(validate_sync_passphrase_against("abcd", "").is_err());
+    let code = generate_lan_passcode();
+    assert_eq!(code.len(), 8);
+    assert!(code.chars().all(|c| c.is_ascii_digit()));
+    assert!(validate_new_sync_passphrase(&code).is_ok());
+    // Bundel yang dienkripsi dengan kata sandi lama 4 karakter tetap bisa dibuka.
+    let payload: SyncBundlePayload = serde_json::from_value(serde_json::json!({"schemaVersion": 1, "exportedAtMs": 1, "sourcePlatform": "test", "accounts": []})).expect("payload");
+    let enc = encrypt_sync_bundle(&payload, "abcd").unwrap();
+    assert!(decrypt_sync_bundle(&enc, "abcd").is_ok());
   }
 }
