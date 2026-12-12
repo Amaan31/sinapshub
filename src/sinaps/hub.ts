@@ -77,6 +77,27 @@ import {
   type ServerMessage,
   type ServerRoom,
 } from "./ruangServer";
+import {
+  TG_ROOM_PREFIX,
+  TG_GENERAL_THREAD,
+  TG_MSG_PREFIX,
+  TelegramBot,
+  TelegramError,
+  addTopic,
+  checkSetup,
+  emptyStore,
+  messagesToChat,
+  pickBot,
+  pollOnce,
+  sendOnce,
+  tgMessageNumber,
+  tgThreadOf,
+  toTgReaction,
+  validBotToken,
+  validChatId,
+  type SetupItem,
+  type TgStore,
+} from "./ruangTelegram";
 import { bindSwipeReply, renderTopic, renderTopicList, type RuangCtx, type RuangState, type TopicFilter, type TopicMeta } from "./ruangSinaps";
 import {
   activeLock,
@@ -215,6 +236,9 @@ interface OfficeServer {
   dailyPing: boolean;
   dualReconcile: boolean;
   lowEgressPolling: boolean;
+  /** Gelombang M: Ruang Sinaps lewat Telegram (bawaan mati). Token bot ada di brankas PIN, bukan di sini. */
+  telegramEnabled: boolean;
+  telegramChatId: string;
 }
 
 interface RoomSummary {
@@ -292,6 +316,8 @@ const officeServer: OfficeServer = Object.assign(
     dailyPing: true,
     dualReconcile: true,
     lowEgressPolling: true,
+    telegramEnabled: false,
+    telegramChatId: "",
   },
   loadJson<Partial<OfficeServer>>("officeServer", {})
 );
@@ -1607,6 +1633,291 @@ async function pushServerTopic(gid: string): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------------ Ruang Sinaps lewat Telegram (Gelombang M)
+// Jenis server ketiga, sejajar Supabase/Cloudflare. Bawaan mati; aktif hanya bila Chat ID grup + token bot
+// utama diisi dan sakelar dinyalakan. Token bot (utama + per kru) hanya di brankas PIN perangkat ini.
+// Pesan Telegram disimpan di perangkat ini saja (tidak ikut sinkron), karena getUpdates hanya menyimpan
+// pesan yang belum diambil selama 24 jam. Tidak ada AI jawab otomatis.
+const OFFICE_TG_READER = "office.telegram.reader";
+const OFFICE_TG_CREW = "office.telegram.bot.";
+let tgStore: TgStore = (() => {
+  const s = loadJson<TgStore | null>("telegramRuang", null);
+  return s && s.chatId === officeServer.telegramChatId ? s : emptyStore(officeServer.telegramChatId);
+})();
+const tgState = {
+  error: "",
+  failures: 0,
+  polling: false,
+  stopped: false,
+  sending: new Set<string>(),
+  /** Teks yang kirimannya gagal tanpa kepastian (jaringan putus/5xx): mungkin sudah sampai di Telegram. */
+  uncertain: new Map<string, string>(),
+  setup: null as null | { botName: string; chatTitle: string; items: SetupItem[] },
+};
+/** Satu objek per token supaya masa tunggu 429 berlaku untuk semua panggilan bot itu. */
+const tgBots = new Map<string, TelegramBot>();
+
+function saveTg(): void {
+  saveJson("telegramRuang", tgStore);
+}
+
+function tgCrewName(accKey: string): string {
+  return `${OFFICE_TG_CREW}${accKey}`;
+}
+
+function tgBot(token: string): TelegramBot {
+  let b = tgBots.get(token);
+  if (!b) {
+    b = new TelegramBot(token, officeHttp);
+    tgBots.set(token, b);
+  }
+  return b;
+}
+
+function tgReaderToken(): string | null {
+  if (!vaultUnlocked()) return null;
+  const tok = vaultGet(OFFICE_TG_READER);
+  return tok && validBotToken(tok) ? tok : null;
+}
+
+function tgReaderBot(): TelegramBot | null {
+  const tok = tgReaderToken();
+  return tok ? tgBot(tok) : null;
+}
+
+function tgActive(): boolean {
+  return officeServer.telegramEnabled && !!validChatId(officeServer.telegramChatId) && !!tgReaderToken();
+}
+
+function tgCrewTokens(): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!vaultUnlocked()) return out;
+  for (const name of vaultNames()) {
+    if (!name.startsWith(OFFICE_TG_CREW)) continue;
+    const tok = vaultGet(name);
+    if (tok && validBotToken(tok)) out[name.slice(OFFICE_TG_CREW.length)] = tok;
+  }
+  return out;
+}
+
+function tgErrorText(e: unknown): string {
+  if (e instanceof TelegramError) {
+    const known: Record<string, string> = {
+      UNAUTHORIZED: t("Telegram: the bot token was rejected. Check it in BotFather and save it again."),
+      FORBIDDEN: t("Telegram: the bot is not in the group or was removed. Add it to the group again."),
+      CONFLICT: t("Telegram: this bot has a webhook, so the app cannot fetch messages. Remove the webhook below."),
+      NOT_ADMIN: t("Telegram: the bot must be an admin with this right in the group."),
+      NOT_FOUND: t("Telegram: group or bot not found. Check the Chat ID."),
+    };
+    if (e.code === "RATE_LIMITED") return t("Telegram asks to slow down: waiting {0} seconds before trying again.", e.retryAfterSec ?? 30);
+    return known[e.code] ?? t("Telegram error (HTTP {0}): {1}", e.status, e.message.slice(0, 160));
+  }
+  return errText(e);
+}
+
+function telegramTopics(): GroupChatRecord[] {
+  if (!tgActive()) return [];
+  const threads = [{ threadId: TG_GENERAL_THREAD, name: "General" }, ...tgStore.topics];
+  return threads.map((tp) => {
+    const msgs = messagesToChat(tgStore, tp.threadId);
+    const members = new Map<string, AccountKey>();
+    for (const m of msgs) if (m.sender) members.set(k(m.sender), m.sender as AccountKey);
+    return {
+      id: `${TG_ROOM_PREFIX}${tp.threadId}`,
+      name: `Telegram · ${tp.threadId === TG_GENERAL_THREAD ? t("General") : tp.name}`,
+      members: Array.from(members.values()),
+      createdAtMs: 0,
+      messages: msgs as unknown as GroupChatMessage[],
+      sharedContext: "",
+      sharedSkills: [],
+      memberRoles: [],
+    };
+  });
+}
+
+function tgWantPoll(): boolean {
+  return open && page === "office" && officeTab === "rooms" && !!ruang.open?.startsWith(TG_ROOM_PREFIX) && tgActive() && !tgState.stopped;
+}
+
+/** Long polling hanya selama topik Telegram terbuka di layar; 429 menunggu retry_after, galat lain backoff. */
+function tgSyncPolling(): void {
+  if (!tgWantPoll() || tgState.polling) return;
+  tgState.polling = true;
+  void (async () => {
+    try {
+      while (tgWantPoll()) {
+        const bot = tgReaderBot();
+        if (!bot) break;
+        const prevErr = tgState.error;
+        const r = await pollOnce(tgStore, bot, { timeoutSec: officeServer.lowEgressPolling ? 25 : 10, failures: tgState.failures });
+        tgState.failures = r.error && !r.stop ? tgState.failures + 1 : 0;
+        tgState.error = r.error ? tgErrorText(r.error) : "";
+        if (r.stop) tgState.stopped = true;
+        saveTg();
+        if (r.newMessages || r.stop || tgState.error !== prevErr) render();
+        if (r.stop) break;
+        const wait = r.delayMs || (officeServer.lowEgressPolling ? 3000 : 500);
+        await new Promise((res) => window.setTimeout(res, wait));
+      }
+    } finally {
+      tgState.polling = false;
+    }
+  })();
+}
+
+async function tgSend(gid: string, text: string, hasFiles: boolean): Promise<void> {
+  const thread = tgThreadOf(gid);
+  const reader = tgReaderToken();
+  if (thread === null || !reader || !tgActive() || !text) return;
+  if (hasFiles) {
+    setFlash(t("Attachments are not supported in Telegram topics yet."));
+    return;
+  }
+  if (ruang.topics[gid]?.closed) {
+    setFlash(t("This topic is closed"));
+    return;
+  }
+  // Satu kiriman per topik dalam satu waktu: ketukan ganda tidak membuat pesan dobel.
+  if (tgState.sending.has(gid)) return;
+  // Bot API tidak punya kunci idempoten: bila kiriman sebelumnya putus di tengah jalan, tanya dulu sebelum mengulang.
+  if (tgState.uncertain.get(gid) === text && !window.confirm(t("The previous send may already be in the Telegram topic. Send it again?"))) return;
+  tgState.sending.add(gid);
+  const sendAs = (document.getElementById(`tg-sendas-${gid}`) as HTMLSelectElement | null)?.value ?? "";
+  const acc = sendAs ? findAcc(sendAs) : undefined;
+  const authorKey = acc ? k(acc) : null;
+  const pick = pickBot(authorKey, tgCrewTokens(), reader);
+  const label = acc ? accLabel(acc) : null;
+  try {
+    await sendOnce(tgStore, tgBot(pick.token), {
+      clientId: uid("tg-"),
+      threadId: thread,
+      text,
+      senderName: pick.prefixName ? label : null,
+      displayName: label ?? undefined,
+      authorKey,
+      replyTo: tgMessageNumber(ruang.replyTo[gid]),
+    });
+    saveTg();
+    tgState.uncertain.delete(gid);
+    delete ruang.replyTo[gid];
+    const input = document.getElementById(`room-msg-${gid}`) as HTMLInputElement | null;
+    if (input) input.value = "";
+    ruangScrollBottom = true;
+    render();
+  } catch (e) {
+    const unsure = e instanceof TelegramError && (e.code === "NETWORK" || e.code === "SERVER" || e.code === "BAD_RESPONSE");
+    if (unsure) tgState.uncertain.set(gid, text);
+    else tgState.uncertain.delete(gid);
+    setFlash(tgErrorText(e));
+  } finally {
+    tgState.sending.delete(gid);
+  }
+}
+
+async function tgReact(id: string): Promise<void> {
+  const bot = tgReaderBot();
+  const msg = tgMessageNumber(id);
+  if (!bot || !msg || !tgActive()) return;
+  const mine = reactions[id]?.[0];
+  try {
+    await bot.setReaction(tgStore.chatId, msg, mine ? toTgReaction(mine) : null);
+  } catch (e) {
+    setFlash(tgErrorText(e));
+  }
+}
+
+async function tgPin(id: string, wasPinned: boolean): Promise<void> {
+  const bot = tgReaderBot();
+  const msg = tgMessageNumber(id);
+  if (!bot || !msg || !tgActive()) return;
+  try {
+    if (wasPinned) await bot.unpin(tgStore.chatId, msg);
+    else await bot.pin(tgStore.chatId, msg);
+  } catch (e) {
+    setFlash(`${tgErrorText(e)} ${t("The pin is kept on this device only.")}`);
+  }
+}
+
+function tgTopicExtras(g: GroupChatRecord): string {
+  const gid = escapeHtml(g.id);
+  const crew = tgCrewTokens();
+  const signed = accounts().filter(isLoggedIn);
+  return `<h4 class="sx-sub">${tHtml("Telegram topic")}</h4>
+    <p class="sx-muted">${tHtml("Topic number in Telegram:")} <code>${escapeHtml(g.id.slice(TG_ROOM_PREFIX.length))}</code></p>
+    <label class="sx-field"><span>${tHtml("Send as")}</span><select id="tg-sendas-${gid}" class="sx-select"><option value="">${tHtml("Me (main bot)")}</option>${signed
+      .map((a) => `<option value="${escapeHtml(k(a))}">${escapeHtml(accLabel(a))}${crew[k(a)] ? "" : ` · ${tHtml("main bot + name")}`}</option>`)
+      .join("")}</select></label>
+    <p class="sx-muted">${tHtml("AI accounts in this app do not answer Telegram topics automatically. Messages sent from this app are kept on this device, because a bot does not receive its own messages or messages from other bots.")}</p>`;
+}
+
+function telegramCard(): string {
+  const chat = validChatId(officeServer.telegramChatId);
+  const reader = tgReaderToken();
+  let state: string;
+  if (!officeServer.telegramEnabled) state = `<div class="sx-status warn">${tHtml("Off. Telegram is optional; nothing is sent until you turn it on.")}</div>`;
+  else if (!chat) state = `<div class="sx-status warn">${tHtml("Group Chat ID not filled in")}</div>`;
+  else if (!vaultUnlocked()) state = `<div class="sx-status warn">${tHtml("Unlock the vault in Security to use saved keys.")}</div>`;
+  else if (!reader) state = `<div class="sx-status warn">${tHtml("Main bot token not saved in the vault")}</div>`;
+  else if (tgState.stopped) state = `<div class="sx-status warn">${tHtml("Stopped because of an error. Fix it, then press Save or Check setup.")}</div>`;
+  else state = `<div class="sx-status ok">${tHtml("On. {0} Telegram topics appear in Ruang Sinaps.", tgStore.topics.length + 1)}</div>`;
+  const setupLabels: Record<SetupItem["key"], [string, string]> = {
+    privacy: [t("Privacy mode is off: the bot can read people's messages"), t("Privacy mode is on: in BotFather run /setprivacy, choose the bot, Disable, then remove and re-add the bot to the group")],
+    forum: [t("The group is a supergroup with Topics turned on"), t("Topics are off: in the group settings turn on Topics")],
+    admin: [t("The bot is an admin in the group"), t("The bot is not an admin: make it an admin in the group")],
+    pin: [t("The bot can pin messages"), t("The bot cannot pin messages: give it the Pin messages right")],
+    topics: [t("The bot can create topics"), t("The bot cannot create topics: give it the Manage topics right")],
+  };
+  const setup = tgState.setup
+    ? `<p class="sx-muted">${tHtml("Bot")}: ${escapeHtml(tgState.setup.botName)} · ${tHtml("Group")}: ${escapeHtml(tgState.setup.chatTitle)}</p>${tgState.setup.items
+        .map((i) => `<div class="sx-status ${i.ok ? "ok" : "warn"}">${escapeHtml(setupLabels[i.key][i.ok ? 0 : 1])}</div>`)
+        .join("")}`
+    : "";
+  const crew = tgCrewTokens();
+  const signed = accounts().filter(isLoggedIn);
+  const steps = [
+    "In Telegram open @BotFather, send /newbot, pick a name and a username ending in bot, then copy the token.",
+    "In BotFather send /setprivacy, choose the bot and pick Disable, so the bot can read people's messages in the group.",
+    "Create a Telegram group, open its settings and turn on Topics (the group becomes a supergroup).",
+    "Add the bot to the group and make it an admin with the rights Pin messages and Manage topics.",
+    "Find the group Chat ID (it starts with -100): for example forward a message from the group to @RawDataBot or @getidsbot and copy chat id.",
+    "Here: fill in the Chat ID, turn Telegram on, Save, then Set token for the main bot and press Check setup.",
+    "Optional: make one bot per crew member in BotFather (add each to the group) and set its token below, so each crew member shows with their own name and photo.",
+  ];
+  return card(
+    t("Ruang Sinaps over Telegram"),
+    `${state}
+     ${tgState.error ? `<div class="sx-status warn">${escapeHtml(tgState.error)}</div>` : ""}
+     <p class="sx-muted">${tHtml("A third server type next to Supabase and Cloudflare: a Telegram group with Topics. Each Telegram topic becomes a topic in Ruang Sinaps. Only the official Telegram Bot API is used.")}</p>
+     ${checkbox("tg-enabled", officeServer.telegramEnabled, t("Use Telegram for Ruang Sinaps"))}
+     <label class="sx-field"><span>${tHtml("Group Chat ID")}</span><input id="tg-chat" class="sx-input" value="${escapeHtml(officeServer.telegramChatId)}" placeholder="-1001234567890"/></label>
+     <div class="sx-row"><button class="sx-btn sx-primary" data-act="tg-save">${tHtml("Save")}</button></div>
+     <div class="sx-row"><span>${tHtml("Main bot token")}: ${officeKeyState(OFFICE_TG_READER)}</span><button class="sx-btn" data-act="tg-key">${tHtml("Set token")}</button></div>
+     <div class="sx-row"><button class="sx-btn" data-act="tg-check">${tHtml("Check setup")}</button><button class="sx-btn" data-act="tg-refresh">${tHtml("Fetch new messages now")}</button>${tgState.error && tgState.stopped ? `<button class="sx-btn" data-act="tg-webhook">${tHtml("Remove webhook")}</button>` : ""}</div>
+     ${setup}
+     <h4 class="sx-sub">${tHtml("Topics")}</h4>
+     <div class="sx-row"><input id="tg-topic-name" class="sx-input" maxlength="128" placeholder="${tHtml("New topic name")}"/><button class="sx-btn" data-act="tg-topic-create">${tHtml("Create in Telegram")}</button></div>
+     <div class="sx-row"><input id="tg-topic-id" class="sx-input" inputmode="numeric" maxlength="12" placeholder="${tHtml("Topic number")}"/><input id="tg-topic-addname" class="sx-input" maxlength="128" placeholder="${tHtml("Topic name")}"/><button class="sx-btn" data-act="tg-topic-add">${tHtml("Add existing topic")}</button></div>
+     <h4 class="sx-sub">${tHtml("Bot per crew member (optional)")}</h4>
+     <p class="sx-muted">${tHtml("Without its own bot, a crew member's messages go through the main bot with their name written in front.")}</p>
+     ${signed
+       .map(
+         (a) =>
+           `<div class="sx-row"><span>${escapeHtml(accLabel(a))}: ${crew[k(a)] ? tHtml("Saved") : tHtml("Not set up yet")}</span><button class="sx-btn" data-act="tg-key" data-acc="${escapeHtml(k(a))}">${tHtml("Set token")}</button></div>`
+       )
+       .join("") || `<p class="sx-muted">${tHtml("No logged-in accounts yet")}</p>`}
+     <h4 class="sx-sub">${tHtml("Telegram limits")}</h4>
+     <ul class="sx-list">
+       <li>${tHtml("Telegram keeps messages the bot has not fetched for only 24 hours. Older ones are lost, so open a Telegram topic or press Fetch at least once a day.")}</li>
+       <li>${tHtml("The bot must be an admin to pin messages and create topics.")}</li>
+       <li>${tHtml("Privacy mode must be turned off in BotFather, or the bot cannot read people's messages in the group.")}</li>
+       <li>${tHtml("A bot does not receive messages from other bots. Messages from crew bots on another device do not appear here.")}</li>
+       <li>${tHtml("The Bot API has no topic list: topics appear when someone creates them, when the app creates them, or when you add them by number.")}</li>
+       <li>${tHtml("Attachments are not supported in Telegram topics yet.")}</li>
+     </ul>
+     <details><summary>${tHtml("Setup guide, step by step")}</summary><ol class="sx-list">${steps.map((x) => `<li>${tHtml(x)}</li>`).join("")}</ol></details>`
+  );
+}
+
 function serverTopicExtras(g: GroupChatRecord): string {
   const id = g.id.slice(SERVER_ROOM_PREFIX.length);
   const signed = accounts().filter(isLoggedIn);
@@ -1645,6 +1956,7 @@ function ruangServerCard(): string {
 
 function topicExtras(g: GroupChatRecord): string {
   if (g.id.startsWith(SERVER_ROOM_PREFIX)) return serverTopicExtras(g);
+  if (g.id.startsWith(TG_ROOM_PREFIX)) return tgTopicExtras(g);
   const signed = accounts().filter(isLoggedIn);
   const sum = roomSummaries[g.id];
   const waiting = pendingReplies.some((p) => p.kind === "summary" && p.ref === g.id);
@@ -1666,7 +1978,7 @@ function topicExtras(g: GroupChatRecord): string {
 
 function ruangCtx(): RuangCtx {
   return {
-    rooms: [...(snap?.groupChats ?? []), ...serverTopics()],
+    rooms: [...(snap?.groupChats ?? []), ...serverTopics(), ...telegramTopics()],
     findAcc,
     accKey: k,
     accLabel,
@@ -1697,8 +2009,9 @@ function officeRooms(): string {
 /** Setelah render: tandai topik terbuka sudah dibaca, gulir ke pesan terbaru bila diminta. */
 function afterRuangRender(el: HTMLElement): void {
   srvSyncPolling();
+  tgSyncPolling();
   if (page !== "office" || officeTab !== "rooms" || !ruang.open) return;
-  const g = [...(snap?.groupChats ?? []), ...serverTopics()].find((x) => x.id === ruang.open);
+  const g = [...(snap?.groupChats ?? []), ...serverTopics(), ...telegramTopics()].find((x) => x.id === ruang.open);
   if (!g) return;
   const last = g.messages[g.messages.length - 1]?.createdAtMs ?? 0;
   const m = topicMeta(g.id);
@@ -1941,6 +2254,7 @@ function officeServerPage(): string {
        <div class="sx-row"><button class="sx-btn sx-primary" data-act="srv-save">${tHtml("Save settings")}</button></div>`
     )}
     ${ruangServerCard()}
+    ${telegramCard()}
     ${card(
       t("Server keys and connection test"),
       `<p class="sx-muted">${tHtml("Keys are stored only in this device's PIN vault. Use the Supabase publishable key (sb_publishable_…), never the secret or service_role key.")}</p>
@@ -3463,10 +3777,12 @@ async function onClick(ev: Event): Promise<void> {
       return;
     case "rs-pin-msg": {
       const m = topicMeta(btn.dataset.gid ?? "");
-      m.pinnedMsgId = m.pinnedMsgId === id ? undefined : id;
+      const wasPinned = m.pinnedMsgId === id;
+      m.pinnedMsgId = wasPinned ? undefined : id;
       saveRuang();
       render();
       await pushServerTopic(btn.dataset.gid ?? "");
+      if ((btn.dataset.gid ?? "").startsWith(TG_ROOM_PREFIX)) await tgPin(id, wasPinned);
       return;
     }
     case "rs-goto": {
@@ -3485,6 +3801,10 @@ async function onClick(ev: Event): Promise<void> {
       const gid = btn.dataset.gid ?? "";
       const text = val(`room-msg-${gid}`).trim();
       const files = ruangFiles[gid] ?? [];
+      if (gid.startsWith(TG_ROOM_PREFIX)) {
+        await tgSend(gid, text, files.length > 0);
+        return;
+      }
       if (gid.startsWith(SERVER_ROOM_PREFIX)) {
         const c = ruangServerClient();
         const roomId = gid.slice(SERVER_ROOM_PREFIX.length);
@@ -3549,10 +3869,13 @@ async function onClick(ev: Event): Promise<void> {
       const r = btn.dataset.r ?? "";
       if (!id || !r) return;
       const cur = reactions[id] ?? [];
-      reactions[id] = cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r];
+      // Telegram: bot hanya bisa memberi satu reaksi per pesan, jadi pilihan baru menggantikan yang lama.
+      if (id.startsWith(TG_MSG_PREFIX)) reactions[id] = cur.includes(r) ? [] : [r];
+      else reactions[id] = cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r];
       if (reactions[id].length === 0) delete reactions[id];
       saveJson("reactions", reactions);
       render();
+      if (id.startsWith(TG_MSG_PREFIX)) await tgReact(id);
       return;
     }
     case "room-bell": {
@@ -3745,6 +4068,116 @@ async function onClick(ev: Event): Promise<void> {
         return;
       }
       await guard("vault", () => vaultSet(name, value || null));
+      render();
+      return;
+    }
+    case "tg-save": {
+      const raw = val("tg-chat").trim();
+      const chat = raw ? validChatId(raw) : "";
+      if (chat === null) {
+        setFlash(t("Telegram: the group Chat ID must look like -100xxxxxxxxxx (a supergroup with Topics)."));
+        return;
+      }
+      officeServer.telegramEnabled = (document.getElementById("tg-enabled") as HTMLInputElement | null)?.checked ?? false;
+      if (chat !== officeServer.telegramChatId) {
+        officeServer.telegramChatId = chat;
+        tgStore = emptyStore(chat);
+        saveTg();
+      }
+      tgState.stopped = false;
+      tgState.error = "";
+      persist();
+      setFlash(t("Saved"));
+      return;
+    }
+    case "tg-key": {
+      const acc = btn.dataset.acc ?? "";
+      const name = acc ? tgCrewName(acc) : OFFICE_TG_READER;
+      if (acc && !findAcc(acc)) return;
+      if (!vaultUnlocked()) {
+        page = "security";
+        setFlash(t("Unlock the vault first"));
+        return;
+      }
+      const value = window.prompt(t("Paste the bot token from BotFather (leave empty to remove)"))?.trim();
+      if (value === undefined) return;
+      if (value && !validBotToken(value)) {
+        setFlash(t("Telegram: that does not look like a bot token (format 123456789:AA…)."));
+        return;
+      }
+      await guard("vault", () => vaultSet(name, value || null));
+      tgBots.clear();
+      tgState.stopped = false;
+      render();
+      return;
+    }
+    case "tg-check": {
+      const bot = tgReaderBot();
+      const chat = validChatId(officeServer.telegramChatId);
+      if (!bot || !chat) {
+        setFlash(t("Telegram: fill in the group Chat ID and the main bot token first."));
+        return;
+      }
+      tgState.setup = null;
+      tgState.error = "";
+      render();
+      try {
+        tgState.setup = await checkSetup(bot, chat);
+        tgState.stopped = false;
+      } catch (e) {
+        tgState.error = tgErrorText(e);
+      }
+      render();
+      return;
+    }
+    case "tg-refresh": {
+      const bot = tgReaderBot();
+      if (!bot || !tgActive()) {
+        setFlash(t("Telegram: turn it on and fill in the Chat ID and the main bot token first."));
+        return;
+      }
+      const r = await pollOnce(tgStore, bot, { timeoutSec: 0, failures: 0 });
+      tgState.error = r.error ? tgErrorText(r.error) : "";
+      if (r.stop) tgState.stopped = true;
+      saveTg();
+      setFlash(r.error ? tgState.error : t("Telegram: {0} new messages.", r.newMessages));
+      return;
+    }
+    case "tg-webhook": {
+      const bot = tgReaderBot();
+      if (!bot) return;
+      try {
+        await bot.deleteWebhook();
+        tgState.stopped = false;
+        tgState.error = "";
+        setFlash(t("Telegram: webhook removed. Messages are fetched by the app again."));
+      } catch (e) {
+        setFlash(tgErrorText(e));
+      }
+      return;
+    }
+    case "tg-topic-create": {
+      const name = val("tg-topic-name").trim();
+      const bot = tgReaderBot();
+      if (!name || !bot || !tgActive()) return;
+      try {
+        const r = await bot.createTopic(tgStore.chatId, name);
+        addTopic(tgStore, r.message_thread_id, r.name);
+        saveTg();
+        setFlash(t("Telegram topic created: {0}", r.name));
+      } catch (e) {
+        setFlash(tgErrorText(e));
+      }
+      return;
+    }
+    case "tg-topic-add": {
+      const thread = Number(val("tg-topic-id").trim());
+      const name = val("tg-topic-addname").trim();
+      if (!tgActive() || !addTopic(tgStore, thread, name)) {
+        setFlash(t("Telegram: fill in the topic number and name."));
+        return;
+      }
+      saveTg();
       render();
       return;
     }

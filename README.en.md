@@ -4,12 +4,7 @@
 
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-0064e0?style=flat-square)](https://linux.do/)
 
-## Join the Community
-
-<p>
-</p>
-
-> Bug reports, feature requests, and multi-account workflows | QQ Group: **`1134249277`** | WeChat QR above | [Telegram Group](https://t.me/+MvesIGdQFGxiODk9)
+> (The original author's QQ/WeChat/Telegram community section was removed from this copy. Sinaps Hub has no community group yet; report issues at GitHub Issues Amaan31/sinapshub.)
 
 A cross-platform (macOS / Windows / Android / iOS) multi-account isolation, quick-switching, and multi-agent collaboration workbench built with Tauri 2. Installed app name: **叠号** (English UI supported).
 

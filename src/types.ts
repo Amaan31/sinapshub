@@ -802,7 +802,6 @@ export interface CommunityQrInfo {
   qrDataUrl: string | null;
   wechatQrDataUrl: string | null;
   wechatId: string;
-  telegramUrl: string;
   groupTip: string;
   githubUrl: string;
   updatedAt: string | null;

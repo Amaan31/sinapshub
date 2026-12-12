@@ -1107,7 +1107,6 @@ const COMMUNITY_QR_JSON_URL: &str =
   "https://raw.githubusercontent.com/Amaan31/sinapshub/main/community.json";
 const COMMUNITY_DISCUSSIONS_URL: &str =
   "https://github.com/Amaan31/sinapshub/issues";
-const COMMUNITY_TELEGRAM_URL: &str = "";
 const MAX_QR_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 static COMMUNITY_QR_CACHE: tokio::sync::OnceCell<
   tokio::sync::Mutex<Option<(std::time::Instant, CommunityQrInfo)>>,
@@ -1121,7 +1120,6 @@ pub struct CommunityQrInfo {
   pub qr_data_url: Option<String>,
   pub wechat_qr_data_url: Option<String>,
   pub wechat_id: String,
-  pub telegram_url: String,
   pub group_tip: String,
   pub github_url: String,
   pub updated_at: Option<String>,
@@ -1136,7 +1134,6 @@ struct RemoteCommunityConfig {
   qr_url: Option<String>,
   wechat_qr_url: Option<String>,
   wechat_id: Option<String>,
-  telegram_url: Option<String>,
   group_tip: Option<String>,
   github_url: Option<String>,
   updated_at: Option<String>,
@@ -1144,12 +1141,11 @@ struct RemoteCommunityConfig {
 
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
-    title: "加入「Sinaps Hub」AI交流群".to_string(),
-    subtitle: "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法".to_string(),
+    title: "Sinaps Hub di GitHub".to_string(),
+    subtitle: "Laporan masalah dan permintaan fitur lewat GitHub Issues".to_string(),
     qr_data_url: None,
     wechat_qr_data_url: None,
     wechat_id: String::new(),
-    telegram_url: COMMUNITY_TELEGRAM_URL.to_string(),
     group_tip: "Sinaps Hub belum punya grup komunitas. Laporan masalah lewat GitHub Issues Amaan31/sinapshub.".to_string(),
     github_url: COMMUNITY_DISCUSSIONS_URL.to_string(),
     updated_at: None,
@@ -1247,13 +1243,6 @@ async fn load_remote_community_qr() -> Result<CommunityQrInfo, String> {
   }
   if let Some(v) = cfg.wechat_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
     info.wechat_id = v;
-  }
-  if let Some(v) = cfg
-    .telegram_url
-    .map(|s| s.trim().to_string())
-    .filter(|s| Url::parse(s).is_ok_and(|u| u.scheme() == "https"))
-  {
-    info.telegram_url = v;
   }
   if let Some(v) = cfg.group_tip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
     info.group_tip = v;

@@ -22,6 +22,8 @@ const ALLOWED_HOSTS: &[&str] = &[
   // Avatar bikinan AI (key API gambar milik pengguna sendiri)
   "api.openai.com",
   "api.x.ai",
+  // Gelombang M: Ruang Sinaps lewat Telegram (Bot API resmi; token bot milik pengguna, ada di path URL)
+  "api.telegram.org",
 ];
 
 /// Server Kantor milik pengguna sendiri (Supabase + Worker cermin di akun Cloudflare terpisah).
@@ -121,9 +123,16 @@ pub async fn http_request(req: SinapsHttpRequest) -> Result<SinapsHttpResponse, 
     }
     builder = builder.body(body);
   }
-  let resp = builder.send().await.map_err(|e| format!("Request failed: {e}"))?;
+  // without_url(): galat reqwest menyertakan URL; untuk Telegram token bot ada di path URL, jadi URL dibuang.
+  let resp = builder
+    .send()
+    .await
+    .map_err(|e| format!("Request failed: {}", e.without_url()))?;
   let status = resp.status().as_u16();
-  let bytes = resp.bytes().await.map_err(|e| format!("Read failed: {e}"))?;
+  let bytes = resp
+    .bytes()
+    .await
+    .map_err(|e| format!("Read failed: {}", e.without_url()))?;
   let slice = if bytes.len() > MAX_BODY_BYTES { &bytes[..MAX_BODY_BYTES] } else { &bytes[..] };
   Ok(SinapsHttpResponse { status, body: String::from_utf8_lossy(slice).to_string() })
 }
@@ -211,6 +220,14 @@ mod tests {
     assert!(!host_allowed("https://evil.example.com/"));
     assert!(!host_allowed("https://api.instabox.sh.evil.com/"));
     assert!(!host_allowed("not a url"));
+  }
+
+  #[test]
+  fn telegram_bot_api_only() {
+    assert!(host_allowed("https://api.telegram.org/bot123/getMe"));
+    assert!(!host_allowed("http://api.telegram.org/bot123/getMe"));
+    assert!(!host_allowed("https://telegram.org/"));
+    assert!(!host_allowed("https://api.telegram.org.evil.com/"));
   }
 
   #[test]

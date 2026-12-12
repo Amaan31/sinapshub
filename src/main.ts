@@ -3786,9 +3786,9 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
           <span>${updateState.result?.hasUpdate ? t("新版") : t("更新")}</span>
           ${updateState.result?.hasUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}
         </button>
-        <button id="community-btn" style="display:none" class="wx-rail-util-btn" title="${tHtml("加入 AI 交流群 · QQ 1134249277")}" type="button">
+        <button id="community-btn" style="display:none" class="wx-rail-util-btn" title="${tHtml("Sinaps Hub on GitHub")}" type="button">
           ${ICON_COMMUNITY}
-          <span>${tHtml("交流群")}</span>
+          <span>${tHtml("Sinaps Hub on GitHub")}</span>
         </button>
         <button id="sponsor-btn" style="display:none" class="wx-rail-util-btn" title="${tHtml("Token 赞助 · 支持项目持续维护")}" type="button">
           ${ICON_SPONSOR}
@@ -6489,7 +6489,7 @@ function renderUpdateModal(): string {
         ${bodyHtml}
         <div class="modal-footer">
           <button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${tHtml("关闭")}</button>
-          <button id="update-community-btn" style="display:none" class="btn" type="button">${tHtml("交流群")}</button>
+          <button id="update-community-btn" style="display:none" class="btn" type="button">${tHtml("Sinaps Hub on GitHub")}</button>
           ${pageBtn}
           ${primaryBtn}
         </div>
@@ -6529,47 +6529,18 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return renderUpdateModal();
   }
   if (modal.kind === "community") {
+    // Sinaps Hub belum punya grup komunitas; sisa grup QQ/WeChat/Telegram pembuat upstream dihapus (Gelombang M).
     const info = modal.data;
-    const qqQrSrc = info?.qrDataUrl || "";
-    const wechatQrSrc = info?.wechatQrDataUrl || "";
-    const groupNumber = info?.wechatId || "";
-    const telegramUrl = info?.telegramUrl || "";
-    const qrBody = modal.loading
-      ? `<div class="community-qr-placeholder"><div class="community-spinner"></div><span>${tHtml("正在获取最新交流群二维码…")}</span></div>`
-      : `
-        <div class="community-qr-grid">
-          <div class="community-qr-item">
-            <div class="community-qr-label">${tHtml("QQ 交流群")}</div>
-            <div class="community-qr-frame"><img src="${escapeHtml(qqQrSrc)}" alt="${tHtml("QQ交流群二维码")}" class="community-qr-img" /></div>
-          </div>
-          <div class="community-qr-item">
-            <div class="community-qr-label">${tHtml("微信交流群")}</div>
-            <div class="community-qr-frame"><img src="${escapeHtml(wechatQrSrc)}" alt="${tHtml("微信交流群二维码")}" class="community-qr-img" /></div>
-          </div>
-        </div>
-      `;
-
+    const githubUrl = info?.githubUrl || "https://github.com/Amaan31/sinapshub/issues";
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card community-modal-card">
-          <div class="modal-title">${escapeHtml(t(info?.title || "加入「Sinaps Hub」AI交流群"))}</div>
-          <div class="modal-desc">${escapeHtml(t(info?.subtitle || "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法"))}</div>
-          <div class="community-qr-stage">${qrBody}</div>
-          <div class="community-tip-box">${escapeHtml(t(info?.groupTip || "可扫码加入 QQ 群（群号 1134249277）或微信群，也可直接加入 Telegram 群组。"))}</div>
-          <div class="community-wechat-row">
-            <span>${tHtml("QQ 群号：")}<code>${escapeHtml(groupNumber)}</code></span>
-            <button id="community-copy-wechat-btn" class="btn mini-test-btn" data-copy-wechat="${escapeHtml(groupNumber)}" type="button">${tHtml("复制群号")}</button>
-          </div>
-          <div class="community-wechat-row">
-            <span>${tHtml("Telegram 群组：")}</span>
-            <button id="community-open-telegram-btn" class="btn mini-test-btn" data-telegram-url="${escapeHtml(telegramUrl)}" type="button">${tHtml("打开 Telegram 群")}</button>
-            <button id="community-copy-telegram-btn" class="btn mini-test-btn" data-copy-telegram="${escapeHtml(telegramUrl)}" type="button">${tHtml("复制链接")}</button>
-          </div>
-          ${info?.updatedAt ? `<div class="modal-hint">${tHtml("更新时间：{0}", escapeHtml(info.updatedAt))}</div>` : ""}
+          <div class="modal-title">${tHtml("Sinaps Hub on GitHub")}</div>
+          <div class="modal-desc">${tHtml("Report problems and request features through GitHub Issues.")}</div>
+          <div class="community-tip-box">${tHtml("Sinaps Hub has no community group yet. Use GitHub Issues at Amaan31/sinapshub.")}</div>
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("关闭")}</button>
-            <button id="community-open-github-btn" class="btn" data-github-url="${escapeHtml(info?.githubUrl || "https://github.com/Amaan31/sinapshub/issues")}" type="button">${tHtml("GitHub 讨论区")}</button>
-            <button id="community-refresh-btn" class="btn primary" type="button" ${modal.loading ? "disabled" : ""}>${modal.loading ? t("刷新中...") : t("刷新二维码")}</button>
+            <button id="community-open-github-btn" class="btn primary" data-github-url="${escapeHtml(githubUrl)}" type="button">${tHtml("Open GitHub Issues")}</button>
           </div>
         </div>
       </div>
@@ -10328,8 +10299,8 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
           <button id="community-btn" style="display:none" class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_COMMUNITY}</span>
             <span class="me-cell-main">
-              <span class="me-cell-label">${tHtml("AI 交流群")}</span>
-              <span class="me-cell-sub">${tHtml("QQ 群 1134249277 · 微信群 · Telegram 群")}</span>
+              <span class="me-cell-label">${tHtml("Sinaps Hub on GitHub")}</span>
+              <span class="me-cell-sub">${tHtml("GitHub Issues · Amaan31/sinapshub")}</span>
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
@@ -14225,30 +14196,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#update-community-btn")?.addEventListener("click", () => {
     void openCommunityModal(false);
-  });
-
-  document.querySelector("#community-refresh-btn")?.addEventListener("click", () => {
-    if (modal.kind === "community" && !modal.loading) {
-      void openCommunityModal(true);
-    }
-  });
-
-  document.querySelector("#community-copy-wechat-btn")?.addEventListener("click", (ev) => {
-    const btn = ev.currentTarget as HTMLButtonElement;
-    const wechatId = btn.dataset.copyWechat ?? "";
-    void copyTextWithFlash(wechatId, btn, t("已复制群号"));
-  });
-
-  document.querySelector("#community-copy-telegram-btn")?.addEventListener("click", (ev) => {
-    const btn = ev.currentTarget as HTMLButtonElement;
-    const telegramUrl = btn.dataset.copyTelegram ?? "";
-    void copyTextWithFlash(telegramUrl, btn, t("已复制链接"));
-  });
-
-  document.querySelector("#community-open-telegram-btn")?.addEventListener("click", async (ev) => {
-    const url = (ev.currentTarget as HTMLButtonElement).dataset.telegramUrl;
-    if (!url) return;
-    await invoke("open_external_url", { url }).catch(() => {});
   });
 
   document.querySelector("#community-open-github-btn")?.addEventListener("click", async (ev) => {
