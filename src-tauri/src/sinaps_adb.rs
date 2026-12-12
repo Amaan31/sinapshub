@@ -37,6 +37,7 @@ pub const A_WRTE: u32 = 0x4554_5257;
 pub const A_STLS: u32 = 0x534c_5453;
 
 pub const A_VERSION: u32 = 0x0100_0001;
+pub const A_STLS_VERSION: u32 = 0x0100_0000;
 pub const MAX_PAYLOAD: u32 = 256 * 1024;
 /// Batas paket yang diterima (perangkat lama/baru bisa menegosiasikan hingga 1 MiB).
 const MAX_INCOMING: u32 = 1024 * 1024;
@@ -243,6 +244,21 @@ pub fn normalize_address(input: &str) -> Result<String, String> {
   Ok(format!("{host}:{port}"))
 }
 
+/// Alamat port pairing ("Sambungkan dengan kode"): port wajib diisi (berubah tiap kali dialog dibuka).
+pub fn normalize_pair_address(input: &str) -> Result<String, String> {
+  let s = input.trim();
+  let s = s.strip_prefix("adb://").unwrap_or(s);
+  let has_port = if let Some(rest) = s.strip_prefix('[') {
+    rest.find(']').map(|e| rest[e + 1..].starts_with(':')).unwrap_or(false)
+  } else {
+    matches!(s.rsplit_once(':'), Some((h, _)) if !h.contains(':'))
+  };
+  if !has_port {
+    return Err("ADB_PAIR_NEED_PORT".into());
+  }
+  normalize_address(s)
+}
+
 /// Keluaran `wm size`: "Physical size: 1080x2340" dan mungkin "Override size: 720x1560" (dipakai bila ada).
 pub fn parse_wm_size(out: &str) -> Option<(u32, u32)> {
   let grab = |label: &str| {
@@ -345,10 +361,83 @@ pub fn input_command(action: &InputAction, size: (u32, u32)) -> Result<String, S
 // Bagian jaringan.
 // ---------------------------------------------------------------------------------------------
 
+/// Sambungan polos atau TLS (port Wireless debugging mewajibkan STLS).
+enum Io {
+  Plain(TcpStream),
+  Tls(Box<crate::sinaps_adb_pair::ClientTls>),
+  Gone,
+}
+
+impl tokio::io::AsyncRead for Io {
+  fn poll_read(
+    self: std::pin::Pin<&mut Self>,
+    cx: &mut std::task::Context<'_>,
+    buf: &mut tokio::io::ReadBuf<'_>,
+  ) -> std::task::Poll<std::io::Result<()>> {
+    match self.get_mut() {
+      Io::Plain(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+      Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_read(cx, buf),
+      Io::Gone => std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into())),
+    }
+  }
+}
+
+impl tokio::io::AsyncWrite for Io {
+  fn poll_write(
+    self: std::pin::Pin<&mut Self>,
+    cx: &mut std::task::Context<'_>,
+    buf: &[u8],
+  ) -> std::task::Poll<std::io::Result<usize>> {
+    match self.get_mut() {
+      Io::Plain(s) => std::pin::Pin::new(s).poll_write(cx, buf),
+      Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_write(cx, buf),
+      Io::Gone => std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into())),
+    }
+  }
+
+  fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    match self.get_mut() {
+      Io::Plain(s) => std::pin::Pin::new(s).poll_flush(cx),
+      Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_flush(cx),
+      Io::Gone => std::task::Poll::Ready(Ok(())),
+    }
+  }
+
+  fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    match self.get_mut() {
+      Io::Plain(s) => std::pin::Pin::new(s).poll_shutdown(cx),
+      Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_shutdown(cx),
+      Io::Gone => std::task::Poll::Ready(Ok(())),
+    }
+  }
+}
+
 struct Conn {
-  stream: TcpStream,
+  stream: Io,
   peer_version: u32,
   next_id: u32,
+  /// Alamat tujuan (untuk SNI/nama server TLS).
+  address: String,
+  tls: bool,
+}
+
+impl Conn {
+  /// STLS: balas STLS lalu jabat tangan TLS 1.3 dengan sertifikat kunci adb (alur host AOSP:
+  /// `case A_STLS: send_tls_request(t); adb_auth_tls_handshake(t);`).
+  async fn upgrade_tls(&mut self, key: &RsaPrivateKey) -> Result<(), String> {
+    self.send(Packet { cmd: A_STLS, arg0: A_STLS_VERSION, arg1: 0, data: vec![] }).await?;
+    let tcp = match std::mem::replace(&mut self.stream, Io::Gone) {
+      Io::Plain(t) => t,
+      other => {
+        self.stream = other;
+        return Err("ADB_BAD_PACKET: STLS ganda".into());
+      }
+    };
+    let tls = crate::sinaps_adb_pair::tls_client(tcp, &self.address, key).await?;
+    self.stream = Io::Tls(Box::new(tls));
+    self.tls = true;
+    Ok(())
+  }
 }
 
 impl Conn {
@@ -540,6 +629,12 @@ async fn handshake(conn: &mut Conn, key: &RsaPrivateKey) -> Result<String, Strin
     let wait = Duration::from_secs(if sent_pub { 60 } else { 10 });
     let p = match conn.recv(wait).await {
       Err(e) if e == "ADB_TIMEOUT" && sent_pub => return Err("ADB_AUTH_TIMEOUT".into()),
+      // TLS 1.3: penolakan sertifikat klien oleh perangkat baru terlihat saat membaca sesudah
+      // jabat tangan (alert/putus), bukan saat jabat tangan itu sendiri.
+      // (recv hanya menghasilkan ADB_IO / ADB_BAD_PACKET / ADB_TIMEOUT; putus/EOF = ADB_IO.)
+      Err(e) if conn.tls && (e.starts_with("ADB_IO") || e.starts_with("ADB_BAD_PACKET")) => {
+        return Err(format!("ADB_TLS_UNAUTHORIZED: {e}"))
+      }
       other => other?,
     };
     match p.cmd {
@@ -548,7 +643,15 @@ async fn handshake(conn: &mut Conn, key: &RsaPrivateKey) -> Result<String, Strin
         let banner = String::from_utf8_lossy(&p.data).trim_end_matches('\0').to_string();
         return Ok(banner);
       }
-      A_STLS => return Err("ADB_TLS_REQUIRED".into()),
+      A_STLS => {
+        if conn.tls {
+          return Err("ADB_BAD_PACKET: STLS ganda".into());
+        }
+        conn.upgrade_tls(key).await.map_err(|e| {
+          // Perangkat memutus jabat tangan bila kunci app belum dipasangkan (adb_keys tidak memuatnya).
+          if e.starts_with("ADB_TLS_HANDSHAKE_FAILED") { format!("ADB_TLS_UNAUTHORIZED: {e}") } else { e }
+        })?;
+      }
       A_AUTH if p.arg0 == AUTH_TOKEN => {
         if !sent_sig {
           let sig = sign_token(key, &p.data)?;
@@ -585,6 +688,8 @@ pub struct ConnectInfo {
   pub banner: String,
   pub width: Option<u32>,
   pub height: Option<u32>,
+  /// true bila sambungan memakai TLS (port Wireless debugging).
+  pub tls: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -603,15 +708,16 @@ pub async fn connect(address: &str, key: &RsaPrivateKey) -> Result<ConnectInfo, 
     .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
     .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
   let _ = stream.set_nodelay(true);
-  let mut conn = Conn { stream, peer_version: 0, next_id: 1 };
+  let mut conn = Conn { stream: Io::Plain(stream), peer_version: 0, next_id: 1, address: addr.clone(), tls: false };
   let banner = handshake(&mut conn, key).await?;
   let size = conn
     .run("exec:wm size", SMALL_CAP)
     .await
     .ok()
     .and_then(|o| parse_wm_size(&String::from_utf8_lossy(&o)));
+  let tls = conn.tls;
   sessions().lock().await.insert(addr.clone(), Session { conn, size });
-  Ok(ConnectInfo { address: addr, banner, width: size.map(|s| s.0), height: size.map(|s| s.1) })
+  Ok(ConnectInfo { address: addr, banner, width: size.map(|s| s.0), height: size.map(|s| s.1), tls })
 }
 
 pub async fn disconnect(address: &str) {
@@ -1027,7 +1133,7 @@ mod tests {
     let png_for_server = png.clone();
     let server = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.unwrap();
-      let mut c = Conn { stream, peer_version: A_VERSION, next_id: 1 };
+      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false };
       let p = c.recv(Duration::from_secs(5)).await.unwrap();
       assert_eq!(p.cmd, A_CNXN);
       let token = [9u8; 20];
@@ -1084,17 +1190,21 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn stls_is_reported_honestly() {
+  async fn stls_reply_then_tls_attempt() {
     use tokio::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
-    tokio::spawn(async move {
+    let got = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.unwrap();
-      let mut c = Conn { stream, peer_version: A_VERSION, next_id: 1 };
+      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false };
       let _ = c.recv(Duration::from_secs(5)).await.unwrap();
-      c.send(Packet { cmd: A_STLS, arg0: 0x0100_0000, arg1: 0, data: vec![] }).await.unwrap();
-      tokio::time::sleep(Duration::from_millis(200)).await;
+      c.send(Packet { cmd: A_STLS, arg0: A_STLS_VERSION, arg1: 0, data: vec![] }).await.unwrap();
+      // Host harus membalas STLS (versi 0x01000000) sebelum memulai TLS; lalu kita putus.
+      let reply = c.recv(Duration::from_secs(5)).await.unwrap();
+      (reply.cmd, reply.arg0)
     });
-    assert_eq!(connect(&addr, test_key()).await.unwrap_err(), "ADB_TLS_REQUIRED");
+    let err = connect(&addr, test_key()).await.unwrap_err();
+    assert_eq!(got.await.unwrap(), (A_STLS, A_STLS_VERSION));
+    assert!(err.starts_with("ADB_TLS_"), "{err}");
   }
 }

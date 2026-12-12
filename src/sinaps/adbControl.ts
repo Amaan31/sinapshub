@@ -11,6 +11,13 @@ interface ConnectInfo {
   banner: string;
   width: number | null;
   height: number | null;
+  /** true bila sambungan memakai TLS (port Wireless debugging yang sudah dipasangkan). */
+  tls?: boolean;
+}
+
+interface PairResult {
+  guid: string;
+  fingerprint: string;
 }
 
 interface Frame {
@@ -52,9 +59,32 @@ export function adbErrorText(e: unknown, address = ""): string {
         address
       );
     case "ADB_TLS_REQUIRED":
+    case "ADB_TLS_UNAUTHORIZED":
+    case "ADB_TLS_HANDSHAKE_FAILED":
       return t(
-        "This port is a Wireless debugging port that needs pairing with a code (TLS). That is not supported yet; use the adb tcpip port (usually 5555)."
+        "This is a Wireless debugging port and the device did not accept this app's key over TLS. The app is probably not paired with this device yet: use \"Pair with code\" below, then press Reconnect."
       );
+    case "ADB_TLS_TIMEOUT":
+      return t("The secure (TLS) handshake with the device took too long. Check the network, then try again.");
+    case "ADB_TLS_CONFIG":
+    case "ADB_TLS_EXPORT":
+    case "ADB_CERT":
+    case "ADB_PAIR_CRYPTO":
+      return t("Internal error while preparing the secure connection: {0}", raw);
+    case "ADB_PAIR_NEED_PORT":
+      return t("Enter the pairing address with its port, exactly as shown under \"Pair device with pairing code\" (for example 192.168.1.5:37123). The pairing port is different from the connect port and changes every time.");
+    case "ADB_PAIR_BAD_CODE":
+      return t("The pairing code must be the 6 digits shown on the device.");
+    case "ADB_PAIR_WRONG_CODE":
+      return t("Pairing failed: the code does not match. Check the 6 digits on the device (a new code appears every time the dialog is opened) and try again.");
+    case "ADB_PAIR_CLOSED":
+      return t("The device closed the pairing connection. The pairing dialog may have been closed or expired; open \"Pair device with pairing code\" again and use the new address and code.");
+    case "ADB_PAIR_TIMEOUT":
+      return t("The device did not answer the pairing in time. Keep the pairing dialog open on the device and try again.");
+    case "ADB_PAIR_PROTOCOL":
+    case "ADB_PAIR_BAD_MSG":
+    case "ADB_PAIR_IO":
+      return t("Pairing failed because the device answered in an unexpected way ({0}). Make sure the address is the pairing address, not the connect address.", raw);
     case "ADB_AUTH_TIMEOUT":
       return t("The device did not allow this app in time. Tap Allow on \"Allow USB debugging?\" on the device, then press Reconnect.");
     case "ADB_AUTH_REJECTED":
@@ -165,6 +195,63 @@ async function connect(): Promise<void> {
     if (!s.alive) return;
     setStatus(adbErrorText(e, s.address), true);
     showReconnect(true);
+    if (/^ADB_TLS_(REQUIRED|UNAUTHORIZED|HANDSHAKE_FAILED)/.test(String(e instanceof Error ? e.message : e))) {
+      const d = q<HTMLDetailsElement>(".sx-adb-pair");
+      if (d) d.open = true;
+    }
+  }
+}
+
+/** Isi awal alamat pairing: host perangkat + ":" (port pairing selalu beda, harus diketik). */
+export function pairHostGuess(address: string): string {
+  const a = address.trim();
+  const m = /^\[([^\]]+)\](?::\d+)?$/.exec(a);
+  if (m) return `[${m[1]}]:`;
+  const i = a.lastIndexOf(":");
+  const host = i > 0 && a.indexOf(":") === i ? a.slice(0, i) : a;
+  return host ? `${host}:` : "";
+}
+
+function setPairStatus(text: string, bad = false): void {
+  const el = q<HTMLElement>(".sx-adb-pair-status");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle("sx-bad", bad);
+}
+
+let pairing = false;
+
+async function pairWithCode(): Promise<void> {
+  const s = session;
+  if (!s || pairing) return;
+  const addr = q<HTMLInputElement>(".sx-adb-pair-addr")?.value.trim() ?? "";
+  const codeInput = q<HTMLInputElement>(".sx-adb-pair-code");
+  const code = (codeInput?.value ?? "").replace(/\s+/g, "");
+  if (!/^\d{6}$/.test(code)) {
+    setPairStatus(adbErrorText("ADB_PAIR_BAD_CODE"), true);
+    return;
+  }
+  if (!(await ensureAdbUnlocked(t("Pairing a device"), (m) => setPairStatus(m, true)))) return;
+  const btn = q<HTMLButtonElement>("[data-adb=pair]");
+  pairing = true;
+  if (btn) btn.disabled = true;
+  setPairStatus(t("Pairing with {0}… (the first time, creating the ADB key can take a few seconds)", addr));
+  try {
+    const r = await invoke<PairResult>("sinaps_adb_pair", { address: addr, code });
+    if (session !== s) return;
+    if (codeInput) codeInput.value = "";
+    setPairStatus(
+      r.guid
+        ? t("Paired with {0}. The device now trusts this app's key ({1}). Press Reconnect.", r.guid, r.fingerprint.slice(0, 16))
+        : t("Paired. The device now trusts this app's key ({0}). Press Reconnect.", r.fingerprint.slice(0, 16))
+    );
+    if (!s.connected) showReconnect(true);
+  } catch (e) {
+    if (session !== s) return;
+    setPairStatus(adbErrorText(e, addr), true);
+  } finally {
+    pairing = false;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -254,7 +341,18 @@ export function openAdbControl(name: string, address: string): void {
       <button class="sx-btn" data-adb="text">${tHtml("Send text")}</button>
       <button class="sx-btn" data-adb="enter">Enter</button>
       <button class="sx-btn" data-adb="delete">⌫</button>
-    </div>`;
+    </div>
+    <details class="sx-adb-pair">
+      <summary>${tHtml("Pair with code (Wireless debugging)")}</summary>
+      <p class="sx-muted">${tHtml("On the device: Developer options › Wireless debugging › Pair device with pairing code. Enter the IP address & port and the 6-digit code shown in that dialog. The app's ADB key from your PIN vault is sent to the device; the code is not saved.")}</p>
+      <div class="sx-adb-bar">
+        <input class="sx-input sx-adb-pair-addr" inputmode="url" autocomplete="off" spellcheck="false" placeholder="${tHtml("Pairing IP:port, e.g. 192.168.1.5:37123")}" aria-label="${tHtml("Pairing IP address and port")}" value="${escapeHtml(pairHostGuess(address))}"/>
+        <input class="sx-input sx-adb-pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="${tHtml("6-digit code")}" aria-label="${tHtml("6-digit pairing code")}"/>
+        <button class="sx-btn" data-adb="pair">${tHtml("Pair")}</button>
+      </div>
+      <div class="sx-adb-pair-status" role="status"></div>
+      <p class="sx-muted">${tHtml("After pairing, Reconnect uses {0}. If the IP address & port on the main Wireless debugging screen is different, change this device's ADB address in Devices to that one.", escapeHtml(address))}</p>
+    </details>`;
   document.body.appendChild(el);
   session = { address, name, el, alive: true, connected: false, wake: null, down: null };
   const img = el.querySelector<HTMLImageElement>(".sx-adb-img");
@@ -271,6 +369,9 @@ export function openAdbControl(name: string, address: string): void {
         return;
       case "reconnect":
         void connect();
+        return;
+      case "pair":
+        void pairWithCode();
         return;
       case "back":
       case "home":

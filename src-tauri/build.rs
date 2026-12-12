@@ -188,6 +188,7 @@ const APP_COMMANDS: &[&str] = &[
   "sinaps_leases_leave_queue",
   "sinaps_leases_set_ttl",
   "sinaps_adb_disconnect",
+  "sinaps_adb_pair",
   "sinaps_ssh_key_status",
   "sinaps_ssh_key_create",
   "sinaps_ssh_key_public",

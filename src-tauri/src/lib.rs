@@ -22,6 +22,7 @@ mod self_hosted_sync;
 mod session_manager;
 mod sinaps_cookie_vault;
 mod sinaps_adb;
+mod sinaps_adb_pair;
 mod sinaps_agent;
 mod sinaps_leases;
 mod sinaps_local;
@@ -1492,6 +1493,15 @@ async fn sinaps_adb_connect(webview: tauri::Webview, address: String) -> Result<
   sinaps_adb_manager_only(&webview)?;
   let key = sinaps_adb_key(true).await?.ok_or_else(|| "ADB_KEY_INVALID".to_string())?;
   sinaps_adb::connect(&address, &key).await
+}
+
+/// Gelombang J: "Pasangkan dengan kode" (Wireless debugging Android 11+). Kunci adb app dari brankas PIN
+/// dikirim ke perangkat lewat protokol pairing resmi AOSP (SPAKE2 + TLS 1.3); kode 6 digit tidak disimpan.
+#[tauri::command]
+async fn sinaps_adb_pair(webview: tauri::Webview, address: String, code: String) -> Result<sinaps_adb_pair::PairResult, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let key = sinaps_adb_key(true).await?.ok_or_else(|| "ADB_KEY_INVALID".to_string())?;
+  sinaps_adb_pair::pair(&address, &code, &key).await
 }
 
 #[tauri::command]
@@ -4111,6 +4121,7 @@ pub fn run() {
       sinaps_leases_leave_queue,
       sinaps_leases_set_ttl,
       sinaps_adb_disconnect,
+      sinaps_adb_pair,
       sinaps_ssh_key_status,
       sinaps_ssh_key_create,
       sinaps_ssh_key_public,

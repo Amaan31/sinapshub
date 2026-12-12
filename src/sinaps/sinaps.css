@@ -795,6 +795,35 @@ html.sx-open body {
   flex: 1;
   min-width: 140px;
 }
+/* Gelombang J: Pasangkan dengan kode */
+.sx-adb-pair {
+  font-size: 0.85rem;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.sx-adb-pair summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+}
+.sx-adb-pair p {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.sx-adb-pair-addr {
+  flex: 2;
+  min-width: 160px;
+}
+.sx-adb-pair-code {
+  flex: 1;
+  min-width: 90px;
+  max-width: 130px;
+  letter-spacing: 0.15em;
+}
+.sx-adb-pair-status {
+  overflow-wrap: anywhere;
+  min-height: 1.2em;
+}
 /* Gelombang F: mesin kerja per akun */
 .sx-mc {
   margin: 8px 0;

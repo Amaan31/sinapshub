@@ -200,6 +200,7 @@
     "allow-sinaps-leases-leave-queue",
     "allow-sinaps-leases-set-ttl",
     "allow-sinaps-adb-disconnect",
+    "allow-sinaps-adb-pair",
     "allow-sinaps-ssh-key-status",
     "allow-sinaps-ssh-key-create",
     "allow-sinaps-ssh-key-public",
