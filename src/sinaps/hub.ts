@@ -58,6 +58,8 @@ import { adbErrorText, openAdbControl } from "./adbControl";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
+import { initMuseApi, loadMuseApiStatus, museApiCardBody, onMuseApiAction } from "./museApi";
+import { initMaster, loadMaster, masterPage, onMasterAction, onMasterChange } from "./master";
 import { confirmApprovalPin, ensureAdbUnlocked, type AdbKeyStatus } from "./pinGate";
 import {
   RuangServerClient,
@@ -105,6 +107,7 @@ import {
 // ======================= Status & data lokal =======================
 type Page =
   | "home"
+  | "master"
   | "accounts"
   | "health"
   | "broadcast"
@@ -1042,6 +1045,7 @@ function onSnapshot(next: ManagerSnapshot, fromBackendEvent = false): void {
 const PAGES: Array<{ id: Page; label: string }> = [
   { id: "home", label: "Overview" },
   { id: "accounts", label: "Accounts" },
+  { id: "master", label: "Master" },
   { id: "health", label: "Health & sessions" },
   { id: "broadcast", label: "Broadcast" },
   { id: "notify", label: "Notifications" },
@@ -1150,6 +1154,8 @@ function renderPage(): string {
       return pageStats();
     case "routines":
       return pageRoutines();
+    case "master":
+      return masterPage();
     case "devices":
       return pageDevices();
     case "security":
@@ -2105,7 +2111,7 @@ function pageDevices(): string {
          <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
-       <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Pairing with a 6-digit code (Wireless debugging) is not supported yet. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
+       <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Wireless debugging ports can be paired with a 6-digit code from Control › Pair with code. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
        <div class="sx-row"><button class="sx-btn" data-act="adb-key-show">${tHtml("Show ADB key")}</button><button class="sx-btn sx-danger" data-act="adb-key-reset">${tHtml("Reset ADB key")}</button></div>
        ${deviceStatus["adb-key"] ? `<div class="sx-muted">${escapeHtml(deviceStatus["adb-key"])}</div>` : ""}
        <p class="sx-muted">${tHtml("Terminal and AI agents use SSH. The app has its own SSH key (Ed25519); its private part never leaves the app. Paste the public key into ~/.ssh/authorized_keys on the machine (one line). The machine needs an Ed25519 host key (standard on Ubuntu).")}</p>
@@ -2127,6 +2133,7 @@ function pageDevices(): string {
     )}
     ${phoneCard()}
     ${card(t("Connect CLI agents (MCP)"), mcpmCardBody(isAndroid()))}
+    ${card(t("Muse API (OpenAI-compatible)"), museApiCardBody(isAndroid()))}
     ${rumahCard()}
     ${extensionsCard()}
     ${card(
@@ -2878,6 +2885,8 @@ async function onClick(ev: Event): Promise<void> {
   if (pageBtn) {
     page = pageBtn.dataset.page as Page;
     if (page === "accounts") void fetchReports(false);
+    if (page === "master") void loadMaster().then(render);
+    if (page === "devices") void loadMuseApiStatus().then(render);
     if (page === "notify") {
       notifications.forEach((n) => (n.read = true));
       saveJson("notifications", notifications);
@@ -2910,6 +2919,20 @@ async function onClick(ev: Event): Promise<void> {
   }
   if (act.startsWith("mcpm-")) {
     await guard("mcpm", () => onMcpmAction(act, btn));
+    return;
+  }
+  if (act.startsWith("museapi-")) {
+    await guard("museapi", () => onMuseApiAction(act, btn));
+    return;
+  }
+  if (act === "master-send") {
+    // Tanpa guard: jawaban bisa lama, layar lain tetap bisa dipakai.
+    await onMasterAction(act, btn);
+    render();
+    return;
+  }
+  if (act.startsWith("master-")) {
+    await guard("master", () => onMasterAction(act, btn));
     return;
   }
   switch (act) {
@@ -4164,6 +4187,15 @@ async function onClick(ev: Event): Promise<void> {
 
 async function onChange(ev: Event): Promise<void> {
   const el = ev.target as HTMLInputElement;
+  if (el.id === "master-mode" || el.dataset.masterMember !== undefined) {
+    try {
+      if (await onMasterChange(el)) render();
+    } catch (e) {
+      flash = errText(e);
+      render();
+    }
+    return;
+  }
   const key = el.dataset.key ?? "";
   if (el.dataset.meta && key) {
     const m = meta(accFromKey(key));
@@ -4888,6 +4920,10 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   scheduleKantorSync(0);
   void initMcpmApprovals({ setFlash, render, notify: (title, body) => pushNotify({ kind: "machine", title, body }) });
   void loadMcpmStatus();
+  initMuseApi({ setFlash, render });
+  void loadMuseApiStatus();
+  void initMaster({ setFlash, render });
+  void loadMaster();
   await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
     if (p.kind === "test") return;

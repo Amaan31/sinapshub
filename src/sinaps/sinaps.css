@@ -816,9 +816,12 @@ html.sx-open body {
 }
 .sx-adb-pair-code {
   flex: 1;
-  min-width: 90px;
-  max-width: 130px;
+  min-width: 110px;
+  max-width: 150px;
   letter-spacing: 0.15em;
+}
+.sx-adb-pair-code::placeholder {
+  letter-spacing: normal;
 }
 .sx-adb-pair-status {
   overflow-wrap: anywhere;

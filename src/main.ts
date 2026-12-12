@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { countryAllowed, filterCountryCodes, needsCountryReselect, poolSelectable } from "./sinaps/proxyCountries";
 import { invoke } from "./sinaps/invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
@@ -497,8 +498,9 @@ function ensureFreeProxyCountryStock() {
 function renderPoolCountryOptions(selected: string): string {
   ensureFreeProxyCountryStock();
   const stock = freeProxyCountryStock;
-  const codes = new Set(PROXY_COUNTRIES.map((c) => c.code));
-  if (stock) for (const code of stock.keys()) codes.add(code);
+  // Gelombang K: hanya negara di daftar terpilih (proxyCountries.ts); pilihan saat ini tetap tampil.
+  const codes = new Set(filterCountryCodes(PROXY_COUNTRIES.map((c) => c.code), selected));
+  if (stock) for (const code of stock.keys()) if (countryAllowed(code)) codes.add(code);
   const all = [...codes].map((code) => ({ code, n: stock?.get(code) ?? 0, name: countryDisplayName(code) }));
   all.sort((a, b) => (stock ? b.n - a.n : 0) || a.name.localeCompare(b.name));
   return all
@@ -7467,6 +7469,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting || accLocked ? "disabled" : ""}>
                 <option value="" ${!selectedPool ? "selected" : ""}>${tHtml("不使用代理池（独立代理 / 系统直连）")}</option>
                 ${pools
+                  .filter((pl) => poolSelectable(pl, accountModal.proxyPoolIdDraft || currentAcc?.proxyPoolId || ""))
                   .map(
                     (pl) =>
                       `<option value="${escapeHtml(pl.id)}" ${accountModal.proxyPoolIdDraft === pl.id ? "selected" : ""}>${tHtml(pl.dynamicRotating ? "代理池 · {0} [动态]" : "代理池 · {0}", escapeHtml(poolLabelWithCountry(pl)))}</option>`
@@ -7522,6 +7525,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 `
             }
             ${testRes ? `<div id="proxy-test-result" class="proxy-test-box ${testRes.ok ? "ok" : "err"}">${escapeHtml(tBackend(testRes.message))}</div>` : ""}
+            ${selectedPool && needsCountryReselect(selectedPool) ? `<div class="proxy-test-box err">${tHtml("This proxy's country is outside the countries in use. Nothing was deleted; pick a proxy pool from the list again.")}</div>` : ""}
             ${
               !creating && (selectedPool || accLocked)
                 ? `
@@ -9583,7 +9587,7 @@ function renderAccountRowHtml(
         <div class="account-meta">
           <div class="account-alias-row">
             <span class="account-alias" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
-            ${proxyBadgeHtml}
+            ${proxyBadgeHtml}${boundPool && needsCountryReselect(boundPool) ? `<span class="proxy-status-icon is-err" title="${tHtml("Proxy country outside the list: pick again")}">!</span>` : ""}
             ${(acc.providerId === "hark" || acc.providerId === "muse" || acc.providerId === "dot") && acc.lightweightChat ? `<span class="proxy-badge lightweight-pill" title="${tHtml("已开启原生轻量单聊")}">${tHtml("轻量")}</span>` : ""}
             ${shortcutHint}
             ${timezoneBadgeHtml}

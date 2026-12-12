@@ -10,3 +10,59 @@ Diubah oleh Amaan31 mulai 11 Desember 2026: nama aplikasi dan identifier
 bawaan pembuat asli dihapus, tautan/QR komunitas dan sponsor pembuat asli
 disembunyikan. Nama "叠号" adalah milik pembuat aslinya dan tidak dipakai
 sebagai nama produk ini.
+
+---------------------------------------------------------------------
+Sinaps Hub Gelombang K (sinaps_muse_policy.rs, sinaps_muse_api.rs, sinaps_master.rs)
+port logic and ideas from the following MIT-licensed projects:
+
+* muse2api — https://github.com/czg86389-hub/muse2api (commit ba547d04)
+  busy/quota detection, session/wake/cookie-refresh rules, prompt builders,
+  OpenAI-compatible endpoint shapes, concurrency defaults.
+
+MIT License
+
+Copyright (c) 2026 MUSE2API Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+* muse2api — https://github.com/www222fff/muse2api (v0.5.0, commit e316a463)
+  tool-calling emulation (prompt tools + parse), message flattening,
+  driver + mock pattern, multi API key design.
+
+MIT License
+
+Copyright (c) 2026 www222fff
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

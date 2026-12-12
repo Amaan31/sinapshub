@@ -39406,3 +39406,65 @@ pub fn localize_group_skill<'a>(lang: u8, name: &'a str, content: &'a str) -> (&
   };
   (localized_name, localized_content)
 }
+
+// ---------------------------------------------------------------------------------------------
+// Sinaps Hub Gelombang K: akses kecil untuk API Muse (sinaps_muse_api_driver) dan Master.
+// ---------------------------------------------------------------------------------------------
+impl SessionManager {
+  /// Akun Muse yang tidak berstatus keluar: (uuid, nama).
+  pub(crate) async fn sinaps_muse_accounts(&self) -> Vec<(String, String)> {
+    let locked = self.inner.lock().await;
+    locked
+      .store
+      .accounts
+      .iter()
+      .filter(|a| a.provider_id.is_muse() && a.auth_state != AuthState::LoggedOut)
+      .map(|a| (a.uuid.clone(), a.alias.clone()))
+      .collect()
+  }
+
+  /// Salinan preset AI lewat API dan agen CLI.
+  pub(crate) async fn sinaps_external_agents(&self) -> Vec<ExternalAgentRecord> {
+    self.inner.lock().await.store.external_agents.clone()
+  }
+
+  /// Kirim satu giliran ke akun Muse lewat protokol native.
+  /// `device_direct = true` → TANPA proxy/pool/relay akun (dipakai untuk video: koneksi asli perangkat,
+  /// supaya fitur ini tidak menjadi jalan lolos pembatasan wilayah). Selain itu memakai proxy efektif
+  /// akun seperti chat biasa. Mengembalikan balasan + proxy yang dipakai + cookie (untuk mengunduh media).
+  pub(crate) async fn sinaps_muse_send(
+    &self,
+    app: &AppHandle,
+    uuid: &str,
+    device_direct: bool,
+    prompt: &str,
+    attachments: &[crate::protocol_client::DirectUploadAttachment],
+    progress: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+  ) -> Result<(crate::protocol_client::ProtocolReply, Option<Url>, String), String> {
+    let key = AccountKey { provider_id: ProviderId::muse(), uuid: uuid.to_string() };
+    let proxy = if device_direct {
+      None
+    } else {
+      let locked = self.inner.lock().await;
+      let acc = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id.is_muse() && a.uuid == uuid)
+        .ok_or_else(|| "Muse account not found".to_string())?;
+      Self::resolve_account_effective_proxy(&locked.store, acc)?
+    };
+    let cookie = self.read_protocol_cookie_header_for_key(app, &key).await?;
+    if cookie.trim().is_empty() {
+      return Err("needs_auth: Muse account is not signed in".into());
+    }
+    match self.send_muse_protocol_with_tracking(&key, proxy.as_ref(), &cookie, prompt, attachments, progress).await {
+      crate::protocol_client::ProtocolOutcome::Ok(reply) => Ok((reply, proxy, cookie)),
+      crate::protocol_client::ProtocolOutcome::NeedsAuth(m) => Err(format!("needs_auth: {m}")),
+      crate::protocol_client::ProtocolOutcome::NeedsApproval { partial_text, .. } => {
+        Err(format!("Muse asked for an approval in its own chat. {partial_text}").trim().to_string())
+      }
+      crate::protocol_client::ProtocolOutcome::FallbackWebView(m) => Err(m),
+    }
+  }
+}

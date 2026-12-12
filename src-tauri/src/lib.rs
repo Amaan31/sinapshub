@@ -28,6 +28,10 @@ mod sinaps_leases;
 mod sinaps_local;
 mod sinaps_mcp_http;
 mod sinaps_mcp_machines;
+mod sinaps_muse_policy;
+mod sinaps_muse_api;
+mod sinaps_muse_api_driver;
+mod sinaps_master;
 mod sinaps_pin_gate;
 mod sinaps_adb_vault;
 mod sinaps_env;
@@ -1849,6 +1853,71 @@ fn sinaps_mcpm_approvals(webview: tauri::Webview) -> Result<Vec<serde_json::Valu
 fn sinaps_mcpm_answer(webview: tauri::Webview, id: String, decision: String) -> Result<bool, String> {
   sinaps_manager_only(&webview)?;
   Ok(sinaps_mcp_machines::answer_approval(&id, &decision))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gelombang K: API Muse (OpenAI-compatible dari akun Muse di app) + Master.
+// ---------------------------------------------------------------------------------------------
+#[tauri::command]
+fn sinaps_museapi_status(webview: tauri::Webview) -> Result<sinaps_muse_api::MuseApiStatus, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_muse_api::status())
+}
+
+#[tauri::command]
+async fn sinaps_museapi_apply(webview: tauri::Webview, input: sinaps_muse_api::ApplyInput) -> Result<sinaps_muse_api::MuseApiStatus, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_muse_api::apply(input).await
+}
+
+/// Buat API key klien (butuh PIN backend). Teks key hanya dikembalikan sekali.
+#[tauri::command]
+fn sinaps_museapi_create_key(webview: tauri::Webview, pin: String, label: String) -> Result<String, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_muse_api::create_key(&pin, &label)
+}
+
+#[tauri::command]
+fn sinaps_museapi_rotate_key(webview: tauri::Webview, pin: String, id: String) -> Result<String, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_muse_api::rotate_key(&pin, &id)
+}
+
+#[tauri::command]
+fn sinaps_museapi_revoke_key(webview: tauri::Webview, id: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_muse_api::revoke_key(&id)
+}
+
+#[tauri::command]
+async fn sinaps_master_state(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_muse_api_driver::master_state(&mgr).await)
+}
+
+#[tauri::command]
+async fn sinaps_master_send(webview: tauri::Webview, app: tauri::AppHandle, mgr: State<'_, Arc<SessionManager>>, text: String, lang: String) -> Result<sinaps_muse_api_driver::MasterView, String> {
+  sinaps_manager_only(&webview)?;
+  let mgr = Arc::clone(&mgr);
+  sinaps_muse_api_driver::master_send(app, mgr, text, lang.starts_with("id")).await
+}
+
+#[tauri::command]
+async fn sinaps_master_set_members(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, order: Vec<String>, disabled: Vec<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_muse_api_driver::master_set_members(&mgr, order, disabled).await)
+}
+
+#[tauri::command]
+async fn sinaps_master_set_mode(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, query: Option<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_muse_api_driver::master_set_mode(&mgr, query).await)
+}
+
+#[tauri::command]
+async fn sinaps_master_clear(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_muse_api_driver::master_clear(&mgr).await)
 }
 
 /// Notifikasi sistem untuk kartu persetujuan mesin (supaya terlihat walau app di latar belakang).
@@ -3882,6 +3951,7 @@ pub fn run() {
       sinaps_ssh::init(&app_data_dir);
       sinaps_exec::init(&app_data_dir);
       sinaps_mcp_machines::init(&app_data_dir);
+      let app_data_dir_k = app_data_dir.clone();
       {
         use tauri::Emitter;
         let handle = app.handle().clone();
@@ -3895,6 +3965,12 @@ pub fn run() {
       }
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
+      // Gelombang K: API Muse (mati bawaan) + Master.
+      sinaps_muse_api::init(&app_data_dir_k);
+      sinaps_muse_api::set_pin_verifier(Arc::new(|pin: &str| sinaps_mcp_machines::verify_pin(pin)));
+      sinaps_muse_api_driver::master_init(&app_data_dir_k);
+      sinaps_muse_api_driver::AppMuseDriver::install(app.handle().clone(), Arc::clone(&session_mgr));
+      tauri::async_runtime::spawn(sinaps_muse_api::start_if_enabled());
 
       #[cfg(desktop)]
       {
@@ -4152,6 +4228,16 @@ pub fn run() {
       sinaps_mcpm_pin_sync,
       sinaps_mcpm_approvals,
       sinaps_mcpm_answer,
+      sinaps_museapi_status,
+      sinaps_museapi_apply,
+      sinaps_museapi_create_key,
+      sinaps_museapi_rotate_key,
+      sinaps_museapi_revoke_key,
+      sinaps_master_state,
+      sinaps_master_send,
+      sinaps_master_set_members,
+      sinaps_master_set_mode,
+      sinaps_master_clear,
       sinaps_approval_pin_required,
       sinaps_approval_pin_confirm,
       sinaps_extensions_set_enabled,

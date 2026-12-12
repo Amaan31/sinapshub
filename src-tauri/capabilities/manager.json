@@ -231,6 +231,16 @@
     "allow-sinaps-mcpm-pin-sync",
     "allow-sinaps-mcpm-approvals",
     "allow-sinaps-mcpm-answer",
+    "allow-sinaps-museapi-status",
+    "allow-sinaps-museapi-apply",
+    "allow-sinaps-museapi-create-key",
+    "allow-sinaps-museapi-rotate-key",
+    "allow-sinaps-museapi-revoke-key",
+    "allow-sinaps-master-state",
+    "allow-sinaps-master-send",
+    "allow-sinaps-master-set-members",
+    "allow-sinaps-master-set-mode",
+    "allow-sinaps-master-clear",
     "allow-sinaps-approval-pin-required",
     "allow-sinaps-approval-pin-confirm"
   ]
