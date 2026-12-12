@@ -23,6 +23,8 @@ mod session_manager;
 mod sinaps_cookie_vault;
 mod sinaps_adb;
 mod sinaps_adb_pair;
+mod sinaps_scrcpy;
+mod sinaps_session_check;
 mod sinaps_agent;
 mod sinaps_leases;
 mod sinaps_local;
@@ -1340,6 +1342,75 @@ fn lock_to_lease(l: &sinaps_kantor_sync::KantorMachineLock) -> sinaps_leases::Le
   }
 }
 
+// ---- Gelombang L: cek sesi Muse / bangunkan VM / keepalive (skrip di WebView akun itu sendiri) ----
+
+const SINAPS_SESSION_EVENT: &str = "sinaps-session-status";
+
+async fn sinaps_session_run(app: &AppHandle, mgr: &Arc<SessionManager>, provider_id: &str, uuid: &str, wake: bool, trigger: &str) -> sinaps_session_check::SessionStatus {
+  let key = sinaps_session_check::account_ref(provider_id, uuid);
+  let _turn = sinaps_session_check::account_lock(&key).await;
+  let eval = |js: String| {
+    let app = app.clone();
+    let mgr = Arc::clone(mgr);
+    let (p, u) = (provider_id.to_string(), uuid.to_string());
+    async move { mgr.sinaps_eval_in_account(&app, &p, &u, &js).await }
+  };
+  let st = sinaps_session_check::check(&eval, wake, trigger, &sinaps_session_check::Timing::default(), &sinaps_session_check::now_ms).await;
+  let _ = sinaps_session_check::with_store(|s| s.record(&key, st.clone()));
+  {
+    use tauri::Emitter;
+    let _ = app.emit(SINAPS_SESSION_EVENT, serde_json::json!({ "key": key, "status": st }));
+  }
+  st
+}
+
+#[tauri::command]
+async fn sinaps_session_status(webview: tauri::Webview) -> Result<sinaps_session_check::Store, String> {
+  sinaps_manager_only(&webview)?;
+  Ok(sinaps_session_check::snapshot())
+}
+
+#[tauri::command]
+async fn sinaps_session_check(
+  webview: tauri::Webview,
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  provider_id: String,
+  uuid: String,
+  wake: bool,
+) -> Result<sinaps_session_check::SessionStatus, String> {
+  sinaps_manager_only(&webview)?;
+  if provider_id != "muse" {
+    return Err("SESSION_CHECK_MUSE_ONLY".to_string());
+  }
+  let mgr = Arc::clone(&mgr);
+  Ok(sinaps_session_run(&app, &mgr, &provider_id, &uuid, wake, if wake { "wake" } else { "manual" }).await)
+}
+
+#[tauri::command]
+async fn sinaps_session_set_keepalive(webview: tauri::Webview, provider_id: String, uuid: String, on: bool) -> Result<sinaps_session_check::Store, String> {
+  sinaps_manager_only(&webview)?;
+  let key = sinaps_session_check::account_ref(&provider_id, &uuid);
+  sinaps_session_check::with_store(|s| s.entry(&key).keepalive = on)?;
+  Ok(sinaps_session_check::snapshot())
+}
+
+/// Loop latar: tiap 30 menit, akun Muse yang keepalive-nya nyala dan sudah waktunya (aturan 6 jam/36 jam)
+/// dicek tanpa membangunkan VM. Akun yang WebView-nya tidak hidup dicatat "notOpen" (dicoba lagi berikutnya).
+async fn sinaps_session_keepalive_loop(app: AppHandle, mgr: Arc<SessionManager>) {
+  loop {
+    tokio::time::sleep(sinaps_session_check::KEEPALIVE_TICK).await;
+    let refs = mgr.sinaps_muse_account_refs().await;
+    let keys: Vec<String> = refs.iter().map(|(p, u)| sinaps_session_check::account_ref(p, u)).collect();
+    let due = sinaps_session_check::snapshot().due(&keys, sinaps_session_check::now_ms() / 1000);
+    for (p, u) in refs {
+      if due.contains(&sinaps_session_check::account_ref(&p, &u)) {
+        sinaps_session_run(&app, &mgr, &p, &u, false, "keepalive").await;
+      }
+    }
+  }
+}
+
 fn sinaps_manager_only(webview: &tauri::Webview) -> Result<(), String> {
   if webview.label() != "manager" {
     return Err("Only the manager window can call this".to_string());
@@ -1531,7 +1602,35 @@ async fn sinaps_adb_stats(webview: tauri::Webview, address: String) -> Result<si
 #[tauri::command]
 async fn sinaps_adb_disconnect(webview: tauri::Webview, address: String) -> Result<(), String> {
   sinaps_adb_manager_only(&webview)?;
+  sinaps_scrcpy::stop_address(&address).await;
   sinaps_adb::disconnect(&address).await;
+  Ok(())
+}
+
+/// Gelombang L: layar live Kendalikan (scrcpy-server resmi v5.0.1, Apache-2.0). Kunci adb dari brankas PIN
+/// (harus sudah dibuka). Pesan video biner dikirim lewat `on_event`; mengembalikan id sesi.
+#[tauri::command]
+async fn sinaps_adb_scrcpy_start(
+  webview: tauri::Webview,
+  address: String,
+  on_event: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<u64, String> {
+  sinaps_adb_manager_only(&webview)?;
+  let key = sinaps_adb_key(false).await?.ok_or_else(|| "ADB_KEY_PIN_REQUIRED".to_string())?;
+  let sink: sinaps_scrcpy::Sink = Arc::new(move |bytes: Vec<u8>| on_event.send(tauri::ipc::InvokeResponseBody::Raw(bytes)).is_ok());
+  sinaps_scrcpy::start(&address, &key, sinaps_scrcpy::Opts::default(), sink).await
+}
+
+#[tauri::command]
+async fn sinaps_adb_scrcpy_control(webview: tauri::Webview, id: u64, input: sinaps_scrcpy::ControlInput) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_scrcpy::control(id, input).await
+}
+
+#[tauri::command]
+async fn sinaps_adb_scrcpy_stop(webview: tauri::Webview, id: u64) -> Result<(), String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_scrcpy::stop(id).await;
   Ok(())
 }
 
@@ -3971,6 +4070,8 @@ pub fn run() {
       sinaps_muse_api_driver::master_init(&app_data_dir_k);
       sinaps_muse_api_driver::AppMuseDriver::install(app.handle().clone(), Arc::clone(&session_mgr));
       tauri::async_runtime::spawn(sinaps_muse_api::start_if_enabled());
+      sinaps_session_check::init(&app_data_dir_k);
+      tauri::async_runtime::spawn(sinaps_session_keepalive_loop(app.handle().clone(), Arc::clone(&session_mgr)));
 
       #[cfg(desktop)]
       {
@@ -4188,6 +4289,9 @@ pub fn run() {
       sinaps_adb_connect,
       sinaps_adb_screencap,
       sinaps_adb_input,
+      sinaps_adb_scrcpy_start,
+      sinaps_adb_scrcpy_control,
+      sinaps_adb_scrcpy_stop,
       sinaps_adb_stats,
       sinaps_leases_list,
       sinaps_leases_acquire,
@@ -4197,6 +4301,9 @@ pub fn run() {
       sinaps_leases_leave_queue,
       sinaps_leases_set_ttl,
       sinaps_adb_disconnect,
+      sinaps_session_status,
+      sinaps_session_check,
+      sinaps_session_set_keepalive,
       sinaps_adb_pair,
       sinaps_ssh_key_status,
       sinaps_ssh_key_create,

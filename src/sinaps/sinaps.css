@@ -775,7 +775,8 @@ html.sx-open body {
   justify-content: center;
   overflow: hidden;
 }
-.sx-adb-img {
+.sx-adb-img,
+.sx-adb-canvas {
   display: block;
   max-width: 100%;
   max-height: 100%;
@@ -784,6 +785,13 @@ html.sx-open body {
   -webkit-user-select: none;
   border-radius: 8px;
   cursor: crosshair;
+}
+.sx-adb-canvas {
+  object-fit: contain;
+}
+.sx-adb-img[hidden],
+.sx-adb-canvas[hidden] {
+  display: none;
 }
 .sx-adb-bar {
   display: flex;

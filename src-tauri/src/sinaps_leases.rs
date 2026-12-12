@@ -29,7 +29,7 @@ const FILE_NAME: &str = "sinaps-machine-leases.json";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaseHolder {
-  /// "agent" | "terminal" | "account"
+  /// "agent" | "terminal" | "account" | "control" (layar Kendalikan, Gelombang L)
   pub kind: String,
   pub id: String,
   pub label: String,

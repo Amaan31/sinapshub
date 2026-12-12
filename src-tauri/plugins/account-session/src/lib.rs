@@ -217,6 +217,28 @@ pub async fn phone_control(app: &AppHandle, args: serde_json::Value) -> Result<s
     .map_err(|err| err.to_string())
 }
 
+/// Sinaps Hub Gelombang L: jalankan JS di WebView akun yang sedang terbuka (AccountWebActivity) bila akunnya
+/// cocok. `Ok(None)` = akun itu tidak sedang terbuka. Hasil `evaluateJavascript` dikembalikan sebagai JSON.
+#[cfg(mobile)]
+pub async fn eval_account_script(app: &AppHandle, provider_id: &str, uuid: &str, script: &str) -> Result<Option<serde_json::Value>, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  let res = bridge
+    .0
+    .run_mobile_plugin_async::<serde_json::Value>(
+      "evalAccountScript",
+      serde_json::json!({ "providerId": provider_id, "uuid": uuid, "script": script }),
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+  if res.get("open").and_then(|v| v.as_bool()) != Some(true) {
+    return Ok(None);
+  }
+  let raw = res.get("raw").and_then(|v| v.as_str()).unwrap_or("null");
+  // evaluateJavascript mengembalikan nilai JS sebagai teks JSON (string ikut dikutip).
+  let v = serde_json::from_str::<serde_json::Value>(raw).unwrap_or(serde_json::Value::Null);
+  Ok(Some(v))
+}
+
 #[cfg(mobile)]
 pub async fn get_desktop_modes(app: &AppHandle) -> Result<serde_json::Value, String> {
   let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();

@@ -66,3 +66,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------------
+scrcpy-server (Sinaps Hub Gelombang L, src-tauri/resources/scrcpy/)
+------------------------------------------------------------------------------
+
+scrcpy-server v5.0.1, unmodified official binary, bundled to show the screen
+of the user's own Android device live inside "Kendalikan".
+
+    Copyright (C) 2018 Genymobile
+    Copyright (C) 2018-2026 Romain Vimont
+
+Licensed under the Apache License, Version 2.0. The full license text is in
+src-tauri/resources/scrcpy/LICENSE. Source: https://github.com/Genymobile/scrcpy

@@ -55,6 +55,7 @@ import {
 } from "./kantor-sync";
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
+import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
@@ -1063,6 +1064,36 @@ let avatarEditor: { key: string; tab: "account" | "upload" | "gallery" | "ai"; p
 let cookieImportKey: string | null = null;
 // Brankas cookie (cadangan sesi terenkripsi): uuid -> waktu simpan (ms). Hanya metadata, tanpa isi cookie.
 let vaultStatus: Record<string, number> = {};
+// Gelombang L: status sesi Muse per akun + akun yang sedang dicek.
+let sessionStore: SessionStore = { accounts: {} };
+const sessionBusy = new Set<string>();
+
+async function loadSessionStatus(): Promise<void> {
+  try {
+    sessionStore = await invoke<SessionStore>("sinaps_session_status");
+  } catch {
+    // Di luar app Tauri (pratinjau web) perintah ini tidak ada; kartu menampilkan "belum dicek".
+  }
+}
+
+async function runSessionCheck(key: string, wake: boolean): Promise<void> {
+  const acc = accFromKey(key);
+  const sk = sessionKey(acc.providerId, acc.uuid);
+  if (sessionBusy.has(sk)) return;
+  sessionBusy.add(sk);
+  render();
+  try {
+    const st = await invoke<SessionStatus>("sinaps_session_check", { providerId: acc.providerId, uuid: acc.uuid, wake });
+    const e = sessionStore.accounts[sk] ?? { keepalive: true };
+    sessionStore.accounts[sk] = { ...e, last: st };
+    await loadSessionStatus();
+  } catch (e) {
+    setFlash(errText(e));
+  } finally {
+    sessionBusy.delete(sk);
+    render();
+  }
+}
 let vaultBackend = "";
 let vaultLoading = false;
 let selectedBroadcast = new Set<string>();
@@ -1241,6 +1272,7 @@ function pageAccounts(): string {
         ${checkbox(`emp-${key}`, Boolean(m.employee), t("Employee mode (this account can receive coded tasks on the Office board)"), `data-meta="employee" data-key="${key}"`)}
         <label class="sx-field"><span>${tHtml("Account memory")}</span><textarea data-meta="memory" data-key="${key}" rows="2" maxlength="4000" placeholder="${tHtml("Facts this account should always know")}">${escapeHtml(m.memory ?? "")}</textarea></label>
         ${desktopControlsHtml(a, key)}
+        ${sessionCardHtml(a.providerId, k(a), sessionStore.accounts[sessionKey(a.providerId, a.uuid)], sessionBusy.has(sessionKey(a.providerId, a.uuid)), fmtTime, t)}
         ${accountMachinesHtml(a, key)}
         <div class="sx-row">
           <button class="sx-btn" data-act="open-acc" data-key="${key}">${tHtml("Open")}</button>
@@ -2987,6 +3019,10 @@ async function onClick(ev: Event): Promise<void> {
       );
       return;
     }
+    case "session-check":
+    case "session-wake":
+      await runSessionCheck(key, act === "session-wake");
+      return;
     case "reload-acc":
       await guard("reload", async () => applySnapshot(await invoke("reload_account", { ...accFromKey(key) })));
       return;
@@ -3867,7 +3903,7 @@ async function onClick(ev: Event): Promise<void> {
         d.adbConfirmed = true;
         persist();
       }
-      openAdbControl(d.name, d.adb);
+      openAdbControl(d.name, d.adb, `dev:${d.id}`);
       return;
     }
     case "ssh-key-show":
@@ -4270,6 +4306,16 @@ async function onChange(ev: Event): Promise<void> {
     const acc = accFromKey(el.dataset.desk);
     const mode = el.value === "on" || el.value === "off" ? el.value : "default";
     await setDesktopMode(acc.providerId, acc.uuid, mode).catch((e) => setFlash(errText(e)));
+    return;
+  }
+  if (el.dataset.sessionKeepalive) {
+    const acc = accFromKey(el.dataset.sessionKeepalive);
+    try {
+      sessionStore = await invoke<SessionStore>("sinaps_session_set_keepalive", { providerId: acc.providerId, uuid: acc.uuid, on: el.checked });
+    } catch (e) {
+      setFlash(errText(e));
+      el.checked = !el.checked;
+    }
     return;
   }
   if (el.dataset.desksite) {
@@ -4908,6 +4954,15 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   // di Rust lalu memancarkan event ini; ambil hasil gabungannya.
   await listen<number>("sinaps-kantor-changed", () => scheduleKantorSync(0));
   await listen("sinaps-leases-changed", () => void loadLeases());
+  await listen<{ key: string; status: SessionStatus }>("sinaps-session-status", (event) => {
+    const { key, status } = event.payload;
+    const e = sessionStore.accounts[key] ?? { keepalive: true };
+    sessionStore.accounts[key] = { ...e, last: status };
+    void loadSessionStatus().then(() => {
+      if (open && page === "accounts" && !document.activeElement?.closest("#sinaps-hub input, #sinaps-hub textarea, #sinaps-hub select")) render();
+    });
+  });
+  void loadSessionStatus();
   await listen<string[]>("sinaps-leases-lost", (event) => {
     for (const label of event.payload ?? []) {
       const body = t("{0} lost a machine lock: another device took the same machine earlier, or released it by force.", label);

@@ -1,10 +1,15 @@
-// Sinaps Hub: layar "Kendalikan" untuk perangkat Android lewat adb TCP (perintah Rust sinaps_adb_*).
-// Layar = screencap PNG berulang; sentuh/geser/ketik/tombol dikirim sebagai `input`. Koordinat dikirim
-// sebagai pecahan 0..1 dari gambar; Rust menskalakannya ke piksel perangkat.
+// Sinaps Hub: layar "Kendalikan" untuk perangkat Android lewat adb TCP/TLS (perintah Rust sinaps_adb_*).
+// Gelombang L: layar live = scrcpy-server resmi (sinaps_adb_scrcpy_*), video H.264 didekode WebCodecs ke
+// <canvas>; sentuh (turun/geser/angkat), tombol, dan teks Unicode dikirim sebagai pesan kontrol scrcpy.
+// Bila WebView tidak punya VideoDecoder atau server live gagal, turun ke mode lama: screencap PNG
+// berulang + `input` (koordinat pecahan 0..1, Rust menskalakan ke piksel perangkat).
+// Selama layar terbuka, layar memegang kunci sementara mesin (sinaps_leases_*, kind "control") supaya
+// agen tidak memakai perangkat yang sama; dilepas saat layar ditutup.
 // Overlay ini elemen sendiri di <body> supaya frame baru tidak memicu render ulang seluruh hub.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "../i18n";
 import { adbVaultErrorText, ensureAdbUnlocked } from "./pinGate";
+import { containFraction, containFractionClamped, liveReasonKey, parseLiveEvent, shouldFallback, toBytes } from "./scrcpyView";
 
 interface ConnectInfo {
   address: string;
@@ -33,6 +38,24 @@ type InputAction =
   | { kind: "key"; key: "back" | "home" | "recents" | "enter" | "delete" };
 
 const FRAME_GAP_MS = 400;
+const HEARTBEAT_MS = 30_000;
+
+type AcquireResult =
+  | { status: "granted"; leaseId?: string; lease_id?: string }
+  | { status: "busy"; holderLabel?: string; holder_label?: string; task?: string };
+
+interface Live {
+  id: number | null;
+  decoder: VideoDecoder | null;
+  ctx: CanvasRenderingContext2D | null;
+  width: number;
+  height: number;
+  waitingKey: boolean;
+  ended: boolean;
+  touching: boolean;
+  pendingMove: { x: number; y: number } | null;
+  chain: Promise<unknown>;
+}
 
 let session: {
   address: string;
@@ -42,6 +65,12 @@ let session: {
   connected: boolean;
   wake: (() => void) | null;
   down: { x: number; y: number; at: number } | null;
+  machineRef: string | null;
+  holderId: string;
+  leaseId: string | null;
+  heartbeat: number | null;
+  live: Live | null;
+  snapshots: boolean;
 } | null = null;
 
 /** Pesan jujur en/id untuk kode galat dari Rust (`ADB_...`). */
@@ -96,7 +125,7 @@ export function adbErrorText(e: unknown, address = ""): string {
     case "ADB_SCREENCAP_FAILED":
       return t("The device did not return a screenshot (the screen may be off or protected).");
     case "ADB_TEXT_ASCII_ONLY":
-      return t("Only plain letters, numbers and symbols (ASCII) can be typed for now.");
+      return t("Only plain letters, numbers and symbols (ASCII) can be typed while showing snapshots. The live screen can type any text.");
     case "ADB_TEXT_INVALID":
       return t("Text must be 1 to 500 characters.");
     case "ADB_OUTPUT_TOO_LARGE":
@@ -147,7 +176,11 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-async function frameLoop(s: NonNullable<typeof session>): Promise<void> {
+async function frameLoop(s: NonNullable<typeof session>, note = ""): Promise<void> {
+  if (s.snapshots) return;
+  s.snapshots = true;
+  const canvas = q<HTMLCanvasElement>(".sx-adb-canvas");
+  if (canvas) canvas.hidden = true;
   while (s.alive && s.connected) {
     try {
       const f = await invoke<Frame>("sinaps_adb_screencap", { address: s.address });
@@ -157,16 +190,18 @@ async function frameLoop(s: NonNullable<typeof session>): Promise<void> {
         img.src = `data:image/png;base64,${f.pngBase64}`;
         img.hidden = false;
       }
-      setStatus(t("Connected · {0}", `${f.width}×${f.height}`));
+      setStatus(note ? `${t("Connected · snapshots · {0}", `${f.width}×${f.height}`)} — ${note}` : t("Connected · {0}", `${f.width}×${f.height}`));
     } catch (e) {
       if (!s.alive) return;
       s.connected = false;
+      s.snapshots = false;
       setStatus(adbErrorText(e, s.address), true);
       showReconnect(true);
       return;
     }
     await sleep(FRAME_GAP_MS);
   }
+  s.snapshots = false;
 }
 
 function showReconnect(on: boolean): void {
@@ -190,7 +225,14 @@ async function connect(): Promise<void> {
       return;
     }
     s.connected = true;
-    void frameLoop(s);
+    if (s.machineRef && !s.leaseId && !(await acquireLease(s))) {
+      s.connected = false;
+      void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
+      showReconnect(true);
+      return;
+    }
+    if (!s.alive) return;
+    if (!(await startLive(s))) void frameLoop(s, s.live === null ? liveNote : "");
   } catch (e) {
     if (!s.alive) return;
     setStatus(adbErrorText(e, s.address), true);
@@ -258,6 +300,9 @@ async function pairWithCode(): Promise<void> {
 async function send(action: InputAction): Promise<boolean> {
   const s = session;
   if (!s || !s.connected) return false;
+  if (s.live && !s.live.ended && s.live.id !== null && (action.kind === "key" || action.kind === "text")) {
+    return liveControl(s, action.kind === "key" ? { type: "key", name: action.key } : { type: "text", text: action.text });
+  }
   try {
     await invoke("sinaps_adb_input", { address: s.address, action });
     s.wake?.(); // ambil frame baru segera
@@ -306,18 +351,288 @@ export function closeAdbControl(): void {
   if (!s) return;
   s.alive = false;
   s.wake?.();
+  stopLive(s);
   s.el.remove();
   document.removeEventListener("keydown", onKey);
   session = null;
+  void releaseLease(s);
   void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kunci sementara mesin (sama dengan terminal SSH: ambil alih dengan konfirmasi bila dipegang agen).
+// ---------------------------------------------------------------------------------------------
+
+async function acquireLease(s: NonNullable<typeof session>): Promise<boolean> {
+  if (!s.machineRef) return true;
+  const req = {
+    machineRef: s.machineRef,
+    machineLabel: s.name,
+    holder: { kind: "control", id: s.holderId, label: t("Amaan (Control)") },
+    task: t("Control screen"),
+    wait: false,
+  };
+  try {
+    let res = await invoke<AcquireResult>("sinaps_leases_acquire", req);
+    if (res.status === "busy") {
+      const who = res.holderLabel ?? res.holder_label ?? "?";
+      const task = res.task ?? "";
+      if (!window.confirm(t("The machine is being used by {0} for {1}. Take over?", who, task || "-"))) {
+        setStatus(t("The device is in use by {0}. Control was not started.", who), true);
+        return false;
+      }
+      await invoke("sinaps_leases_force_release", { machineRef: s.machineRef });
+      res = await invoke<AcquireResult>("sinaps_leases_acquire", req);
+      if (res.status === "busy") {
+        setStatus(t("The machine is still in use. Try again in a moment."), true);
+        return false;
+      }
+    }
+    s.leaseId = res.leaseId ?? res.lease_id ?? null;
+    if (!s.leaseId) return false;
+    s.heartbeat = window.setInterval(() => void beat(s), HEARTBEAT_MS);
+    return true;
+  } catch (e) {
+    setStatus(t("Could not lock the device for control: {0}", String(e instanceof Error ? e.message : e)), true);
+    return false;
+  }
+}
+
+async function beat(s: NonNullable<typeof session>): Promise<void> {
+  if (!s.leaseId || !s.machineRef) return;
+  try {
+    const ok = await invoke<boolean>("sinaps_leases_heartbeat", { machineRef: s.machineRef, leaseId: s.leaseId });
+    if (!ok && session === s) {
+      s.leaseId = null;
+      if (s.heartbeat !== null) window.clearInterval(s.heartbeat);
+      s.heartbeat = null;
+      stopLive(s);
+      s.connected = false;
+      s.wake?.();
+      void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
+      setStatus(t("The device was taken over by someone else. Control was stopped."), true);
+      showReconnect(true);
+    }
+  } catch {
+    // Galat sesaat: coba lagi di detak berikutnya.
+  }
+}
+
+async function releaseLease(s: NonNullable<typeof session>): Promise<void> {
+  if (s.heartbeat !== null) window.clearInterval(s.heartbeat);
+  s.heartbeat = null;
+  const lease = s.leaseId;
+  s.leaseId = null;
+  if (lease && s.machineRef) await invoke("sinaps_leases_release", { machineRef: s.machineRef, leaseId: lease }).catch(() => undefined);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layar live (scrcpy-server + WebCodecs).
+// ---------------------------------------------------------------------------------------------
+
+let liveNote = "";
+
+function liveText(reason: string): string {
+  const key = liveReasonKey(reason);
+  return key ? t(key) : adbErrorText(reason, session?.address ?? "");
+}
+
+async function startLive(s: NonNullable<typeof session>): Promise<boolean> {
+  liveNote = "";
+  if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
+    liveNote = liveText("LIVE_DECODER");
+    return false;
+  }
+  const canvas = q<HTMLCanvasElement>(".sx-adb-canvas");
+  if (!canvas) return false;
+  const live: Live = {
+    id: null,
+    decoder: null,
+    ctx: canvas.getContext("2d"),
+    width: 0,
+    height: 0,
+    waitingKey: true,
+    ended: false,
+    touching: false,
+    pendingMove: null,
+    chain: Promise.resolve(),
+  };
+  s.live = live;
+  setStatus(t("Starting the live screen on {0}…", s.address));
+  const channel = new Channel<unknown>((msg) => onLiveMessage(s, live, msg));
+  try {
+    const id = await invoke<number>("sinaps_adb_scrcpy_start", { address: s.address, onEvent: channel });
+    live.id = id;
+    if (!s.alive || live.ended || session !== s) {
+      void invoke("sinaps_adb_scrcpy_stop", { id }).catch(() => undefined);
+      return true;
+    }
+    return true;
+  } catch (e) {
+    live.ended = true;
+    s.live = null;
+    liveNote = liveText(String(e instanceof Error ? e.message : e));
+    return false;
+  }
+}
+
+function onLiveMessage(s: NonNullable<typeof session>, live: Live, msg: unknown): void {
+  if (live.ended || !s.alive) return;
+  const bytes = toBytes(msg);
+  if (!bytes) return;
+  const ev = parseLiveEvent(bytes);
+  const canvas = q<HTMLCanvasElement>(".sx-adb-canvas");
+  switch (ev.type) {
+    case "session":
+      live.width = ev.width;
+      live.height = ev.height;
+      if (canvas) {
+        canvas.width = ev.width;
+        canvas.height = ev.height;
+        canvas.hidden = false;
+      }
+      {
+        const img = q<HTMLImageElement>(".sx-adb-img");
+        if (img) img.hidden = true;
+      }
+      setStatus(t("Connected · live · {0}", `${ev.width}×${ev.height}`));
+      return;
+    case "codec":
+      try {
+        live.decoder?.close();
+      } catch {
+        // dekoder lama sudah tertutup
+      }
+      live.waitingKey = true;
+      live.decoder = new VideoDecoder({
+        output: (frame) => {
+          const c = q<HTMLCanvasElement>(".sx-adb-canvas");
+          if (c && live.ctx && !live.ended) live.ctx.drawImage(frame, 0, 0, c.width, c.height);
+          frame.close();
+        },
+        error: (e) => endLive(s, live, `LIVE_DECODER: ${e.message}`),
+      });
+      try {
+        live.decoder.configure({ codec: ev.codec, optimizeForLatency: true });
+      } catch (e) {
+        endLive(s, live, `LIVE_DECODER: ${String(e instanceof Error ? e.message : e)}`);
+      }
+      return;
+    case "frame":
+      if (!live.decoder || live.decoder.state !== "configured") return;
+      if (live.waitingKey && !ev.key) return;
+      live.waitingKey = false;
+      try {
+        live.decoder.decode(new EncodedVideoChunk({ type: ev.key ? "key" : "delta", timestamp: ev.pts, data: ev.data }));
+      } catch (e) {
+        endLive(s, live, `LIVE_DECODER: ${String(e instanceof Error ? e.message : e)}`);
+      }
+      return;
+    case "end":
+      endLive(s, live, ev.reason);
+      return;
+    default:
+      return;
+  }
+}
+
+/** Akhiri layar live; bila penyebabnya bukan penutupan layar, lanjut dengan gambar berkala. */
+function endLive(s: NonNullable<typeof session>, live: Live, reason: string): void {
+  if (live.ended) return;
+  live.ended = true;
+  try {
+    live.decoder?.close();
+  } catch {
+    // sudah tertutup
+  }
+  live.decoder = null;
+  if (live.id !== null) void invoke("sinaps_adb_scrcpy_stop", { id: live.id }).catch(() => undefined);
+  if (s.live === live) s.live = null;
+  if (s.alive && s.connected && session === s && shouldFallback(reason)) void frameLoop(s, liveText(reason));
+}
+
+function stopLive(s: NonNullable<typeof session>): void {
+  if (s.live) endLive(s, s.live, "LIVE_STOPPED");
+}
+
+type LiveInput =
+  | { type: "touch"; action: "down" | "move" | "up"; x: number; y: number }
+  | { type: "key"; name: string }
+  | { type: "text"; text: string };
+
+/** Kirim berurutan (perintah Tauri bisa berjalan paralel; urutan turun/geser/angkat harus terjaga). */
+function liveControl(s: NonNullable<typeof session>, input: LiveInput): Promise<boolean> {
+  const live = s.live;
+  if (!live || live.id === null || live.ended) return Promise.resolve(false);
+  const id = live.id;
+  const run = live.chain.then(async () => {
+    try {
+      await invoke("sinaps_adb_scrcpy_control", { id, input });
+      return true;
+    } catch (e) {
+      const raw = String(e instanceof Error ? e.message : e);
+      if (raw.startsWith("SCRCPY_NO_FRAME")) return false;
+      setStatus(liveText(raw), true);
+      return false;
+    }
+  });
+  live.chain = run;
+  return run;
+}
+
+function canvasPoint(ev: PointerEvent, live: Live, clamp: boolean): { x: number; y: number } | null {
+  const canvas = ev.currentTarget as HTMLCanvasElement;
+  const r = canvas.getBoundingClientRect();
+  const box = { left: r.left, top: r.top, width: r.width, height: r.height };
+  return clamp ? containFractionClamped(ev.clientX, ev.clientY, box, live.width, live.height) : containFraction(ev.clientX, ev.clientY, box, live.width, live.height);
+}
+
+function onLiveDown(ev: PointerEvent): void {
+  const s = session;
+  const live = s?.live;
+  if (!s || !live || live.ended || live.touching) return;
+  const p = canvasPoint(ev, live, false);
+  if (!p) return;
+  ev.preventDefault();
+  (ev.currentTarget as HTMLCanvasElement).setPointerCapture(ev.pointerId);
+  live.touching = true;
+  void liveControl(s, { type: "touch", action: "down", ...p });
+}
+
+function onLiveMove(ev: PointerEvent): void {
+  const s = session;
+  const live = s?.live;
+  if (!s || !live || !live.touching) return;
+  const p = canvasPoint(ev, live, true);
+  if (!p) return;
+  // Gabungkan gerakan: hanya posisi terbaru yang dikirim tiap frame layar.
+  const first = live.pendingMove === null;
+  live.pendingMove = p;
+  if (first) {
+    requestAnimationFrame(() => {
+      const m = live.pendingMove;
+      live.pendingMove = null;
+      if (m && live.touching) void liveControl(s, { type: "touch", action: "move", ...m });
+    });
+  }
+}
+
+function onLiveUp(ev: PointerEvent): void {
+  const s = session;
+  const live = s?.live;
+  if (!s || !live || !live.touching) return;
+  live.touching = false;
+  const p = canvasPoint(ev, live, true) ?? live.pendingMove;
+  live.pendingMove = null;
+  if (p) void liveControl(s, { type: "touch", action: "up", ...p });
 }
 
 function onKey(ev: KeyboardEvent): void {
   if (ev.key === "Escape" && !(ev.target instanceof HTMLInputElement)) closeAdbControl();
 }
 
-/** Buka layar kendali. Pemanggil sudah meminta konfirmasi/PIN. */
-export function openAdbControl(name: string, address: string): void {
+/** Buka layar kendali. Pemanggil sudah meminta konfirmasi/PIN. `machineRef` = "dev:<id>" untuk kunci mesin. */
+export function openAdbControl(name: string, address: string, machineRef: string | null = null): void {
   closeAdbControl();
   const el = document.createElement("div");
   el.className = "sx-adb";
@@ -329,7 +644,7 @@ export function openAdbControl(name: string, address: string): void {
       <button class="sx-btn" data-adb="close">${tHtml("Close")}</button>
     </div>
     <div class="sx-adb-status" role="status"></div>
-    <div class="sx-adb-screen"><img class="sx-adb-img" alt="${tHtml("Screen of {0}", escapeHtml(name))}" draggable="false" hidden/></div>
+    <div class="sx-adb-screen"><canvas class="sx-adb-canvas" aria-label="${tHtml("Live screen of {0}", escapeHtml(name))}" hidden></canvas><img class="sx-adb-img" alt="${tHtml("Screen of {0}", escapeHtml(name))}" draggable="false" hidden/></div>
     <div class="sx-adb-bar">
       <button class="sx-btn" data-adb="back">${tHtml("Back")}</button>
       <button class="sx-btn" data-adb="home">${tHtml("Home screen")}</button>
@@ -354,7 +669,27 @@ export function openAdbControl(name: string, address: string): void {
       <p class="sx-muted">${tHtml("After pairing, Reconnect uses {0}. If the IP address & port on the main Wireless debugging screen is different, change this device's ADB address in Devices to that one.", escapeHtml(address))}</p>
     </details>`;
   document.body.appendChild(el);
-  session = { address, name, el, alive: true, connected: false, wake: null, down: null };
+  session = {
+    address,
+    name,
+    el,
+    alive: true,
+    connected: false,
+    wake: null,
+    down: null,
+    machineRef,
+    holderId: `control-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    leaseId: null,
+    heartbeat: null,
+    live: null,
+    snapshots: false,
+  };
+  const canvas = el.querySelector<HTMLCanvasElement>(".sx-adb-canvas");
+  canvas?.addEventListener("pointerdown", onLiveDown);
+  canvas?.addEventListener("pointermove", onLiveMove);
+  canvas?.addEventListener("pointerup", onLiveUp);
+  canvas?.addEventListener("pointercancel", onLiveUp);
+  canvas?.addEventListener("contextmenu", (ev) => ev.preventDefault());
   const img = el.querySelector<HTMLImageElement>(".sx-adb-img");
   img?.addEventListener("pointerdown", onPointerDown);
   img?.addEventListener("pointerup", onPointerUp);

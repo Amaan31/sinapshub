@@ -175,6 +175,15 @@ class AccountWebActivity : AppCompatActivity() {
         }
     }
 
+    /** Sinaps Hub Gelombang L: eval di WebView utama bila akun yang terbuka cocok. false = tidak cocok/tidak ada. */
+    fun evaluateForAccount(providerId: String, uuid: String, script: String, done: (String?) -> Unit): Boolean {
+        val spec = currentSpec ?: return false
+        val view = mainWebView ?: return false
+        if (spec.providerId != providerId || spec.uuid != uuid || isFinishing || isDestroyed) return false
+        view.evaluateJavascript(script) { raw -> done(raw) }
+        return true
+    }
+
     companion object {
         private var proxyOwner: java.lang.ref.WeakReference<AccountWebActivity>? = null
 

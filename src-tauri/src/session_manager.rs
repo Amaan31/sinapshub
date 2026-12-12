@@ -39468,3 +39468,41 @@ impl SessionManager {
     }
   }
 }
+
+// Sinaps Hub Gelombang L: jalankan skrip di WebView akun itu sendiri (cek sesi / bangunkan VM / keepalive).
+impl SessionManager {
+  /// Akun Muse (provider, uuid) untuk loop keepalive.
+  pub async fn sinaps_muse_account_refs(&self) -> Vec<(String, String)> {
+    let locked = self.inner.lock().await;
+    locked
+      .store
+      .accounts
+      .iter()
+      .filter(|a| a.provider_id.as_str() == "muse")
+      .map(|a| (a.provider_id.as_str().to_string(), a.uuid.clone()))
+      .collect()
+  }
+
+  /// `Ok(None)` bila WebView akun tidak sedang hidup (tidak ada yang dijalankan).
+  pub async fn sinaps_eval_in_account(&self, app: &AppHandle, provider_id: &str, uuid: &str, js: &str) -> Result<Option<serde_json::Value>, String> {
+    #[cfg(desktop)]
+    {
+      let label = {
+        let locked = self.inner.lock().await;
+        locked
+          .warm_pool
+          .iter()
+          .find(|(k, _)| k.provider_id.as_str() == provider_id && k.uuid == uuid)
+          .map(|(_, e)| e.webview_label.clone())
+      };
+      let Some(label) = label else { return Ok(None) };
+      let Some(wv) = app.get_webview(&label) else { return Ok(None) };
+      return Self::eval_json_callback(&wv, js).await.map(Some).ok_or_else(|| "SESSION_EVAL_FAILED".to_string());
+    }
+    #[cfg(mobile)]
+    {
+      return crate::platform::mobile::eval_account_script(app, provider_id, uuid, js).await;
+    }
+  }
+}
+

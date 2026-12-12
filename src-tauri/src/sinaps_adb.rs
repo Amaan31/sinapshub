@@ -419,6 +419,8 @@ struct Conn {
   /// Alamat tujuan (untuk SNI/nama server TLS).
   address: String,
   tls: bool,
+  /// Batas payload WRTE dari CNXN perangkat (arg1); 4096 untuk adbd sangat lama.
+  max_payload: u32,
 }
 
 impl Conn {
@@ -640,6 +642,9 @@ async fn handshake(conn: &mut Conn, key: &RsaPrivateKey) -> Result<String, Strin
     match p.cmd {
       A_CNXN => {
         conn.peer_version = p.arg0;
+        if p.arg1 >= 1024 {
+          conn.max_payload = p.arg1;
+        }
         let banner = String::from_utf8_lossy(&p.data).trim_end_matches('\0').to_string();
         return Ok(banner);
       }
@@ -708,7 +713,7 @@ pub async fn connect(address: &str, key: &RsaPrivateKey) -> Result<ConnectInfo, 
     .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
     .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
   let _ = stream.set_nodelay(true);
-  let mut conn = Conn { stream: Io::Plain(stream), peer_version: 0, next_id: 1, address: addr.clone(), tls: false };
+  let mut conn = Conn { stream: Io::Plain(stream), peer_version: 0, next_id: 1, address: addr.clone(), tls: false, max_payload: 4096 };
   let banner = handshake(&mut conn, key).await?;
   let size = conn
     .run("exec:wm size", SMALL_CAP)
@@ -876,6 +881,157 @@ pub async fn stats(address: &str) -> Result<DeviceStats, String> {
     })
   })
   .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gelombang L: stream adb panjang (layar live scrcpy). Tiap stream memakai koneksi TCP/TLS sendiri
+// dengan kunci yang sama, jadi sesi Kendalikan (screencap/input) dan agen tidak ikut terkunci.
+// ---------------------------------------------------------------------------------------------
+
+/// Satu stream adb yang terbuka di atas koneksinya sendiri.
+pub struct StreamConn {
+  conn: Conn,
+  local: u32,
+  remote: u32,
+  inbox: std::collections::VecDeque<Vec<u8>>,
+  closed: bool,
+}
+
+/// Sambung + jabat tangan (CNXN/AUTH/STLS) tanpa mendaftarkan ke peta sesi.
+async fn open_link(address: &str, key: &RsaPrivateKey) -> Result<Conn, String> {
+  let addr = normalize_address(address)?;
+  let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
+    .await
+    .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
+    .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
+  let _ = stream.set_nodelay(true);
+  let mut conn = Conn { stream: Io::Plain(stream), peer_version: 0, next_id: 1, address: addr, tls: false, max_payload: 4096 };
+  handshake(&mut conn, key).await?;
+  Ok(conn)
+}
+
+async fn open_on(mut conn: Conn, service: &str) -> Result<StreamConn, String> {
+  let local = conn.next_id;
+  conn.next_id = conn.next_id.wrapping_add(1).max(1);
+  let mut name = service.as_bytes().to_vec();
+  name.push(0);
+  conn.send(Packet { cmd: A_OPEN, arg0: local, arg1: 0, data: name }).await?;
+  let remote = loop {
+    let p = conn.recv(Duration::from_secs(10)).await?;
+    match p.cmd {
+      A_OKAY if p.arg1 == local => break p.arg0,
+      A_CLSE if p.arg1 == local => return Err("ADB_SERVICE_REFUSED".into()),
+      _ => {}
+    }
+  };
+  Ok(StreamConn { conn, local, remote, inbox: Default::default(), closed: false })
+}
+
+/// Buka koneksi baru lalu satu layanan (`exec:...`, `sync:`, `localabstract:...`).
+pub async fn open_stream(address: &str, key: &RsaPrivateKey, service: &str) -> Result<StreamConn, String> {
+  open_on(open_link(address, key).await?, service).await
+}
+
+impl StreamConn {
+  /// Batas aman satu WRTE (payload perangkat, maksimum 64 KiB).
+  pub fn chunk_size(&self) -> usize {
+    (self.conn.max_payload as usize).clamp(1024, 64 * 1024)
+  }
+
+  pub fn is_closed(&self) -> bool {
+    self.closed
+  }
+
+  /// Kirim data; tiap WRTE menunggu OKAY (aturan alir adb). Data masuk selama menunggu disimpan.
+  pub async fn write(&mut self, data: &[u8]) -> Result<(), String> {
+    if self.closed {
+      return Err("ADB_STREAM_CLOSED".into());
+    }
+    let step = self.chunk_size();
+    for part in data.chunks(step) {
+      self.conn.send(Packet { cmd: A_WRTE, arg0: self.local, arg1: self.remote, data: part.to_vec() }).await?;
+      loop {
+        let p = self.conn.recv(Duration::from_secs(10)).await?;
+        if p.arg1 != self.local {
+          continue;
+        }
+        match p.cmd {
+          A_OKAY => break,
+          A_WRTE => {
+            self.inbox.push_back(p.data);
+            self.conn.send(Packet { cmd: A_OKAY, arg0: self.local, arg1: self.remote, data: vec![] }).await?;
+          }
+          A_CLSE => {
+            self.closed = true;
+            return Err("ADB_STREAM_CLOSED".into());
+          }
+          _ => {}
+        }
+      }
+    }
+    Ok(())
+  }
+
+  /// Data berikutnya; `Ok(None)` bila perangkat menutup stream. `ADB_TIMEOUT` bila `wait` habis.
+  pub async fn read(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, String> {
+    if let Some(d) = self.inbox.pop_front() {
+      return Ok(Some(d));
+    }
+    if self.closed {
+      return Ok(None);
+    }
+    loop {
+      let p = self.conn.recv(wait).await?;
+      if p.arg1 != self.local {
+        continue;
+      }
+      match p.cmd {
+        A_WRTE => {
+          self.conn.send(Packet { cmd: A_OKAY, arg0: self.local, arg1: self.remote, data: vec![] }).await?;
+          return Ok(Some(p.data));
+        }
+        A_CLSE => {
+          self.closed = true;
+          let _ = self.conn.send(Packet { cmd: A_CLSE, arg0: self.local, arg1: self.remote, data: vec![] }).await;
+          return Ok(None);
+        }
+        _ => {}
+      }
+    }
+  }
+
+  /// Baca sampai perangkat menutup stream (maks `cap` byte).
+  pub async fn read_to_end(&mut self, cap: usize, wait: Duration) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(d) = self.read(wait).await? {
+      if out.len() + d.len() > cap {
+        return Err("ADB_OUTPUT_TOO_LARGE".into());
+      }
+      out.extend_from_slice(&d);
+    }
+    Ok(out)
+  }
+
+  /// Tutup stream ini dan buka layanan lain di koneksi yang sama (menghemat jabat tangan TLS).
+  pub async fn reopen(mut self, service: &str) -> Result<StreamConn, String> {
+    if !self.closed {
+      self.close().await;
+    }
+    open_on(self.conn, service).await
+  }
+
+  pub async fn close(&mut self) {
+    if !self.closed {
+      self.closed = true;
+      let _ = self.conn.send(Packet { cmd: A_CLSE, arg0: self.local, arg1: self.remote, data: vec![] }).await;
+    }
+  }
+
+  /// Putus TCP/TLS sepenuhnya.
+  pub async fn shutdown(mut self) {
+    self.close().await;
+    let _ = self.conn.stream.shutdown().await;
+  }
 }
 
 #[cfg(test)]
@@ -1133,7 +1289,7 @@ mod tests {
     let png_for_server = png.clone();
     let server = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.unwrap();
-      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false };
+      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false, max_payload: 4096 };
       let p = c.recv(Duration::from_secs(5)).await.unwrap();
       assert_eq!(p.cmd, A_CNXN);
       let token = [9u8; 20];
@@ -1196,7 +1352,7 @@ mod tests {
     let addr = listener.local_addr().unwrap().to_string();
     let got = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.unwrap();
-      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false };
+      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false, max_payload: 4096 };
       let _ = c.recv(Duration::from_secs(5)).await.unwrap();
       c.send(Packet { cmd: A_STLS, arg0: A_STLS_VERSION, arg1: 0, data: vec![] }).await.unwrap();
       // Host harus membalas STLS (versi 0x01000000) sebelum memulai TLS; lalu kita putus.

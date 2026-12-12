@@ -122,6 +122,13 @@ class PhoneControlArgs {
 }
 
 @InvokeArg
+class EvalAccountScriptArgs {
+    var providerId: String = ""
+    var uuid: String = ""
+    var script: String = ""
+}
+
+@InvokeArg
 class DesktopModeArgs {
     var providerId: String = ""
     var uuid: String? = null
@@ -353,6 +360,24 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(UiLanguageArgs::class.java)
         AccountSessionLanguage.setLanguage(activity, args.english, args.indonesian)
         invoke.resolve(JSObject())
+    }
+
+    // Sinaps Hub Gelombang L: jalankan skrip cek sesi/keepalive di WebView akun yang sedang terbuka
+    // (cookie diurus WebView itu sendiri). open=false bila akun itu tidak sedang terbuka.
+    @Command
+    fun evalAccountScript(invoke: Invoke) {
+        val args = invoke.parseArgs(EvalAccountScriptArgs::class.java)
+        activity.runOnUiThread {
+            val act = AccountSessionCoordinator.currentActivity()
+            if (act == null || !act.evaluateForAccount(args.providerId, args.uuid, args.script) { raw ->
+                    invoke.resolve(JSObject().apply {
+                        put("open", true)
+                        put("raw", raw ?: "null")
+                    })
+                }) {
+                invoke.resolve(JSObject().apply { put("open", false) })
+            }
+        }
     }
 
     // Sinaps Hub: mode desktop per akun (uuid diisi) atau bawaan per situs (uuid kosong).

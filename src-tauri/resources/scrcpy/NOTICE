@@ -1,0 +1,13 @@
+scrcpy-server v5.0.1
+Copyright (C) 2018 Genymobile
+Copyright (C) 2018-2026 Romain Vimont
+
+Licensed under the Apache License, Version 2.0 (see LICENSE in this folder).
+Source: https://github.com/Genymobile/scrcpy (tag v5.0.1)
+
+The file scrcpy-server-v5.0.1.b64 is the unmodified official release binary
+encoded as base64 text (build.rs decodes it and checks the hash below)
+(SHA-256 764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536,
+the same hash pinned in install_release.sh of the v5.0.1 source release).
+Sinaps Hub pushes it to /data/local/tmp/scrcpy-server.jar on the user's own
+device to show the screen live inside "Kendalikan". No changes were made.
