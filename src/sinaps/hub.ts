@@ -67,6 +67,7 @@ import {
   RuangServerError,
   SERVER_ROOM_PREFIX,
   memberKeyToAccount,
+  mergeCreatedRoom,
   mergeMessages,
   serverMessageNumber,
   serverMessageToChat,
@@ -98,6 +99,7 @@ import {
   type SetupItem,
   type TgStore,
 } from "./ruangTelegram";
+import { isNetworkErrorText, machineHintKind } from "./humanError";
 import { bindSwipeReply, renderTopic, renderTopicList, type RuangCtx, type RuangState, type TopicFilter, type TopicMeta } from "./ruangSinaps";
 import {
   activeLock,
@@ -1069,21 +1071,39 @@ function onSnapshot(next: ManagerSnapshot, fromBackendEvent = false): void {
 }
 
 // ======================= Tampilan =======================
-const PAGES: Array<{ id: Page; label: string }> = [
-  { id: "home", label: "Overview" },
-  { id: "accounts", label: "Accounts" },
-  { id: "master", label: "Master" },
-  { id: "health", label: "Health & sessions" },
-  { id: "broadcast", label: "Broadcast" },
-  { id: "notify", label: "Notifications" },
-  { id: "approvals", label: "Approvals" },
-  { id: "office", label: "Office" },
-  { id: "content", label: "Content stock" },
-  { id: "transfer", label: "Skill transfer" },
-  { id: "stats", label: "Statistics" },
-  { id: "routines", label: "Routines" },
-  { id: "devices", label: "Devices" },
-  { id: "security", label: "Security" },
+// Gelombang N: navigasi Hub = rail kiri vertikal (HP: ikon + label pendek; desktop: label penuh).
+// Ikon SVG garis sederhana buatan sendiri, relevan per halaman, tanpa dependency/emoji.
+const PAGE_ICONS: Record<Page, string> = {
+  home: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+  accounts: '<circle cx="9" cy="8" r="3.4"/><path d="M3 20c0-3.3 2.7-5 6-5s6 1.7 6 5"/><path d="M15.5 5.4a3.4 3.4 0 0 1 0 5.9M17.8 15.4c2 .7 3.2 2.2 3.2 4.6"/>',
+  master: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
+  health: '<path d="M3 12h4l2.5-6 4 12 2.5-6h5"/>',
+  broadcast: '<path d="M21 3 10.5 13.5"/><path d="M21 3l-6.8 18-3.7-7.5L3 9.8z"/>',
+  notify: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
+  approvals: '<circle cx="12" cy="12" r="8.5"/><path d="m8.3 12.4 2.5 2.5 4.9-5.3"/>',
+  office: '<rect x="4" y="3.5" width="16" height="17" rx="1.5"/><path d="M8.5 8h2M13.5 8h2M8.5 12h2M13.5 12h2M10 20.5v-3h4v3"/>',
+  content: '<path d="m12 3.5 8.5 4.5L12 12.5 3.5 8z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5M3.5 16.5l8.5 4.5 8.5-4.5"/>',
+  transfer: '<path d="M4 7.5h12.5L13.5 4.5M20 16.5H7.5l3 3"/>',
+  stats: '<path d="M4 20.5h16"/><path d="M7 20v-6M12 20V5M17 20v-9"/>',
+  routines: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  devices: '<rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M9 20.5h6M12 16.5v4"/>',
+  security: '<path d="M12 3.5 5 6v5.5c0 4.4 2.9 7.4 7 9 4.1-1.6 7-4.6 7-9V6z"/><path d="m9 11.8 2.2 2.2 3.8-4.2"/>',
+};
+const PAGES: Array<{ id: Page; label: string; short: string }> = [
+  { id: "home", label: "Overview", short: "Overview" },
+  { id: "accounts", label: "Accounts", short: "Accounts" },
+  { id: "master", label: "Master", short: "Master" },
+  { id: "health", label: "Health & sessions", short: "Health" },
+  { id: "broadcast", label: "Broadcast", short: "Broadcast" },
+  { id: "notify", label: "Notifications", short: "Alerts" },
+  { id: "approvals", label: "Approvals", short: "Approve" },
+  { id: "office", label: "Office", short: "Office" },
+  { id: "content", label: "Content stock", short: "Content" },
+  { id: "transfer", label: "Skill transfer", short: "Skills" },
+  { id: "stats", label: "Statistics", short: "Stats" },
+  { id: "routines", label: "Routines", short: "Routines" },
+  { id: "devices", label: "Devices", short: "Devices" },
+  { id: "security", label: "Security", short: "Security" },
 ];
 
 let avatarEditor: { key: string; tab: "account" | "upload" | "gallery" | "ai"; preview?: string; videoBlob?: Blob; videoMime?: string; zoom: number; offX: number; offY: number; motion: boolean; srcUrl?: string; isVideo?: boolean } | null = null;
@@ -1171,7 +1191,8 @@ function render(): void {
       <nav class="sx-nav" aria-label="Sinaps Hub">
         ${PAGES.map((p) => {
           const n = p.id === "notify" ? unreadCount() : p.id === "approvals" ? pendingApprovals().length : 0;
-          return `<button class="sx-nav-item ${page === p.id ? "is-active" : ""}" data-page="${p.id}">${tHtml(p.label)}${n ? `<span class="sx-pill">${n}</span>` : ""}</button>`;
+          const full = t(p.label);
+          return `<button class="sx-nav-item ${page === p.id ? "is-active" : ""}" data-page="${p.id}" title="${escapeHtml(full)}" aria-label="${escapeHtml(full)}"${page === p.id ? ' aria-current="page"' : ""}><svg class="sx-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PAGE_ICONS[p.id]}</svg><span class="sx-nav-full">${escapeHtml(full)}</span><span class="sx-nav-short" aria-hidden="true">${tHtml(p.short)}</span>${n ? `<span class="sx-pill">${n}</span>` : ""}</button>`;
         }).join("")}
       </nav>
       ${flash ? `<div class="sx-flash" role="status">${escapeHtml(flash)} <button class="sx-link" data-act="flash-x">${tHtml("Dismiss")}</button></div>` : ""}
@@ -1181,7 +1202,7 @@ function render(): void {
     </div>`;
   const main = el.querySelector(".sx-main");
   if (main) main.scrollTop = scroll;
-  el.querySelector(".sx-nav-item.is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  el.querySelector(".sx-nav-item.is-active")?.scrollIntoView({ block: "nearest" });
   hydrateAvatars(el);
   afterRuangRender(el);
 }
@@ -1479,7 +1500,7 @@ function pageOffice(): string {
     ["server", "Server & safeguards"],
   ];
   const head = `<div class="sx-tabs">${tabs
-    .map(([id, label]) => `<button class="sx-tab ${officeTab === id ? "is-active" : ""}" data-office="${id}">${tHtml(label)}</button>`)
+    .map(([id, label]) => `<button class="sx-tab ${officeTab === id ? "is-active" : ""}" data-office="${id}" aria-pressed="${officeTab === id}">${tHtml(label)}</button>`)
     .join("")}</div>`;
   if (officeTab === "rooms") return head + officeRooms();
   if (officeTab === "tasks") return head + officeTasks();
@@ -1523,6 +1544,13 @@ function ruangServerClient(): RuangServerClient | null {
   return ruangClient;
 }
 
+/** Galat jaringan mentah -> saran manusiawi; galat lain diteruskan apa adanya. */
+function networkErrorText(e: unknown): string | null {
+  return isNetworkErrorText(errText(e))
+    ? t("Could not reach the server. Check your internet connection (and Tailscale/VPN if you use one), then try again.")
+    : null;
+}
+
 function srvErrorText(e: unknown): string {
   if (e instanceof RuangServerError) {
     const known: Record<string, string> = {
@@ -1534,7 +1562,7 @@ function srvErrorText(e: unknown): string {
     };
     return known[e.code] ?? t("Ruang Sinaps server error (HTTP {0}): {1}", e.status, e.message.slice(0, 160));
   }
-  return errText(e);
+  return networkErrorText(e) ?? errText(e);
 }
 
 /** Ambil daftar ruang (+ anggota) dan pesan baru (keyset) untuk ruang yang sedang dibuka. */
@@ -1567,6 +1595,26 @@ async function srvRefresh(openRoomId?: string): Promise<void> {
   } catch (e) {
     srv.error = srvErrorText(e);
   }
+}
+
+/**
+ * Pindah ke tab Ruang Sinaps dan buka topik ruang server ini.
+ * Ruang hasil buat/gabung dimasukkan ke daftar lokal dulu (tanpa dobel), lalu
+ * daftar+anggota+pesan di-refresh; bila refresh gagal/kosong ruangnya tetap terbuka.
+ */
+async function openServerRoom(room: ServerRoom): Promise<void> {
+  srv.rooms = mergeCreatedRoom(srv.rooms, room);
+  page = "office";
+  officeTab = "rooms";
+  ruang.open = `${SERVER_ROOM_PREFIX}${room.id}`;
+  ruang.showInfo = false;
+  ruangScrollBottom = true;
+  render();
+  srv.loadedAt = 0;
+  await srvRefresh(room.id);
+  srv.rooms = mergeCreatedRoom(srv.rooms, room);
+  ruangScrollBottom = true;
+  render();
 }
 
 function serverTopics(): GroupChatRecord[] {
@@ -1712,7 +1760,7 @@ function tgErrorText(e: unknown): string {
     if (e.code === "RATE_LIMITED") return t("Telegram asks to slow down: waiting {0} seconds before trying again.", e.retryAfterSec ?? 30);
     return known[e.code] ?? t("Telegram error (HTTP {0}): {1}", e.status, e.message.slice(0, 160));
   }
-  return errText(e);
+  return networkErrorText(e) ?? errText(e);
 }
 
 function telegramTopics(): GroupChatRecord[] {
@@ -1942,7 +1990,8 @@ function ruangServerCard(): string {
      ${srv.error ? `<div class="sx-status warn">${escapeHtml(srv.error)}</div>` : ""}
      <p class="sx-muted">${tHtml("Uses Supabase anonymous sign-in on your own project. The session is kept only in this device's PIN vault.")}</p>
      <div class="sx-row">
-       ${c && !signedIn ? `<button class="sx-btn sx-primary" data-act="srv-signin">${tHtml("Sign in to the server")}</button>` : ""}
+       <button class="sx-btn sx-primary" data-act="srv-open-rooms">${tHtml("Open Ruang Sinaps")}</button>
+       ${c && !signedIn ? `<button class="sx-btn" data-act="srv-signin">${tHtml("Sign in to the server")}</button>` : ""}
        ${signedIn ? `<button class="sx-btn" data-act="srv-refresh">${tHtml("Refresh rooms")}</button><button class="sx-btn" data-act="srv-signout">${tHtml("Sign out")}</button>` : ""}
      </div>
      ${signedIn
@@ -1989,11 +2038,15 @@ function ruangCtx(): RuangCtx {
     otherReactions: (id, r) => otherReactionCount(kantorMeta, id, r),
     reactions: REACTIONS,
     topicExtras,
-    newTopicCard: () =>
-      `<p class="sx-muted">${tHtml("A topic can hold accounts from every platform in the app, not only Muse.")}</p>
-       <input id="room-name" class="sx-input" maxlength="40" placeholder="${tHtml("Topic name, e.g. Content team")}"/>
+    newTopicCard: () => {
+      const serverReady = !!ruangServerClient()?.signedIn;
+      return `<p class="sx-muted">${serverReady
+        ? tHtml("Pick the AI accounts for this group. It is created as a server room right away and opened here; no room ID or join code needed.")
+        : tHtml("The server is not signed in, so this group stays on this device only. Sign in under Server & safeguards to make shared server groups.")}</p>
+       <input id="room-name" class="sx-input" maxlength="40" placeholder="${tHtml("Group name, e.g. Content team")}"/>
        ${accountPicker("room", new Set())}
-       <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create topic")}</button></div>`,
+       <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create group")}</button></div>`;
+    },
     pendingFiles: (gid) => ruangFiles[gid] ?? [],
   };
 }
@@ -2187,7 +2240,7 @@ async function testSupabase(): Promise<{ ok: boolean; text: string }> {
     if (res.status === 401 || res.status === 403) return { ok: false, text: t("Supabase: key rejected (HTTP {0})", res.status) };
     return { ok: false, text: t("Supabase: unexpected answer (HTTP {0})", res.status) };
   } catch (e) {
-    return { ok: false, text: `${t("Supabase: not reachable")}: ${errText(e)}` };
+    return { ok: false, text: networkErrorText(e) ? `${t("Supabase: not reachable")}. ${networkErrorText(e)}` : `${t("Supabase: not reachable")}: ${errText(e)}` };
   }
 }
 
@@ -2204,7 +2257,7 @@ async function testMirror(): Promise<Array<{ ok: boolean; text: string }>> {
     }
     out.push({ ok: true, text: t("Cloudflare mirror: Worker found (version {0})", String(body.version ?? "?")) });
   } catch (e) {
-    return [{ ok: false, text: `${t("Cloudflare mirror: not reachable")}: ${errText(e)}` }];
+    return [{ ok: false, text: networkErrorText(e) ? `${t("Cloudflare mirror: not reachable")}. ${networkErrorText(e)}` : `${t("Cloudflare mirror: not reachable")}: ${errText(e)}` }];
   }
   const token = vaultUnlocked() ? vaultGet(OFFICE_CF_TOKEN) : null;
   if (!token) {
@@ -2226,7 +2279,7 @@ async function testMirror(): Promise<Array<{ ok: boolean; text: string }>> {
       out.push({ ok: false, text: t("Cloudflare mirror: unexpected answer (HTTP {0})", res.status) });
     }
   } catch (e) {
-    out.push({ ok: false, text: `${t("Cloudflare mirror: not reachable")}: ${errText(e)}` });
+    out.push({ ok: false, text: networkErrorText(e) ? `${t("Cloudflare mirror: not reachable")}. ${networkErrorText(e)}` : `${t("Cloudflare mirror: not reachable")}: ${errText(e)}` });
   }
   return out;
 }
@@ -3628,6 +3681,11 @@ async function onClick(ev: Event): Promise<void> {
       await guard("approve", () => resolveApproval(p, decisionV, false));
       return;
     }
+    case "rs-new-group":
+      ruang.showNewGroup = !ruang.showNewGroup;
+      render();
+      if (ruang.showNewGroup) document.getElementById("room-name")?.focus();
+      return;
     case "room-create": {
       const name = val("room-name").trim();
       const members = pickedKeys("room");
@@ -3635,7 +3693,47 @@ async function onClick(ev: Event): Promise<void> {
         setFlash(t("Give the room a name and choose members"));
         return;
       }
-      await guard("room", async () => applySnapshot(await invoke("create_group_chat", { name, members })));
+      const c = ruangServerClient();
+      if (c?.signedIn) {
+        try {
+          const room = await c.createRoom(name);
+          const failed: string[] = [];
+          for (const m of members) {
+            const a = findAcc(k(m));
+            if (!a) {
+              failed.push(m.uuid);
+              continue;
+            }
+            try {
+              await c.addOwnMember(room.id, k(a), accLabel(a), a.providerId);
+            } catch {
+              failed.push(accLabel(a));
+            }
+          }
+          ruang.showNewGroup = false;
+          await openServerRoom(room);
+          setFlash(
+            failed.length
+              ? t("Group created, but these members could not be added: {0}. You can add them later from the topic info.", failed.join(", "))
+              : t("Group created.")
+          );
+        } catch (e) {
+          setFlash(srvErrorText(e));
+        }
+        return;
+      }
+      const before = new Set((snap?.groupChats ?? []).map((g) => g.id));
+      await guard("room", async () => {
+        applySnapshot(await invoke("create_group_chat", { name, members }));
+        const created = (snap?.groupChats ?? []).find((g) => !before.has(g.id));
+        if (created) {
+          ruang.open = created.id;
+          ruang.showInfo = false;
+          ruangScrollBottom = true;
+        }
+        ruang.showNewGroup = false;
+        flash = t("Group created on this device only (the server is not signed in).");
+      });
       return;
     }
     case "rs-open": {
@@ -3646,6 +3744,19 @@ async function onClick(ev: Event): Promise<void> {
       if (ruang.open?.startsWith(SERVER_ROOM_PREFIX)) {
         await srvRefresh(ruang.open.slice(SERVER_ROOM_PREFIX.length));
         ruangScrollBottom = true;
+        render();
+      }
+      return;
+    }
+    case "srv-open-rooms": {
+      page = "office";
+      officeTab = "rooms";
+      ruang.open = null;
+      ruang.showInfo = false;
+      render();
+      if (ruangServerClient()?.signedIn) {
+        srv.loadedAt = 0;
+        await srvRefresh();
         render();
       }
       return;
@@ -3680,9 +3791,8 @@ async function onClick(ev: Event): Promise<void> {
       const name = val("srv-room-name").trim();
       if (!c || !name) return;
       try {
-        await c.createRoom(name, val("srv-room-code").trim() || undefined);
-        srv.loadedAt = 0;
-        await srvRefresh();
+        const room = await c.createRoom(name, val("srv-room-code").trim() || undefined);
+        await openServerRoom(room);
         setFlash(t("Server room created."));
       } catch (e) {
         setFlash(srvErrorText(e));
@@ -3697,9 +3807,12 @@ async function onClick(ev: Event): Promise<void> {
       if (!c?.userKey || !roomId || !code) return;
       try {
         const ok = await c.joinRoom(roomId, code, c.userKey, name, "human");
-        srv.loadedAt = 0;
-        await srvRefresh();
-        setFlash(ok ? t("Joined the server room.") : t("Room ID or join code is wrong."));
+        if (ok) {
+          await openServerRoom({ id: roomId, slug: "", name: roomId, kind: "division" });
+          setFlash(t("Joined the server room."));
+        } else {
+          setFlash(t("Room ID or join code is wrong."));
+        }
       } catch (e) {
         setFlash(srvErrorText(e));
       }
@@ -4598,7 +4711,17 @@ async function onClick(ev: Event): Promise<void> {
         const res = await invoke<{ status: number }>("sinaps_http_request", { request: { method: "GET", url, headers: {} } });
         deviceStatus[id] = t("Reachable (HTTP {0})", res.status);
       } catch (e) {
-        deviceStatus[id] = `${t("Not reachable")}: ${errText(e)}`;
+        const hint = machineHintKind(d.address);
+        deviceStatus[id] =
+          hint === "tailnet-no-port"
+            ? t("Not reachable. Check Tailscale is on on this phone and on the machine, and add the service port to the address, e.g. http://100.x.y.z:8000. Without a port the app tries port 80, which usually has no service.")
+            : hint === "tailnet"
+              ? t("Not reachable. Check Tailscale is on on this phone and on the machine, the machine and its service are running, and the port in the address is the service port (e.g. :8000).")
+              : hint === "no-port"
+                ? t("Not reachable. Check the address and add the service port, e.g. http://192.168.1.10:8000. Without a port the app tries port 80. The machine must be on and reachable from this phone (same network or VPN/Tailscale).")
+                : isNetworkErrorText(errText(e))
+                  ? t("Not reachable. Check the address and port, that the machine and its service are running, and that this phone can reach it (same network or VPN/Tailscale), then try again.")
+                  : `${t("Not reachable")}: ${errText(e)}`;
       }
       render();
       return;
@@ -5342,6 +5465,21 @@ export function openHub(target: Page = "home"): void {
   void loadVaultStatus();
   void loadDesktopModes(); // segarkan mode desktop + URL video avatar tiap Hub dibuka (Android saja)
   if (!snap) void invoke<ManagerSnapshot>("get_manager_state").then((s) => onSnapshot(s, true)).catch(() => undefined);
+}
+
+/**
+ * Pintu utama buat grup (tombol "+ Grup chat baru" di layar Pesan, Gelombang N lanjutan):
+ * buka panel "Grup baru" Ruang Sinaps yang sudah ada — satu jalur saja. Panel itu yang
+ * memilih AI anggota lalu membuat ruang server (bila server sudah masuk) atau grup lokal
+ * secara jujur (bila belum), dan langsung membukanya. Grup lokal lama tidak diubah.
+ */
+export function openNewGroup(): void {
+  officeTab = "rooms";
+  ruang.open = null;
+  ruang.showInfo = false;
+  ruang.showNewGroup = true;
+  openHub("office");
+  document.getElementById("room-name")?.focus();
 }
 
 export function close(): void {

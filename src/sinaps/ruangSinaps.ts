@@ -26,6 +26,8 @@ export interface RuangState {
   search: string;
   replyTo: Record<string, string>;
   showInfo: boolean;
+  /** Panel "Grup baru" dadakan sedang terbuka. */
+  showNewGroup?: boolean;
 }
 
 /** Ikon topik: simbol teks sederhana (bukan aset aplikasi lain). */
@@ -204,13 +206,14 @@ export function renderTopicList(ctx: RuangCtx, st: RuangState): string {
       <header class="rs-head">
         <span class="rs-gicon" aria-hidden="true">S</span>
         <span class="rs-head-text"><b>${tHtml("Office")}</b><span class="sx-muted">${tHtml("{0} topics · {1} crew", ctx.rooms.length, members.size)}</span></span>
+        <button class="sx-btn sx-primary rs-new-group" data-act="rs-new-group" aria-expanded="${!!st.showNewGroup}">+ ${tHtml("New group")}</button>
       </header>
       <input class="sx-input rs-search" data-rs-search="1" value="${escapeHtml(st.search)}" maxlength="80" placeholder="${tHtml("Search topics and messages")}" />
       <div class="rs-filters" role="tablist">${filters
         .map(([id, label, n]) => `<button class="rs-filter ${st.filter === id ? "is-on" : ""}" role="tab" aria-selected="${st.filter === id}" data-act="rs-filter" data-f="${id}">${escapeHtml(label)}${n ? ` <span class="rs-fcount">${n}</span>` : ""}</button>`)
         .join("")}${st.memberFilter ? `<button class="rs-filter is-on" data-act="rs-member" data-key="${escapeHtml(st.memberFilter)}">${tHtml("Crew filter")} &#x2715;</button>` : ""}</div>
       <div class="rs-rows">${list || `<div class="sx-empty">${q ? tHtml("Nothing found") : tHtml("No topics yet")}</div>`}</div>
-      <details class="rs-new"><summary>${tHtml("New topic")}</summary>${ctx.newTopicCard()}</details>
+      <details class="rs-new" ${st.showNewGroup ? "open" : ""}><summary>${tHtml("New group")}</summary>${ctx.newTopicCard()}</details>
     </div>
   </section>`;
 }

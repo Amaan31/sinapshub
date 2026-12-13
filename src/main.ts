@@ -97,7 +97,7 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
 import "./styles.css";
-import { avatarOverrideUrl, initHub, openHub, openRumahAmaan } from "./sinaps/hub";
+import { avatarOverrideUrl, initHub, openHub, openNewGroup, openRumahAmaan } from "./sinaps/hub";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import type {
   AccountKey,
@@ -11561,14 +11561,6 @@ function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): strin
   `;
 }
 
-async function openCreateGroupModal(state: ManagerSnapshot): Promise<void> {
-  await setModal({
-    kind: "group",
-    nameDraft: t("群聊 {0}", state.groupChats.length + 1),
-    selectedMembers: [],
-  });
-}
-
 async function openEditGroupModal(group: GroupChatRecord): Promise<void> {
   await setModal({
     kind: "group",
@@ -13755,7 +13747,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const action = btn.dataset.quickAction;
       mobileQuickMenuOpen = false;
       if (action === "create-group") {
-        await openCreateGroupModal(state);
+        render();
+        openNewGroup();
       } else if (action === "external") {
         await openExternalAgentsModal();
       } else if (action === "sync") {
@@ -13938,7 +13931,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const action = btn.dataset.desktopQuickAction;
       desktopQuickMenuOpen = false;
       if (action === "create-group") {
-        await openCreateGroupModal(state);
+        render();
+        openNewGroup();
       } else if (action === "new-note") {
         await setModal({
           kind: "note-editor",
@@ -14275,7 +14269,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   const handleOpenCreateGroup = async (ev: Event) => {
     ev.stopPropagation();
-    await openCreateGroupModal(state);
+    render();
+    openNewGroup();
   };
   document.querySelector("#create-group-btn")?.addEventListener("click", handleOpenCreateGroup);
   document.querySelector("#stage-create-group-btn")?.addEventListener("click", handleOpenCreateGroup);

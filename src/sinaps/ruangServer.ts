@@ -296,6 +296,15 @@ export class RuangServerClient {
   }
 }
 
+/**
+ * Pastikan ruang yang baru dibuat ada di daftar lokal (di depan), tanpa dobel.
+ * Dipakai sesudah Buat ruang supaya topiknya bisa langsung dibuka walau daftar
+ * hasil refresh belum memuatnya.
+ */
+export function mergeCreatedRoom(rooms: ServerRoom[], created: ServerRoom): ServerRoom[] {
+  return rooms.some((r) => r.id === created.id) ? rooms : [created, ...rooms];
+}
+
 /** Gabungkan halaman pesan baru ke cache lokal (urut id, tanpa duplikat, batas ukuran). */
 export function mergeMessages(cache: ServerMessage[], incoming: ServerMessage[], max = 500): ServerMessage[] {
   const byId = new Map<number, ServerMessage>();
