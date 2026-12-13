@@ -31,3 +31,44 @@ test("jalur room-create tetap: server bila masuk, lokal jujur bila belum, langsu
   assert.match(roomCreate, /await openServerRoom\(room\)/);
   assert.match(roomCreate, /Group created on this device only \(the server is not signed in\)\./);
 });
+
+// Gelombang P (bug tes Amaan 14 Des 04:25): nama saja cukup, satu tombol,
+// masuk server otomatis sesudah brankas dibuka.
+const ruang = readFileSync(new URL("../../src/sinaps/ruangSinaps.ts", import.meta.url), "utf8");
+
+test("galat buat grup tampil di panel, bukan flash", () => {
+  assert.match(hub, /role="alert">\$\{escapeHtml\(roomCreateError\)\}/);
+});
+
+test("tombol Grup baru hanya satu (header), tanpa details duplikat", () => {
+  assert.equal(ruang.match(/data-act="rs-new-group"/g)?.length, 1);
+  assert.equal(ruang.includes('<details class="rs-new"'), false);
+  assert.match(ruang, /st\.showNewGroup \? `<section class="rs-new">/);
+});
+
+test("masuk server otomatis: sesudah buka brankas, saat tab ruang dibuka, sebelum buat grup", () => {
+  assert.match(hub, /async function srvAutoSignIn/);
+  assert.match(hub, /await c\.signInAnonymous\(\);/);
+  const unlock = hub.slice(hub.indexOf('case "vault-unlock"'), hub.indexOf('case "vault-lock"'));
+  assert.match(unlock, /if \(unlocked\) await srvAutoSignIn\(true\);/);
+  const rooms = hub.slice(hub.indexOf("function officeRooms()"), hub.indexOf("/** Setelah render"));
+  assert.match(rooms, /void srvAutoSignIn\(\);/);
+  const roomCreate = hub.slice(hub.indexOf('case "room-create"'), hub.indexOf('case "rs-open"'));
+  assert.match(roomCreate, /await srvAutoSignIn\(true\);/);
+  assert.match(hub, /data-page="security">\$\{tHtml\("Open Security to unlock the vault"\)\}/);
+});
+
+test("koreksi Amaan: grup tetap wajib anggota, penolakan jelas di panel", () => {
+  const roomCreate = hub.slice(hub.indexOf('case "room-create"'), hub.indexOf('case "rs-open"'));
+  assert.match(roomCreate, /if \(!name \|\| members\.length === 0\)/);
+  assert.match(roomCreate, /add an account in Contacts first/);
+});
+
+test("tambah perangkat: nama saja ditolak dengan pesan di form; relay/ADB saja boleh", () => {
+  const devAdd = hub.slice(hub.indexOf('case "dev-add"'), hub.indexOf('case "dev-adb"'));
+  assert.equal(devAdd.includes("if (!address) return;"), false);
+  assert.match(devAdd, /if \(!address && !adb && !relay && !ssh\)/);
+  assert.match(devAdd, /devAddError = t\("Not saved yet:/);
+  assert.match(hub, /role="alert">\$\{escapeHtml\(devAddError\)\}/);
+  assert.match(hub, /Relay or ADB alone is enough; the HTTP address is not required then\./);
+});

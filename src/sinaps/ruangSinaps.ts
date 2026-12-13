@@ -213,7 +213,7 @@ export function renderTopicList(ctx: RuangCtx, st: RuangState): string {
         .map(([id, label, n]) => `<button class="rs-filter ${st.filter === id ? "is-on" : ""}" role="tab" aria-selected="${st.filter === id}" data-act="rs-filter" data-f="${id}">${escapeHtml(label)}${n ? ` <span class="rs-fcount">${n}</span>` : ""}</button>`)
         .join("")}${st.memberFilter ? `<button class="rs-filter is-on" data-act="rs-member" data-key="${escapeHtml(st.memberFilter)}">${tHtml("Crew filter")} &#x2715;</button>` : ""}</div>
       <div class="rs-rows">${list || `<div class="sx-empty">${q ? tHtml("Nothing found") : tHtml("No topics yet")}</div>`}</div>
-      <details class="rs-new" ${st.showNewGroup ? "open" : ""}><summary>${tHtml("New group")}</summary>${ctx.newTopicCard()}</details>
+      ${st.showNewGroup ? `<section class="rs-new">${ctx.newTopicCard()}</section>` : ""}
     </div>
   </section>`;
 }

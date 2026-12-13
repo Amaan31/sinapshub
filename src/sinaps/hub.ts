@@ -1527,6 +1527,11 @@ const srv = {
 };
 let srvPollTimer: number | null = null;
 let srvPolling = false;
+let roomCreateError = "";
+let devAddError = "";
+let devDraft: Record<string, string> = {};
+let srvAutoBusy = false;
+let srvAutoLastTry = 0;
 
 function ruangServerClient(): RuangServerClient | null {
   const base = supabaseBase(officeServer.supabaseUrl);
@@ -1598,6 +1603,39 @@ async function srvRefresh(openRoomId?: string): Promise<void> {
     srv.error = "";
   } catch (e) {
     srv.error = srvErrorText(e);
+  }
+}
+
+/**
+ * Masuk server otomatis bila konfigurasi + key tersimpan dan brankas terbuka.
+ * Sesi lama di brankas dipakai lagi; bila belum ada sesi, anonymous sign-in
+ * dibuat sendiri (pengguna sudah pernah mengatur server + Tes koneksi).
+ * Sesudah masuk, daftar ruang diambil supaya ruang lama tampil lagi.
+ */
+async function srvAutoSignIn(force = false): Promise<void> {
+  if (srvAutoBusy) return;
+  const c = ruangServerClient();
+  if (!c) return;
+  if (c.signedIn) {
+    if (force || Date.now() - srv.loadedAt > 60_000) {
+      srvAutoBusy = true;
+      try { await srvRefresh(); render(); } finally { srvAutoBusy = false; }
+    }
+    return;
+  }
+  if (!force && Date.now() - srvAutoLastTry < 30_000) return;
+  srvAutoBusy = true;
+  srvAutoLastTry = Date.now();
+  try {
+    await c.signInAnonymous();
+    srv.loadedAt = 0;
+    await srvRefresh();
+    srv.error = "";
+  } catch (e) {
+    srv.error = srvErrorText(e);
+  } finally {
+    srvAutoBusy = false;
+    render();
   }
 }
 
@@ -2043,10 +2081,17 @@ function ruangCtx(): RuangCtx {
     reactions: REACTIONS,
     topicExtras,
     newTopicCard: () => {
+      const configured = !!supabaseBase(officeServer.supabaseUrl);
+      const locked = configured && !vaultUnlocked();
       const serverReady = !!ruangServerClient()?.signedIn;
-      return `<p class="sx-muted">${serverReady
-        ? tHtml("Pick the AI accounts for this group. It is created as a server room right away and opened here; no room ID or join code needed.")
-        : tHtml("The server is not signed in, so this group stays on this device only. Sign in under Server & safeguards to make shared server groups.")}</p>
+      const note = serverReady
+        ? `<p class="sx-muted">${tHtml("Give the group a name and pick at least one member. It is created as a server room right away and opened here; no room ID or join code needed.")}</p>`
+        : locked
+          ? `<p class="sx-muted">${tHtml("The vault is locked, so the saved server sign-in cannot be read yet. Unlock the vault and the app signs in to the server automatically; your server rooms will appear again.")}</p>
+             <div class="sx-row"><button class="sx-btn" data-page="security">${tHtml("Open Security to unlock the vault")}</button></div>`
+          : `<p class="sx-muted">${tHtml("The server is not signed in, so this group stays on this device only. Sign in under Server & safeguards to make shared server groups.")}</p>`;
+      return `${note}
+       ${roomCreateError ? `<div class="sx-status warn" role="alert">${escapeHtml(roomCreateError)}</div>` : ""}
        <input id="room-name" class="sx-input" maxlength="40" placeholder="${tHtml("Group name, e.g. Content team")}"/>
        ${accountPicker("room", new Set())}
        <div class="sx-row"><button class="sx-btn sx-primary" data-act="room-create">${tHtml("Create group")}</button></div>`;
@@ -2056,6 +2101,7 @@ function ruangCtx(): RuangCtx {
 }
 
 function officeRooms(): string {
+  void srvAutoSignIn();
   const ctx = ruangCtx();
   const g = ruang.open ? ctx.rooms.find((x) => x.id === ruang.open) : undefined;
   if (ruang.open && !g && !ruang.open.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
@@ -2505,14 +2551,16 @@ function pageDevices(): string {
          <input id="lease-ttl" class="sx-input sx-narrow" type="number" min="2" max="120" value="${Math.round((leasesState?.ttlMs ?? 600_000) / 60_000)}"/>
          <button class="sx-btn" data-act="mc-ttl">${tHtml("Save")}</button>
        </div>
+       <p class="sx-muted">${tHtml("Fill in a name plus at least one path: HTTP address, ADB, relay ID, or SSH. Relay or ADB alone is enough; the HTTP address is not required then.")}</p>
+       ${devAddError ? `<div class="sx-status warn" role="alert">${escapeHtml(devAddError)}</div>` : ""}
        <div class="sx-row">
-         <input id="dev-name" class="sx-input" maxlength="40" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
-         <input id="dev-addr" class="sx-input" maxlength="120" placeholder="http://100.x.y.z:8080"/>
-         <input id="dev-adb" class="sx-input" maxlength="120" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
-         <input id="dev-relay" class="sx-input" maxlength="64" placeholder="${tHtml("Relay machine ID (optional), e.g. mi9se")}"/>
-         <input id="dev-ssh" class="sx-input" maxlength="120" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
-         <input id="dev-ssh-user" class="sx-input" maxlength="32" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
-         <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
+         <input id="dev-name" class="sx-input" maxlength="40" value="${escapeHtml(devDraft.name ?? "")}" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
+         <input id="dev-addr" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.address ?? "")}" placeholder="http://100.x.y.z:8080"/>
+         <input id="dev-adb" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.adb ?? "")}" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
+         <input id="dev-relay" class="sx-input" maxlength="64" value="${escapeHtml(devDraft.relay ?? "")}" placeholder="${tHtml("Relay machine ID (optional), e.g. mi9se")}"/>
+         <input id="dev-ssh" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.ssh ?? "")}" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
+         <input id="dev-ssh-user" class="sx-input" maxlength="32" value="${escapeHtml(devDraft.sshUser ?? "")}" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
+         <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}" ${devDraft.kind === x.id ? "selected" : ""}>${tHtml(x.label)}</option>`).join("")}</select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
        <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Wireless debugging ports can be paired with a 6-digit code from Control › Pair with code. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
@@ -2525,8 +2573,8 @@ function pageDevices(): string {
        ${sshPublicKey ? `<pre class="sx-ssh-log">${escapeHtml(sshPublicKey)}</pre><div class="sx-muted">${tHtml("On the machine run: mkdir -p ~/.ssh && chmod 700 ~/.ssh, then add this line to ~/.ssh/authorized_keys and run chmod 600 ~/.ssh/authorized_keys.")}</div>` : ""}
        ${devices
          .map(
-           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))} · ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}${d.relay ? ` · ${tHtml("Relay {0}", escapeHtml(d.relay))}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
-             <div class="sx-row">${d.kind === "local" ? "" : `<button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb || d.relay ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn" data-act="dev-relay" data-id="${escapeHtml(d.id)}">${tHtml("Set relay")}</button>`}<button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
+           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))}${d.address ? ` · ${escapeHtml(d.address)}` : ""}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}${d.relay ? ` · ${tHtml("Relay {0}", escapeHtml(d.relay))}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
+             <div class="sx-row">${d.kind === "local" ? "" : `${d.address ? `<button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>` : ""}${d.adb || d.relay ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn" data-act="dev-relay" data-id="${escapeHtml(d.id)}">${tHtml("Set relay")}</button>`}<button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
              ${sshDeviceHtml(d)}
              ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
          )
@@ -3689,6 +3737,7 @@ async function onClick(ev: Event): Promise<void> {
     }
     case "rs-new-group":
       ruang.showNewGroup = !ruang.showNewGroup;
+      roomCreateError = "";
       render();
       if (ruang.showNewGroup) document.getElementById("room-name")?.focus();
       return;
@@ -3696,9 +3745,17 @@ async function onClick(ev: Event): Promise<void> {
       const name = val("room-name").trim();
       const members = pickedKeys("room");
       if (!name || members.length === 0) {
-        setFlash(t("Give the room a name and choose members"));
+        roomCreateError = !name
+          ? t("Give the group a name and pick at least one member.")
+          : accounts().filter(isLoggedIn).length === 0
+            ? t("Pick at least one member. No AI account is signed in yet: add an account in Contacts first, then create the group.")
+            : t("Pick at least one member for the group.");
+        render();
+        document.getElementById("room-name")?.focus();
         return;
       }
+      roomCreateError = "";
+      await srvAutoSignIn(true);
       const c = ruangServerClient();
       if (c?.signedIn) {
         try {
@@ -3724,7 +3781,8 @@ async function onClick(ev: Event): Promise<void> {
               : t("Group created.")
           );
         } catch (e) {
-          setFlash(srvErrorText(e));
+          roomCreateError = srvErrorText(e);
+          render();
         }
         return;
       }
@@ -4410,22 +4468,32 @@ async function onClick(ev: Event): Promise<void> {
       return;
     case "dev-add": {
       const address = val("dev-addr").trim();
-      if (!address) return;
       const adb = val("dev-adb").trim();
       const relay = val("dev-relay").trim();
-      if (relay && !validRelayId(relay)) {
-        setFlash(t("The relay machine ID is not valid. Use letters, numbers, dot, underscore or dash (max 64)."));
-        return;
-      }
       const ssh = val("dev-ssh").trim();
       const sshUser = val("dev-ssh-user").trim();
-      if (ssh && (!splitHostPort(ssh, 22) || (sshUser && !/^[A-Za-z0-9._-]{1,32}$/.test(sshUser)))) {
-        setFlash(t("The SSH address or user is not valid. Use host:port, for example 100.x.y.z:22, and a user like ubuntu."));
+      devDraft = { name: val("dev-name"), address, adb, relay, ssh, sshUser, kind: val("dev-kind") };
+      if (!address && !adb && !relay && !ssh) {
+        devAddError = t("Not saved yet: fill in at least one path besides the name — HTTP address, ADB address, relay ID (e.g. mi9se), or SSH address. Relay or ADB alone is enough.");
+        render();
+        document.getElementById("dev-relay")?.focus();
         return;
       }
+      if (relay && !validRelayId(relay)) {
+        devAddError = t("The relay machine ID is not valid. Use letters, numbers, dot, underscore or dash (max 64).");
+        render();
+        return;
+      }
+      if (ssh && (!splitHostPort(ssh, 22) || (sshUser && !/^[A-Za-z0-9._-]{1,32}$/.test(sshUser)))) {
+        devAddError = t("The SSH address or user is not valid. Use host:port, for example 100.x.y.z:22, and a user like ubuntu.");
+        render();
+        return;
+      }
+      devAddError = "";
+      devDraft = {};
       devices.push({
         id: uid("dv-"),
-        name: val("dev-name").trim() || address,
+        name: val("dev-name").trim() || address || relay || adb,
         kind: val("dev-kind") as SavedDevice["kind"],
         address,
         ...(adb ? { adb } : {}),
@@ -4802,11 +4870,15 @@ async function onClick(ev: Event): Promise<void> {
       });
       return;
     }
-    case "vault-unlock":
+    case "vault-unlock": {
+      let unlocked = false;
       await guard("vault", async () => {
-        flash = (await unlockVault(val("pin-unlock"))) ? t("Vault unlocked") : t("Wrong PIN");
+        unlocked = await unlockVault(val("pin-unlock"));
+        flash = unlocked ? t("Vault unlocked") : t("Wrong PIN");
       });
+      if (unlocked) await srvAutoSignIn(true);
       return;
+    }
     case "vault-lock":
       lockVault();
       void invoke("sinaps_adb_lock").catch(() => undefined);
