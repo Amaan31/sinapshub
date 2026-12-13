@@ -665,7 +665,7 @@ pub async fn run_on_machine(
             }
           })?
           .ok_or_else(|| "ADB_KEY_MISSING".to_string())?;
-        crate::sinaps_adb::connect(&address, &key).await?;
+        crate::sinaps_adb::connect(&address, &key, None).await?;
       }
       let started = Instant::now();
       let c2 = cancel.clone();

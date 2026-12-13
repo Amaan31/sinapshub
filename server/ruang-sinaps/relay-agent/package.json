@@ -1,0 +1,1 @@
+{"description":"Sinaps Hub relay agent: outbound WSS to the Worker, fixed TCP target 172.28.0.1:5555. No dependencies.","engines":{"node":">=22"},"main":"agent.js","name":"sinaps-relay-agent","private":true,"scripts":{"start":"node agent.js","test":"node --test test/agent.test.js"},"type":"commonjs","version":"1.0.0"}

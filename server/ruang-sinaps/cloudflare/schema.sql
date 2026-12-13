@@ -255,3 +255,18 @@ CREATE TABLE IF NOT EXISTS machine_reports (
   disk_used_kb INTEGER,
   disk_avail_kb INTEGER
 );
+
+-- Agen relay ADB (Gelombang O): proses kecil di mesin tujuan (mis. Mi 9 SE) yang menyambung
+-- WebSocket ke Durable Object RelayRoom dan menjembatani frame ke ADB lokal. Token agen dibuat
+-- app/admin lewat POST /v1/relay/agents, dikembalikan SEKALI, yang disimpan hanya SHA-256-nya.
+-- Satu token aktif per (owner_user, machine_id): membuat token baru mencabut yang lama.
+-- Dicabut = revoked_at diisi (POST /v1/relay/agents/revoke).
+CREATE TABLE IF NOT EXISTS relay_agents (
+  token_hash TEXT PRIMARY KEY,
+  owner_user TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS relay_agents_owner_machine_idx ON relay_agents (owner_user, machine_id, revoked_at);

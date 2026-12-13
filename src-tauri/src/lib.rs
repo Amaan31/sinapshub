@@ -22,6 +22,7 @@ mod self_hosted_sync;
 mod session_manager;
 mod sinaps_cookie_vault;
 mod sinaps_adb;
+mod sinaps_relay;
 mod sinaps_adb_pair;
 mod sinaps_scrcpy;
 mod sinaps_session_check;
@@ -1563,11 +1564,18 @@ async fn sinaps_adb_key_reset(webview: tauri::Webview) -> Result<(), String> {
   sinaps_adb_vault::reset()
 }
 
+/// Gelombang O: `address` boleh `relay:<machineId>`; `relay` opsional {workerUrl, token} hanya
+/// untuk alamat relay dan disimpan di memori Rust (token dari brankas PIN, tidak pernah dilog /
+/// dikembalikan ke UI). Stream scrcpy berikutnya memakai konfigurasi tersimpan itu.
 #[tauri::command]
-async fn sinaps_adb_connect(webview: tauri::Webview, address: String) -> Result<sinaps_adb::ConnectInfo, String> {
+async fn sinaps_adb_connect(
+  webview: tauri::Webview,
+  address: String,
+  relay: Option<sinaps_relay::RelayConfig>,
+) -> Result<sinaps_adb::ConnectInfo, String> {
   sinaps_adb_manager_only(&webview)?;
   let key = sinaps_adb_key(true).await?.ok_or_else(|| "ADB_KEY_INVALID".to_string())?;
-  sinaps_adb::connect(&address, &key).await
+  sinaps_adb::connect(&address, &key, relay).await
 }
 
 /// Gelombang J: "Pasangkan dengan kode" (Wireless debugging Android 11+). Kunci adb app dari brankas PIN

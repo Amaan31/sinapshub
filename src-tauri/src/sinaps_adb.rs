@@ -12,6 +12,9 @@
 //! pairing kode 6 digit (SPAKE2 + TLS 1.3). Perangkat yang meminta STLS dijawab dengan kode
 //! `ADB_TLS_REQUIRED`. Lihat RENCANA-KENDALIKAN-ADB.md.
 //!
+//! Gelombang O: alamat `relay:<machineId>` memakai stream virtual di atas WSS ke Cloudflare
+//! Worker (sinaps_relay), ujung agen adbd TCP polos — STLS tidak berlaku di jalur ini.
+//!
 //! Kunci privat tidak pernah keluar dari Rust dan tidak pernah ditulis ke log; penyimpanannya
 //! (terenkripsi) diurus pemanggil di lib.rs lewat sinaps_secrets.
 use base64::engine::general_purpose::STANDARD as B64;
@@ -208,9 +211,17 @@ pub fn key_from_der(der: &[u8]) -> Result<RsaPrivateKey, String> {
   Ok(key)
 }
 
-/// Normalisasi alamat yang diisi pengguna: `host[:port]`, port bawaan 5555. Menolak skema/jalur.
+/// Normalisasi alamat yang diisi pengguna: `host[:port]` (port bawaan 5555) atau alamat relay
+/// Gelombang O `relay:<machineId>` (lewat Cloudflare Worker, lihat sinaps_relay). Menolak skema/jalur lain.
 pub fn normalize_address(input: &str) -> Result<String, String> {
   let s = input.trim();
+  if let Some(id) = s.strip_prefix("relay:") {
+    return if crate::sinaps_relay::valid_machine_id(id) {
+      Ok(format!("relay:{id}"))
+    } else {
+      Err("ADB_BAD_ADDRESS".into())
+    };
+  }
   let s = s.strip_prefix("adb://").unwrap_or(s);
   if s.is_empty() || s.len() > 253 + 6 {
     return Err("ADB_BAD_ADDRESS".into());
@@ -247,6 +258,10 @@ pub fn normalize_address(input: &str) -> Result<String, String> {
 /// Alamat port pairing ("Sambungkan dengan kode"): port wajib diisi (berubah tiap kali dialog dibuka).
 pub fn normalize_pair_address(input: &str) -> Result<String, String> {
   let s = input.trim();
+  if s.starts_with("relay:") {
+    // Pairing kode hanya untuk port Wireless debugging langsung; relay ke adbd TCP polos.
+    return Err("ADB_BAD_ADDRESS".into());
+  }
   let s = s.strip_prefix("adb://").unwrap_or(s);
   let has_port = if let Some(rest) = s.strip_prefix('[') {
     rest.find(']').map(|e| rest[e + 1..].starts_with(':')).unwrap_or(false)
@@ -361,10 +376,12 @@ pub fn input_command(action: &InputAction, size: (u32, u32)) -> Result<String, S
 // Bagian jaringan.
 // ---------------------------------------------------------------------------------------------
 
-/// Sambungan polos atau TLS (port Wireless debugging mewajibkan STLS).
+/// Sambungan polos, TLS (port Wireless debugging mewajibkan STLS), atau stream relay Gelombang O
+/// (satu stream virtual di atas WSS bersama ke Worker; ujung agen = adbd TCP polos).
 enum Io {
   Plain(TcpStream),
   Tls(Box<crate::sinaps_adb_pair::ClientTls>),
+  Relay(Box<crate::sinaps_relay::RelayStream>),
   Gone,
 }
 
@@ -377,6 +394,7 @@ impl tokio::io::AsyncRead for Io {
     match self.get_mut() {
       Io::Plain(s) => std::pin::Pin::new(s).poll_read(cx, buf),
       Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_read(cx, buf),
+      Io::Relay(s) => std::pin::Pin::new(s.as_mut()).poll_read(cx, buf),
       Io::Gone => std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into())),
     }
   }
@@ -391,6 +409,7 @@ impl tokio::io::AsyncWrite for Io {
     match self.get_mut() {
       Io::Plain(s) => std::pin::Pin::new(s).poll_write(cx, buf),
       Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_write(cx, buf),
+      Io::Relay(s) => std::pin::Pin::new(s.as_mut()).poll_write(cx, buf),
       Io::Gone => std::task::Poll::Ready(Err(std::io::ErrorKind::NotConnected.into())),
     }
   }
@@ -399,6 +418,7 @@ impl tokio::io::AsyncWrite for Io {
     match self.get_mut() {
       Io::Plain(s) => std::pin::Pin::new(s).poll_flush(cx),
       Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_flush(cx),
+      Io::Relay(s) => std::pin::Pin::new(s.as_mut()).poll_flush(cx),
       Io::Gone => std::task::Poll::Ready(Ok(())),
     }
   }
@@ -407,6 +427,7 @@ impl tokio::io::AsyncWrite for Io {
     match self.get_mut() {
       Io::Plain(s) => std::pin::Pin::new(s).poll_shutdown(cx),
       Io::Tls(s) => std::pin::Pin::new(s.as_mut()).poll_shutdown(cx),
+      Io::Relay(s) => std::pin::Pin::new(s.as_mut()).poll_shutdown(cx),
       Io::Gone => std::task::Poll::Ready(Ok(())),
     }
   }
@@ -419,6 +440,8 @@ struct Conn {
   /// Alamat tujuan (untuk SNI/nama server TLS).
   address: String,
   tls: bool,
+  /// true bila lewat relay: STLS tidak berlaku (adbd TCP polos di ujung agen).
+  relay: bool,
   /// Batas payload WRTE dari CNXN perangkat (arg1); 4096 untuk adbd sangat lama.
   max_payload: u32,
 }
@@ -649,6 +672,11 @@ async fn handshake(conn: &mut Conn, key: &RsaPrivateKey) -> Result<String, Strin
         return Ok(banner);
       }
       A_STLS => {
+        if conn.relay {
+          // Agen relay menyambung ke adbd TCP polos; STLS berarti port di ujung agen adalah port
+          // Wireless debugging (TLS), yang tidak didukung lewat relay.
+          return Err("RELAY_TLS_UNSUPPORTED".into());
+        }
         if conn.tls {
           return Err("ADB_BAD_PACKET: STLS ganda".into());
         }
@@ -695,6 +723,8 @@ pub struct ConnectInfo {
   pub height: Option<u32>,
   /// true bila sambungan memakai TLS (port Wireless debugging).
   pub tls: bool,
+  /// true bila sambungan lewat relay Cloudflare (alamat `relay:<id>`).
+  pub relay: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -705,15 +735,30 @@ pub struct Frame {
   pub height: u32,
 }
 
-pub async fn connect(address: &str, key: &RsaPrivateKey) -> Result<ConnectInfo, String> {
+/// Sambungkan sesi Kendalikan. Untuk alamat `relay:<id>`, `relay` (workerUrl + token dari brankas)
+/// disimpan global di Rust per alamat supaya stream berikutnya (scrcpy) memakai konfigurasi yang
+/// sama; token tidak pernah dilog/dikembalikan ke UI. Tanpa `relay`, konfigurasi tersimpan dipakai
+/// (galat RELAY_NOT_CONFIGURED bila belum pernah disimpan).
+pub async fn connect(address: &str, key: &RsaPrivateKey, relay: Option<crate::sinaps_relay::RelayConfig>) -> Result<ConnectInfo, String> {
   let addr = normalize_address(address)?;
+  let is_relay = crate::sinaps_relay::machine_id_of(&addr).is_some();
+  if is_relay {
+    if let Some(cfg) = relay {
+      crate::sinaps_relay::set_config(&addr, cfg);
+    }
+  }
   sessions().lock().await.remove(&addr);
-  let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
-    .await
-    .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
-    .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
-  let _ = stream.set_nodelay(true);
-  let mut conn = Conn { stream: Io::Plain(stream), peer_version: 0, next_id: 1, address: addr.clone(), tls: false, max_payload: 4096 };
+  let io = if is_relay {
+    Io::Relay(Box::new(crate::sinaps_relay::open_stream(&addr).await?))
+  } else {
+    let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
+      .await
+      .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
+      .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
+    let _ = stream.set_nodelay(true);
+    Io::Plain(stream)
+  };
+  let mut conn = Conn { stream: io, peer_version: 0, next_id: 1, address: addr.clone(), tls: false, relay: is_relay, max_payload: 4096 };
   let banner = handshake(&mut conn, key).await?;
   let size = conn
     .run("exec:wm size", SMALL_CAP)
@@ -722,12 +767,15 @@ pub async fn connect(address: &str, key: &RsaPrivateKey) -> Result<ConnectInfo, 
     .and_then(|o| parse_wm_size(&String::from_utf8_lossy(&o)));
   let tls = conn.tls;
   sessions().lock().await.insert(addr.clone(), Session { conn, size });
-  Ok(ConnectInfo { address: addr, banner, width: size.map(|s| s.0), height: size.map(|s| s.1), tls })
+  Ok(ConnectInfo { address: addr, banner, width: size.map(|s| s.0), height: size.map(|s| s.1), tls, relay: is_relay })
 }
 
 pub async fn disconnect(address: &str) {
   if let Ok(addr) = normalize_address(address) {
     sessions().lock().await.remove(&addr);
+    if crate::sinaps_relay::machine_id_of(&addr).is_some() {
+      crate::sinaps_relay::close_session(&addr).await;
+    }
   }
 }
 
@@ -741,7 +789,7 @@ async fn with_session<T>(
   let session = map.get_mut(&addr).ok_or_else(|| "ADB_NOT_CONNECTED".to_string())?;
   let res = f(session).await;
   if let Err(e) = &res {
-    if e.starts_with("ADB_IO") || e.starts_with("ADB_TIMEOUT") || e.starts_with("ADB_BAD_PACKET") {
+    if e.starts_with("ADB_IO") || e.starts_with("ADB_TIMEOUT") || e.starts_with("ADB_BAD_PACKET") || e.contains("RELAY_") {
       map.remove(&addr);
     }
   }
@@ -897,15 +945,22 @@ pub struct StreamConn {
   closed: bool,
 }
 
-/// Sambung + jabat tangan (CNXN/AUTH/STLS) tanpa mendaftarkan ke peta sesi.
+/// Sambung + jabat tangan (CNXN/AUTH/STLS) tanpa mendaftarkan ke peta sesi. Alamat `relay:<id>`
+/// membuka stream virtual baru di WSS bersama (konfigurasi dari sinaps_adb_connect terakhir).
 async fn open_link(address: &str, key: &RsaPrivateKey) -> Result<Conn, String> {
   let addr = normalize_address(address)?;
-  let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
-    .await
-    .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
-    .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
-  let _ = stream.set_nodelay(true);
-  let mut conn = Conn { stream: Io::Plain(stream), peer_version: 0, next_id: 1, address: addr, tls: false, max_payload: 4096 };
+  let is_relay = crate::sinaps_relay::machine_id_of(&addr).is_some();
+  let io = if is_relay {
+    Io::Relay(Box::new(crate::sinaps_relay::open_stream(&addr).await?))
+  } else {
+    let stream = tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(&addr))
+      .await
+      .map_err(|_| "ADB_CONNECT_TIMEOUT".to_string())?
+      .map_err(|e| format!("ADB_CONNECT_FAILED: {e}"))?;
+    let _ = stream.set_nodelay(true);
+    Io::Plain(stream)
+  };
+  let mut conn = Conn { stream: io, peer_version: 0, next_id: 1, address: addr, tls: false, relay: is_relay, max_payload: 4096 };
   handshake(&mut conn, key).await?;
   Ok(conn)
 }
@@ -1185,7 +1240,7 @@ mod tests {
   #[test]
   fn futures_are_send() {
     fn is_send<T: Send>(_: T) {}
-    is_send(connect("127.0.0.1:1", test_key()));
+    is_send(connect("127.0.0.1:1", test_key(), None));
     is_send(screencap("127.0.0.1:1"));
     is_send(input("127.0.0.1:1", InputAction::Key { key: "back".into() }));
     is_send(disconnect("127.0.0.1:1"));
@@ -1207,7 +1262,9 @@ mod tests {
     assert_eq!(normalize_address("adb://mi9se.tail1234.ts.net:5037").unwrap(), "mi9se.tail1234.ts.net:5037");
     assert_eq!(normalize_address("[fd7a:115c::1]:5555").unwrap(), "[fd7a:115c::1]:5555");
     assert_eq!(normalize_address("[fd7a:115c::1]").unwrap(), "[fd7a:115c::1]:5555");
-    for bad in ["", "http://1.2.3.4:5555", "1.2.3.4:0", "1.2.3.4:99999", "a b:1", "host/x", "fd7a::1", "u@h:1", "1.2.3.4:abc"] {
+    assert_eq!(normalize_address("relay:mi9se").unwrap(), "relay:mi9se");
+    assert_eq!(normalize_address(" relay:mi-9.se_1 ").unwrap(), "relay:mi-9.se_1");
+    for bad in ["", "http://1.2.3.4:5555", "1.2.3.4:0", "1.2.3.4:99999", "a b:1", "host/x", "fd7a::1", "u@h:1", "1.2.3.4:abc", "relay:", "relay:a b", "relay:a/b"] {
       assert!(normalize_address(bad).is_err(), "{bad}");
     }
   }
@@ -1289,7 +1346,7 @@ mod tests {
     let png_for_server = png.clone();
     let server = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.unwrap();
-      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false, max_payload: 4096 };
+      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false, relay: false, max_payload: 4096 };
       let p = c.recv(Duration::from_secs(5)).await.unwrap();
       assert_eq!(p.cmd, A_CNXN);
       let token = [9u8; 20];
@@ -1331,7 +1388,7 @@ mod tests {
       }
       served
     });
-    let info = connect(&addr, &key).await.unwrap();
+    let info = connect(&addr, &key, None).await.unwrap();
     assert_eq!(info.banner, "device::ro.product.model=Fake;");
     assert_eq!((info.width, info.height), (Some(1080), Some(2400)));
     let frame = screencap(&addr).await.unwrap();
@@ -1352,14 +1409,14 @@ mod tests {
     let addr = listener.local_addr().unwrap().to_string();
     let got = tokio::spawn(async move {
       let (stream, _) = listener.accept().await.unwrap();
-      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false, max_payload: 4096 };
+      let mut c = Conn { stream: Io::Plain(stream), peer_version: A_VERSION, next_id: 1, address: "127.0.0.1:5555".into(), tls: false, relay: false, max_payload: 4096 };
       let _ = c.recv(Duration::from_secs(5)).await.unwrap();
       c.send(Packet { cmd: A_STLS, arg0: A_STLS_VERSION, arg1: 0, data: vec![] }).await.unwrap();
       // Host harus membalas STLS (versi 0x01000000) sebelum memulai TLS; lalu kita putus.
       let reply = c.recv(Duration::from_secs(5)).await.unwrap();
       (reply.cmd, reply.arg0)
     });
-    let err = connect(&addr, test_key()).await.unwrap_err();
+    let err = connect(&addr, test_key(), None).await.unwrap_err();
     assert_eq!(got.await.unwrap(), (A_STLS, A_STLS_VERSION));
     assert!(err.starts_with("ADB_TLS_"), "{err}");
   }

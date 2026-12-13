@@ -55,6 +55,7 @@ import {
 } from "./kantor-sync";
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
+import { relayAddress, relaySetupProblem, validRelayId } from "./relay";
 import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
@@ -282,6 +283,9 @@ interface SavedDevice {
   address: string;
   /** Alamat adb TCP (host:port, mis. 100.x.y.z:5555) untuk tombol Kendalikan. */
   adb?: string;
+  /** Gelombang O: id mesin relay (mis. mi9se) untuk Kendalikan lewat Cloudflare Worker tanpa
+   * Tailscale. Bila terisi, jalur relay dipakai (alamat relay:<id>), bukan alamat adb. */
+  relay?: string;
   /** Pengguna sudah menyetujui mengendalikan perangkat ini sekali. */
   adbConfirmed?: boolean;
   /** Gelombang G: alamat SSH host:port (mis. 100.x.y.z:22) dan pengguna (mis. ubuntu). Data lama tanpa field ini tetap sah. */
@@ -2505,12 +2509,14 @@ function pageDevices(): string {
          <input id="dev-name" class="sx-input" maxlength="40" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
          <input id="dev-addr" class="sx-input" maxlength="120" placeholder="http://100.x.y.z:8080"/>
          <input id="dev-adb" class="sx-input" maxlength="120" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
+         <input id="dev-relay" class="sx-input" maxlength="64" placeholder="${tHtml("Relay machine ID (optional), e.g. mi9se")}"/>
          <input id="dev-ssh" class="sx-input" maxlength="120" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
          <input id="dev-ssh-user" class="sx-input" maxlength="32" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
          <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}">${tHtml(x.label)}</option>`).join("")}</select>
          <button class="sx-btn sx-primary" data-act="dev-add">${tHtml("Save")}</button>
        </div>
        <p class="sx-muted">${tHtml("Control uses adb over TCP (adb tcpip, usually port 5555). The first time, the device shows \"Allow USB debugging?\": tap Allow and tick Always allow. Wireless debugging ports can be paired with a 6-digit code from Control › Pair with code. ADB over TCP is not encrypted, so use it only through Tailscale.")}</p>
+       <p class="sx-muted">${tHtml("Relay control (set a relay machine ID per device) goes through your Cloudflare Worker instead, so it works without Tailscale; the relay agent on the machine must be running. Honest note: Cloudflare could theoretically see the contents of the session (screen and taps) while relaying it; end-to-end encryption is not built yet.")}</p>
        <div class="sx-row"><button class="sx-btn" data-act="adb-key-show">${tHtml("Show ADB key")}</button><button class="sx-btn sx-danger" data-act="adb-key-reset">${tHtml("Reset ADB key")}</button></div>
        ${deviceStatus["adb-key"] ? `<div class="sx-muted">${escapeHtml(deviceStatus["adb-key"])}</div>` : ""}
        <p class="sx-muted">${tHtml("Terminal and AI agents use SSH. The app has its own SSH key (Ed25519); its private part never leaves the app. Paste the public key into ~/.ssh/authorized_keys on the machine (one line). The machine needs an Ed25519 host key (standard on Ubuntu).")}</p>
@@ -2519,8 +2525,8 @@ function pageDevices(): string {
        ${sshPublicKey ? `<pre class="sx-ssh-log">${escapeHtml(sshPublicKey)}</pre><div class="sx-muted">${tHtml("On the machine run: mkdir -p ~/.ssh && chmod 700 ~/.ssh, then add this line to ~/.ssh/authorized_keys and run chmod 600 ~/.ssh/authorized_keys.")}</div>` : ""}
        ${devices
          .map(
-           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))} · ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
-             <div class="sx-row">${d.kind === "local" ? "" : `<button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button>`}<button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
+           (d) => `<div class="sx-dev"><div class="sx-note-t">${escapeHtml(d.name)} <span class="sx-muted">· ${escapeHtml(kindLabel(d.kind))} · ${escapeHtml(d.address)}${d.adb ? ` · ADB ${escapeHtml(d.adb)}` : ""}${d.relay ? ` · ${tHtml("Relay {0}", escapeHtml(d.relay))}` : ""}</span> ${holderHtml(`dev:${d.id}`)}</div>
+             <div class="sx-row">${d.kind === "local" ? "" : `<button class="sx-btn" data-act="dev-check" data-id="${escapeHtml(d.id)}">${tHtml("Check connection")}</button>${d.adb || d.relay ? `<button class="sx-btn sx-primary" data-act="dev-control" data-id="${escapeHtml(d.id)}">${tHtml("Control")}</button>` : ""}<button class="sx-btn" data-act="dev-adb" data-id="${escapeHtml(d.id)}">${tHtml("Set ADB address")}</button><button class="sx-btn" data-act="dev-relay" data-id="${escapeHtml(d.id)}">${tHtml("Set relay")}</button>`}<button class="sx-btn sx-danger" data-act="dev-del" data-id="${escapeHtml(d.id)}">${tHtml("Delete")}</button></div>
              ${sshDeviceHtml(d)}
              ${deviceStatus[d.id] ? `<div class="sx-muted">${escapeHtml(deviceStatus[d.id])}</div>` : ""}</div>`
          )
@@ -4406,6 +4412,11 @@ async function onClick(ev: Event): Promise<void> {
       const address = val("dev-addr").trim();
       if (!address) return;
       const adb = val("dev-adb").trim();
+      const relay = val("dev-relay").trim();
+      if (relay && !validRelayId(relay)) {
+        setFlash(t("The relay machine ID is not valid. Use letters, numbers, dot, underscore or dash (max 64)."));
+        return;
+      }
       const ssh = val("dev-ssh").trim();
       const sshUser = val("dev-ssh-user").trim();
       if (ssh && (!splitHostPort(ssh, 22) || (sshUser && !/^[A-Za-z0-9._-]{1,32}$/.test(sshUser)))) {
@@ -4418,6 +4429,7 @@ async function onClick(ev: Event): Promise<void> {
         kind: val("dev-kind") as SavedDevice["kind"],
         address,
         ...(adb ? { adb } : {}),
+        ...(relay ? { relay } : {}),
         ...(ssh ? { ssh, ...(sshUser ? { sshUser } : {}) } : {}),
       });
       persist();
@@ -4440,16 +4452,54 @@ async function onClick(ev: Event): Promise<void> {
       render();
       return;
     }
+    case "dev-relay": {
+      const d = devices.find((x) => x.id === id);
+      if (!d) return;
+      const value = window.prompt(t("Relay machine ID (letters, numbers, dot, underscore or dash). Leave empty to remove."), d.relay ?? "");
+      if (value === null) return;
+      const relay = value.trim();
+      if (relay && !validRelayId(relay)) {
+        setFlash(t("The relay machine ID is not valid. Use letters, numbers, dot, underscore or dash (max 64)."));
+        return;
+      }
+      if (relay !== (d.relay ?? "")) d.adbConfirmed = false;
+      d.relay = relay || undefined;
+      persist();
+      render();
+      return;
+    }
     case "dev-control": {
       const d = devices.find((x) => x.id === id);
-      if (!d?.adb) return;
+      if (!d || (!d.adb && !d.relay)) return;
+      // Gelombang O: relay terisi = jalur relay dipakai. Worker URL dari pengaturan server kantor,
+      // token perangkat dari brankas PIN; kekurangan apa pun ditampilkan jelas sebelum konfirmasi/PIN.
+      let relayTarget: { workerUrl: string; token: string } | null = null;
+      if (d.relay) {
+        const workerUrl = mirrorBase();
+        const token = mirrorAppToken();
+        const problem = relaySetupProblem(workerUrl, vaultUnlocked(), token);
+        if (problem === "no-worker") {
+          setFlash(t("Relay is set for {0}, but the Cloudflare Worker URL is not set up yet. Fill it in under Office > Server & safeguards first.", d.name));
+          return;
+        }
+        if (problem === "vault-locked") {
+          setFlash(t("Unlock the vault first so the relay device token can be used."));
+          return;
+        }
+        if (problem === "no-token" || !workerUrl || !token) {
+          setFlash(t("Relay is set for {0}, but the Cloudflare device token is not saved in the vault yet. Save it under Office > Server & safeguards first.", d.name));
+          return;
+        }
+        relayTarget = { workerUrl, token };
+      }
       if (!d.adbConfirmed) {
         if (!window.confirm(t("Control {0} from this app? You will see its screen and can tap, swipe and type on it. The first time, the device asks you to allow this app's ADB key.", d.name))) return;
         if (!(await askPin(t("Controlling a device")))) return;
         d.adbConfirmed = true;
         persist();
       }
-      openAdbControl(d.name, d.adb, `dev:${d.id}`);
+      if (d.relay && relayTarget) openAdbControl(d.name, relayAddress(d.relay), `dev:${d.id}`, relayTarget);
+      else if (d.adb) openAdbControl(d.name, d.adb, `dev:${d.id}`);
       return;
     }
     case "ssh-key-show":

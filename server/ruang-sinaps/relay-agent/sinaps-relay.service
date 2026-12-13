@@ -1,0 +1,26 @@
+[Unit]
+Description=Sinaps Hub relay agent (WSS keluar ke Worker, target tetap 172.28.0.1:5555)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sinaps-relay
+Group=sinaps-relay
+WorkingDirectory=/opt/sinaps-relay
+# Token dibaca agen dari file env mode 600 ini (agen menolak mode lain).
+# Sesuaikan path node bila `which node` di container bukan /usr/bin/node.
+ExecStart=/usr/bin/node /opt/sinaps-relay/agent.js --env-file /etc/sinaps-relay/relay.env
+# Agen reconnect sendiri (backoff 2-60 dtk); Restart hanya untuk crash.
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Log agen tidak memuat token/isi data, aman masuk journal.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 // Logika murni Worker cermin Kantor (tanpa binding Cloudflare) supaya bisa diuji dengan `node --test`.
 
 export const SERVICE = "sinaps-kantor-mirror";
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 
 // Batas Workers Free / D1 Free (developers.cloudflare.com, dicek 11 Des 2026). Bisa ditimpa lewat [vars].
 export const DEFAULT_LIMITS = Object.freeze({
@@ -372,4 +372,36 @@ export function newReporterId() {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// ---------------------------------------------------------------- relay ADB (Gelombang O)
+//
+// Frame biner WebSocket antara app <-> agen (Durable Object hanya meneruskan apa adanya,
+// tidak menafsirkan isi ADB): [u32 BE streamId][u8 type][payload].
+// type: 1=open, 2=data, 3=close, 4=error (payload teks pendek).
+// Keepalive teks "ping" -> "pong" ditangani auto-response DO, bukan frame ini.
+
+export const RELAY_FRAME_MAX_BYTES = 256 * 1024; // total frame termasuk header 5 byte
+export const RELAY_SESSION_MAX_MS = 2 * 60 * 60_000; // sesi app maks 2 jam
+export const RELAY_IDLE_MAX_MS = 10 * 60_000; // tanpa frame dua arah 10 menit = idle
+export const RELAY_SESSION_MAX_BYTES = 512 * 1024 * 1024; // total dua arah per sesi app
+export const RELAY_RATE_MAX_FRAMES_PER_SEC = 5_000;
+export const RELAY_RATE_MAX_BYTES_PER_SEC = 64 * 1024 * 1024;
+export const RELAY_FRAME_TYPES = new Set([1, 2, 3, 4]);
+
+const MACHINE_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export function isMachineId(v) {
+  return typeof v === "string" && MACHINE_ID_RE.test(v);
+}
+
+/**
+ * Periksa header frame relay. Kembalikan kode galat ("frame_too_large" | "bad_frame") atau null.
+ * Isi payload tidak diperiksa sama sekali.
+ */
+export function relayFrameError(byteLength, typeByte) {
+  if (!Number.isSafeInteger(byteLength) || byteLength < 5) return "bad_frame";
+  if (byteLength > RELAY_FRAME_MAX_BYTES) return "frame_too_large";
+  if (!RELAY_FRAME_TYPES.has(typeByte)) return "bad_frame";
+  return null;
 }

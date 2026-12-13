@@ -29,3 +29,14 @@ ALLOWED_ORIGINS = ""
 #   SUPABASE_PUBLISHABLE_KEY  kunci publishable Supabase (sb_publishable_...)
 #   SUPABASE_SECRET_KEY       kunci secret Supabase (sb_secret_...) — HANYA di sini, tidak pernah di app
 #   ADMIN_TOKEN               teks acak panjang (≥ 32 karakter) buatanmu sendiri
+
+# Relay ADB (Gelombang O): satu Durable Object RelayRoom per pemilik+mesin.
+# Deploy lewat API (put-script) WAJIB menyertakan binding ini + migration di bawah, dan
+# tabel relay_agents harus sudah ada di D1 (jalankan schema.sql; aman diulang).
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "RelayRoom"
+
+[[migrations]]
+tag = "v1-relay"
+new_sqlite_classes = ["RelayRoom"]

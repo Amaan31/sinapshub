@@ -10,6 +10,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "../i18n";
 import { adbVaultErrorText, ensureAdbUnlocked } from "./pinGate";
 import { containFraction, containFractionClamped, liveReasonKey, parseLiveEvent, shouldFallback, toBytes } from "./scrcpyView";
+import { relayErrorKind, type RelayTarget } from "./relay";
 
 interface ConnectInfo {
   address: string;
@@ -18,6 +19,8 @@ interface ConnectInfo {
   height: number | null;
   /** true bila sambungan memakai TLS (port Wireless debugging yang sudah dipasangkan). */
   tls?: boolean;
+  /** true bila sambungan lewat relay Cloudflare (alamat relay:<id>). */
+  relay?: boolean;
 }
 
 interface PairResult {
@@ -59,6 +62,8 @@ interface Live {
 
 let session: {
   address: string;
+  /** Gelombang O: konfigurasi relay (alamat relay:<id>); null = adb langsung lewat Tailscale/LAN. */
+  relay: RelayTarget | null;
   name: string;
   el: HTMLElement;
   alive: boolean;
@@ -78,6 +83,25 @@ export function adbErrorText(e: unknown, address = ""): string {
   const raw = e instanceof Error ? e.message : String(e);
   const code = raw.split(":")[0].trim();
   const detail = raw.slice(code.length + 1).trim();
+  // Gelombang O: galat relay (kode bisa terbungkus "ADB_IO: RELAY_...").
+  switch (relayErrorKind(raw)) {
+    case "offline":
+      return t("The relay agent is offline. The Mi 9 SE or its container may be off, or the relay agent is not running yet. Start it there, then press Reconnect.");
+    case "unauthorized":
+      return t("The relay rejected the device token. Check that the Cloudflare device token saved in the vault matches the Worker (Office > Server & safeguards).");
+    case "busy":
+      return t("Another control session is already using this relay. Close it first, then press Reconnect.");
+    case "quota":
+      return t("The relay rate limit or quota was hit. Wait a while, then try again.");
+    case "not-configured":
+      return t("Relay is not set up yet: the Cloudflare Worker URL or the device token is missing (Office > Server & safeguards).");
+    case "tls-unsupported":
+      return t("The device asked for TLS (Wireless debugging port), which relay does not support. Relay connects to plain adb over TCP, so enable adb tcpip (usually port 5555) on the device.");
+    case "closed":
+      return t("The relay connection closed. Press Reconnect.");
+    case null:
+      break;
+  }
   switch (code) {
     case "ADB_BAD_ADDRESS":
       return t("The ADB address is not valid. Use IP:port or name:port, for example 100.x.y.z:5555.");
@@ -217,9 +241,13 @@ async function connect(): Promise<void> {
     showReconnect(true);
     return;
   }
-  setStatus(t("Connecting to {0}… If the device asks \"Allow USB debugging?\", tap Allow.", s.address));
+  setStatus(
+    s.relay
+      ? t("Connecting through the Cloudflare relay to {0}… If the device asks \"Allow USB debugging?\", tap Allow on the device.", s.address)
+      : t("Connecting to {0}… If the device asks \"Allow USB debugging?\", tap Allow.", s.address)
+  );
   try {
-    await invoke<ConnectInfo>("sinaps_adb_connect", { address: s.address });
+    await invoke<ConnectInfo>("sinaps_adb_connect", { address: s.address, relay: s.relay });
     if (!s.alive) {
       void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
       return;
@@ -631,8 +659,12 @@ function onKey(ev: KeyboardEvent): void {
   if (ev.key === "Escape" && !(ev.target instanceof HTMLInputElement)) closeAdbControl();
 }
 
-/** Buka layar kendali. Pemanggil sudah meminta konfirmasi/PIN. `machineRef` = "dev:<id>" untuk kunci mesin. */
-export function openAdbControl(name: string, address: string, machineRef: string | null = null): void {
+/**
+ * Buka layar kendali. Pemanggil sudah meminta konfirmasi/PIN. `machineRef` = "dev:<id>" untuk kunci mesin.
+ * Gelombang O: `relay` terisi bila alamatnya `relay:<id>` (lewat Cloudflare Worker, tanpa Tailscale);
+ * pairing kode tidak berlaku di jalur ini.
+ */
+export function openAdbControl(name: string, address: string, machineRef: string | null = null, relay: RelayTarget | null = null): void {
   closeAdbControl();
   const el = document.createElement("div");
   el.className = "sx-adb";
@@ -657,7 +689,7 @@ export function openAdbControl(name: string, address: string, machineRef: string
       <button class="sx-btn" data-adb="enter">Enter</button>
       <button class="sx-btn" data-adb="delete">⌫</button>
     </div>
-    <details class="sx-adb-pair">
+    ${relay ? `<p class="sx-muted">${tHtml("This session goes through your Cloudflare Worker relay, so Tailscale is not needed. Honest note: Cloudflare could theoretically see the contents of this session (screen and taps) while relaying it; end-to-end encryption is not built yet.")}</p>` : `<details class="sx-adb-pair">
       <summary>${tHtml("Pair with code (Wireless debugging)")}</summary>
       <p class="sx-muted">${tHtml("On the device: Developer options › Wireless debugging › Pair device with pairing code. Enter the IP address & port and the 6-digit code shown in that dialog. The app's ADB key from your PIN vault is sent to the device; the code is not saved.")}</p>
       <div class="sx-adb-bar">
@@ -667,10 +699,11 @@ export function openAdbControl(name: string, address: string, machineRef: string
       </div>
       <div class="sx-adb-pair-status" role="status"></div>
       <p class="sx-muted">${tHtml("After pairing, Reconnect uses {0}. If the IP address & port on the main Wireless debugging screen is different, change this device's ADB address in Devices to that one.", escapeHtml(address))}</p>
-    </details>`;
+    </details>`}`;
   document.body.appendChild(el);
   session = {
     address,
+    relay,
     name,
     el,
     alive: true,

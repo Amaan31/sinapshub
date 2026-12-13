@@ -1,6 +1,7 @@
 // Worker cermin Kantor Sinaps Hub (Cloudflare Workers + D1, akun Cloudflare terpisah).
 // Supabase = sumber utama. Worker ini: cermin baca keyset, terima cermin dari app, rem pemakaian,
-// cron (ping Supabase anti-pause, rekonsiliasi keyset, ringkasan pemakaian harian), ekspor untuk backup Drive.
+// cron (ping Supabase anti-pause, rekonsiliasi keyset, ringkasan pemakaian harian), ekspor untuk backup Drive,
+// relay ADB app<->agen lewat Durable Object RelayRoom (Gelombang O).
 
 import {
   SERVICE, VERSION, TABLES, APP_WRITABLE, OWNER_COLUMN,
@@ -10,6 +11,9 @@ import {
   sha256Hex, timingSafeEqual, newToken, bearer, normalizeTs,
   REPORT_MIN_INTERVAL_MS, REPORTERS_PER_OWNER, sanitizeMachineReport, MACHINE_REPORT_COLUMNS,
   isSha256Hex, isReporterId, newReporterId,
+  isMachineId, relayFrameError,
+  RELAY_FRAME_MAX_BYTES, RELAY_SESSION_MAX_MS, RELAY_IDLE_MAX_MS, RELAY_SESSION_MAX_BYTES,
+  RELAY_RATE_MAX_FRAMES_PER_SEC, RELAY_RATE_MAX_BYTES_PER_SEC,
 } from "./logic.js";
 
 const FLUSH_EVERY_MS = 60_000;
@@ -407,6 +411,411 @@ async function handleListReports(env, who) {
   return json({ ok: true, now: new Date().toISOString(), reports: res.results || [] });
 }
 
+// ---------------------------------------------------------------- relay ADB (Gelombang O)
+//
+// App <-> Worker <-> Durable Object RelayRoom <-> agen di mesin tujuan.
+// Frame biner [u32 BE streamId][u8 type][payload] diteruskan apa adanya; DO tidak
+// menafsirkan isi ADB. Token hanya di header Authorization, tidak pernah di URL.
+// Satu DO per pemilik+mesin, satu app + satu agen aktif: duplikat peran sama ditolak 409,
+// app saat agen offline ditolak 503 agent_offline SEBELUM upgrade (cek atomik di dalam DO,
+// jadi tidak ada race antara cek status dan sambung).
+
+const RELAY_CLOSE = {
+  revoked: 4001,
+  frameTooLarge: 4003,
+  sessionTimeout: 4004,
+  idleTimeout: 4005,
+  byteLimit: 4006,
+  rateLimited: 4007,
+  agentDisconnected: 4009,
+  badFrame: 4010,
+};
+
+// Tanpa cache: sambungan agen jarang dan berumur panjang, jadi lookup D1 per connect
+// murah dan pencabutan token langsung berlaku di semua isolate.
+async function authRelayAgent(request, env) {
+  const tok = bearer(request);
+  if (!tok) return null;
+  const hash = await sha256Hex(tok);
+  const res = track(await env.DB.prepare("SELECT owner_user, machine_id FROM relay_agents WHERE token_hash = ? AND revoked_at IS NULL").bind(hash).all());
+  const row = res.results && res.results[0];
+  return row ? { owner: row.owner_user, machine: row.machine_id, key: hash.slice(0, 16) } : null;
+}
+
+function relayStub(env, owner, machine) {
+  if (!env.RELAY) return null;
+  return env.RELAY.get(env.RELAY.idFromName(`${owner}|${machine}`));
+}
+
+// Putus agen yang sedang tersambung (tokennya baru dicabut/diganti). Gagal = tidak fatal:
+// token sudah mati di D1, agen tidak bisa sambung lagi; soket lama paling lama hidup
+// sampai sesi app berikutnya berakhir.
+async function relayKickAgent(env, owner, machine) {
+  const stub = relayStub(env, owner, machine);
+  if (!stub) return;
+  try {
+    await stub.fetch("https://relay.internal/kick-agent", { method: "POST" });
+  } catch { /* abaikan */ }
+}
+
+async function handleCreateRelayAgent(request, env, who) {
+  const body = await readBody(request);
+  if (body.error) return err(400, body.error, "Body tidak valid.");
+  const v = body.value || {};
+  if (!isMachineId(v.machineId)) return err(400, "bad_machine", "machineId harus cocok ^[a-z0-9][a-z0-9-]{0,31}$.");
+  const owner = who.scope === "admin" ? v.owner_user : who.owner;
+  if (!isUuid(owner)) return err(400, "bad_owner", "owner_user harus UUID pengguna Supabase.");
+  const label = String(v.label || v.machineId).slice(0, 60);
+  const now = new Date().toISOString();
+  const token = newToken();
+  // Satu token aktif per pemilik+mesin: membuat token baru mencabut yang lama (atomik).
+  track(await env.DB.batch([
+    env.DB.prepare("UPDATE relay_agents SET revoked_at = ? WHERE owner_user = ? AND machine_id = ? AND revoked_at IS NULL").bind(now, owner, v.machineId),
+    env.DB.prepare("INSERT INTO relay_agents (token_hash, owner_user, machine_id, label, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(await sha256Hex(token), owner, v.machineId, label, now),
+  ]));
+  await relayKickAgent(env, owner, v.machineId);
+  return json({
+    ok: true, token, machineId: v.machineId, owner,
+    note: "Simpan token ini di agen. Server hanya menyimpan hash-nya; token lama mesin ini sudah dicabut.",
+  });
+}
+
+async function handleRevokeRelayAgent(request, env, who) {
+  const body = await readBody(request);
+  if (body.error) return err(400, body.error, "Body tidak valid.");
+  const machineId = body.value && body.value.machineId;
+  if (!isMachineId(machineId)) return err(400, "bad_machine", "machineId harus cocok ^[a-z0-9][a-z0-9-]{0,31}$.");
+  const r = track(await env.DB.prepare("UPDATE relay_agents SET revoked_at = ? WHERE owner_user = ? AND machine_id = ? AND revoked_at IS NULL")
+    .bind(new Date().toISOString(), who.owner, machineId).run());
+  await relayKickAgent(env, who.owner, machineId);
+  return json({ ok: true, revoked: (r.meta && r.meta.changes) || 0 });
+}
+
+async function handleRelayStatus(env, url, who) {
+  const machine = url.searchParams.get("machine");
+  if (!isMachineId(machine)) return err(400, "bad_machine", "machine harus cocok ^[a-z0-9][a-z0-9-]{0,31}$.");
+  const stub = relayStub(env, who.owner, machine);
+  if (!stub) return err(503, "not_configured", "Binding Durable Object RELAY belum dipasang di Worker.");
+  const res = await stub.fetch("https://relay.internal/status");
+  const data = await res.json().catch(() => null);
+  return json({ ok: true, machine, agentOnline: Boolean(data && data.agentOnline), appOnline: Boolean(data && data.appOnline) });
+}
+
+async function handleRelayWs(request, env, url, b) {
+  const machine = url.searchParams.get("machine");
+  const role = url.searchParams.get("role");
+  if (!isMachineId(machine)) return err(400, "bad_machine", "machine harus cocok ^[a-z0-9][a-z0-9-]{0,31}$.");
+  if (role !== "app" && role !== "agent") return err(400, "bad_role", "role harus app atau agent.");
+  if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
+    return err(426, "upgrade_required", "Endpoint ini khusus WebSocket.");
+  }
+  let owner;
+  if (role === "app") {
+    const who = await authDevice(request, env);
+    if (!who) return err(401, "unauthorized", "Token perangkat tidak ada atau sudah dicabut.");
+    if (who.scope !== "app") return err(403, "forbidden", "Token ini bukan token app.");
+    if (!perToken.hit(who.key)) return err(429, "rate_limited", "Terlalu banyak permintaan. Tunggu sebentar.");
+    owner = who.owner;
+  } else {
+    const agent = await authRelayAgent(request, env);
+    if (!agent) return err(401, "unauthorized", "Token agen tidak ada atau sudah dicabut.");
+    if (agent.machine !== machine) return err(403, "machine_mismatch", "Token agen ini untuk mesin lain.");
+    if (!perToken.hit(`relay:${agent.key}`)) return err(429, "rate_limited", "Terlalu banyak permintaan. Tunggu sebentar.");
+    owner = agent.owner;
+  }
+  // Rem berhenti: relay baru ditolak. Sesi yang sudah jalan tidak diputus rem.
+  if (b.mode === "stop") return brakeResponse(b);
+  const stub = relayStub(env, owner, machine);
+  if (!stub) return err(503, "not_configured", "Binding Durable Object RELAY belum dipasang di Worker.");
+  const headers = new Headers(request.headers);
+  headers.delete("authorization"); // token tidak diteruskan ke DO
+  headers.set("x-relay-role", role);
+  headers.set("x-relay-owner", owner);
+  headers.set("x-relay-machine", machine);
+  return stub.fetch(new Request("https://relay.internal/ws", { method: "GET", headers }));
+}
+
+// Satu ruang per pemilik+mesin. Agen boleh menunggu lama: soket diterima dengan
+// hibernation API (ctx.acceptWebSocket + attachment), "ping" teks dijawab "pong"
+// otomatis tanpa membangunkan DO. Batas sesi app (2 jam, idle 10 menit, 512 MiB,
+// frame 256 KiB, laju wajar) dilanggar = kedua sisi ditutup dengan kode 40xx jelas;
+// agen diharapkan sambung ulang sendiri. App tutup normal = agen tetap menunggu.
+export class RelayRoom {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.meta = new Map(); // soket -> {role, owner, machine, connectedAt, lastActivityAt, bytes, ...}
+    this.alarmAt = 0;
+    if (typeof WebSocketRequestResponsePair !== "undefined" && ctx.setWebSocketAutoResponse) {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    }
+    for (const ws of this.sockets()) this.meta.set(ws, this.readAttachment(ws));
+  }
+
+  sockets() {
+    try {
+      return this.ctx.getWebSockets() || [];
+    } catch {
+      return [];
+    }
+  }
+
+  readAttachment(ws) {
+    let a = null;
+    try {
+      a = ws.deserializeAttachment ? ws.deserializeAttachment() : null;
+    } catch { /* attachment rusak: perlakukan sebagai soket tak dikenal */ }
+    return { bytes: 0, ...(a || {}), windowStart: 0, windowFrames: 0, windowBytes: 0, persistedAt: 0, persistedBytes: (a && a.bytes) || 0 };
+  }
+
+  metaOf(ws) {
+    let m = this.meta.get(ws);
+    if (!m) {
+      m = this.readAttachment(ws);
+      this.meta.set(ws, m);
+    }
+    return m;
+  }
+
+  // Attachment harus selamat dari hibernasi (penghitung byte & idle), tapi menulisnya
+  // tiap frame boros: simpan paling sering 1x/detik atau tiap tambahan 1 MiB.
+  persist(ws, force = false) {
+    const m = this.metaOf(ws);
+    const now = Date.now();
+    if (!force && now - m.persistedAt < 1000 && (m.bytes || 0) - m.persistedBytes < 1024 * 1024) return;
+    m.persistedAt = now;
+    m.persistedBytes = m.bytes || 0;
+    try {
+      ws.serializeAttachment({
+        role: m.role, owner: m.owner, machine: m.machine,
+        connectedAt: m.connectedAt, lastActivityAt: m.lastActivityAt, bytes: m.bytes || 0,
+      });
+    } catch { /* soket sudah tutup */ }
+  }
+
+  byRole(role) {
+    for (const ws of this.sockets()) {
+      if (ws.readyState !== undefined && ws.readyState !== 1) continue;
+      if (this.metaOf(ws).role === role) return ws;
+    }
+    return null;
+  }
+
+  closeSocket(ws, code, reason) {
+    if (!ws) return;
+    this.meta.delete(ws);
+    try {
+      ws.close(code, reason);
+    } catch { /* sudah tutup */ }
+  }
+
+  closeBoth(code, reason) {
+    this.closeSocket(this.byRole("app"), code, reason);
+    this.closeSocket(this.byRole("agent"), code, reason);
+    return this.clearAlarm();
+  }
+
+  async clearAlarm() {
+    this.alarmAt = 0;
+    try {
+      await this.ctx.storage.deleteAlarm();
+    } catch { /* abaikan */ }
+  }
+
+  async scheduleAlarm() {
+    const app = this.byRole("app");
+    if (!app) {
+      await this.clearAlarm();
+      return;
+    }
+    const m = this.metaOf(app);
+    const deadline = Math.min(
+      m.connectedAt + RELAY_SESSION_MAX_MS,
+      (m.lastActivityAt || m.connectedAt) + RELAY_IDLE_MAX_MS,
+    );
+    // Alarm yang kepagian tidak masalah (handler alarm memeriksa ulang lalu menjadwal
+    // lagi), jadi jangan tulis storage tiap frame: hanya kalau geser >= 30 detik.
+    if (this.alarmAt && Math.abs(deadline - this.alarmAt) < 30_000) return;
+    this.alarmAt = deadline;
+    try {
+      await this.ctx.storage.setAlarm(deadline);
+    } catch { /* abaikan */ }
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/status") {
+      const agent = this.byRole("agent");
+      const app = this.byRole("app");
+      return json({
+        ok: true,
+        agentOnline: Boolean(agent),
+        appOnline: Boolean(app),
+        agentConnectedAt: agent ? this.metaOf(agent).connectedAt || null : null,
+        appConnectedAt: app ? this.metaOf(app).connectedAt || null : null,
+      });
+    }
+    if (url.pathname === "/kick-agent" && request.method === "POST") {
+      const agent = this.byRole("agent");
+      const app = this.byRole("app");
+      this.closeSocket(agent, RELAY_CLOSE.revoked, "agent_revoked");
+      if (app) {
+        this.closeSocket(app, RELAY_CLOSE.agentDisconnected, "agent_disconnected");
+        await this.clearAlarm();
+      }
+      return json({ ok: true, kicked: Boolean(agent) });
+    }
+    if (url.pathname !== "/ws") return err(404, "not_found", "Rute relay tidak ada.");
+    const role = request.headers.get("x-relay-role");
+    const owner = request.headers.get("x-relay-owner");
+    const machine = request.headers.get("x-relay-machine");
+    if ((role !== "app" && role !== "agent") || !owner || !isMachineId(machine)) {
+      return err(400, "bad_relay", "Header relay internal tidak valid.");
+    }
+    if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
+      return err(426, "upgrade_required", "Endpoint ini khusus WebSocket.");
+    }
+    if (this.byRole(role)) {
+      return err(409, "role_taken", role === "app"
+        ? "Sesi app lain masih aktif untuk mesin ini."
+        : "Agen lain masih tersambung untuk mesin ini.");
+    }
+    if (role === "app" && !this.byRole("agent")) {
+      return err(503, "agent_offline", "Agen di mesin ini sedang offline.");
+    }
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    const now = Date.now();
+    this.ctx.acceptWebSocket(server);
+    this.meta.set(server, {
+      role, owner, machine, connectedAt: now, lastActivityAt: now, bytes: 0,
+      windowStart: 0, windowFrames: 0, windowBytes: 0, persistedAt: 0, persistedBytes: 0,
+    });
+    this.persist(server, true);
+    if (role === "app") await this.scheduleAlarm();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    const m = this.metaOf(ws);
+    if (!m.role) {
+      this.closeSocket(ws, RELAY_CLOSE.badFrame, "bad_frame");
+      return;
+    }
+    // Teks "ping" sudah dijawab auto-response; teks lain bukan protokol relay.
+    if (typeof message === "string") {
+      await this.closeBoth(RELAY_CLOSE.badFrame, "bad_frame");
+      return;
+    }
+    const view = message instanceof ArrayBuffer
+      ? new Uint8Array(message)
+      : ArrayBuffer.isView(message)
+        ? new Uint8Array(message.buffer, message.byteOffset, message.byteLength)
+        : null;
+    if (!view) {
+      await this.closeBoth(RELAY_CLOSE.badFrame, "bad_frame");
+      return;
+    }
+    const frameErr = relayFrameError(view.byteLength, view.byteLength >= 5 ? view[4] : undefined);
+    if (frameErr === "frame_too_large") {
+      await this.closeBoth(RELAY_CLOSE.frameTooLarge, "frame_too_large");
+      return;
+    }
+    if (frameErr) {
+      await this.closeBoth(RELAY_CLOSE.badFrame, "bad_frame");
+      return;
+    }
+    const now = Date.now();
+    if (now - m.windowStart >= 1000) {
+      m.windowStart = now;
+      m.windowFrames = 0;
+      m.windowBytes = 0;
+    }
+    m.windowFrames += 1;
+    m.windowBytes += view.byteLength;
+    if (m.windowFrames > RELAY_RATE_MAX_FRAMES_PER_SEC || m.windowBytes > RELAY_RATE_MAX_BYTES_PER_SEC) {
+      await this.closeBoth(RELAY_CLOSE.rateLimited, "rate_limited");
+      return;
+    }
+    const app = this.byRole("app");
+    const agent = this.byRole("agent");
+    if (!app || !agent) {
+      // Agen mengirim saat app tidak ada: buang (sisa sesi lama). App mengirim saat
+      // agen hilang: tutup app dengan kode jelas supaya app bisa mencoba lagi.
+      if (m.role === "app") {
+        this.closeSocket(ws, RELAY_CLOSE.agentDisconnected, "agent_disconnected");
+        await this.clearAlarm();
+      }
+      return;
+    }
+    const appMeta = this.metaOf(app);
+    if ((appMeta.bytes || 0) + view.byteLength > RELAY_SESSION_MAX_BYTES) {
+      await this.closeBoth(RELAY_CLOSE.byteLimit, "byte_limit");
+      return;
+    }
+    const peer = m.role === "app" ? agent : app;
+    try {
+      peer.send(message); // apa adanya, tanpa diubah
+    } catch {
+      await this.closeBoth(RELAY_CLOSE.agentDisconnected, "peer_send_failed");
+      return;
+    }
+    appMeta.bytes = (appMeta.bytes || 0) + view.byteLength;
+    appMeta.lastActivityAt = now;
+    m.lastActivityAt = now;
+    this.persist(app);
+    if (ws !== app) this.persist(ws);
+    await this.scheduleAlarm();
+  }
+
+  async webSocketClose(ws) {
+    const m = this.metaOf(ws);
+    this.meta.delete(ws);
+    if (m.role === "agent") {
+      const app = this.byRole("app");
+      if (app) this.closeSocket(app, RELAY_CLOSE.agentDisconnected, "agent_disconnected");
+      await this.clearAlarm();
+    } else if (m.role === "app") {
+      await this.clearAlarm();
+      // Agen tetap menunggu sesi app berikutnya.
+    }
+  }
+
+  async webSocketError(ws) {
+    const m = this.metaOf(ws);
+    this.meta.delete(ws);
+    try {
+      ws.close(1011, "error");
+    } catch { /* sudah tutup */ }
+    if (m.role === "agent") {
+      const app = this.byRole("app");
+      if (app) this.closeSocket(app, RELAY_CLOSE.agentDisconnected, "agent_disconnected");
+      await this.clearAlarm();
+    } else if (m.role === "app") {
+      await this.clearAlarm();
+    }
+  }
+
+  async alarm() {
+    this.alarmAt = 0;
+    const app = this.byRole("app");
+    if (!app) return;
+    const m = this.metaOf(app);
+    const now = Date.now();
+    if (now >= m.connectedAt + RELAY_SESSION_MAX_MS) {
+      await this.closeBoth(RELAY_CLOSE.sessionTimeout, "session_timeout");
+      return;
+    }
+    if (now >= (m.lastActivityAt || m.connectedAt) + RELAY_IDLE_MAX_MS) {
+      await this.closeBoth(RELAY_CLOSE.idleTimeout, "idle_timeout");
+      return;
+    }
+    await this.scheduleAlarm(); // alarm kepagian: jadwalkan ulang ke tenggat sebenarnya
+  }
+}
+
 // ---------------------------------------------------------------- cron
 
 async function setState(env, key, value) {
@@ -526,6 +935,9 @@ async function route(request, env, ctx) {
   // Token pelapor bukan token perangkat: hanya boleh menulis laporan mesinnya sendiri.
   if (path === "/v1/machines/report" && request.method === "POST") return handleMachineReport(request, env, b);
 
+  // Relay: auth tergantung peran (app = token perangkat, agen = token relay_agents).
+  if (path === "/v1/relay/ws" && request.method === "GET") return handleRelayWs(request, env, url, b);
+
   const who = await authDevice(request, env);
   if (!who) return err(401, "unauthorized", "Token perangkat tidak ada atau sudah dicabut.");
   if (!perToken.hit(who.key)) return err(429, "rate_limited", "Terlalu banyak permintaan. Tunggu sebentar.");
@@ -533,6 +945,23 @@ async function route(request, env, ctx) {
   if (path === "/v1/status" && request.method === "GET") return handleStatus(env, who);
 
   if (path === "/v1/devices/revoke" && request.method === "POST") return handleRevoke(request, env, who);
+
+  // Kelola relay: token app; khusus membuat token agen, ADMIN_TOKEN juga boleh
+  // (pemasangan awal, wajib menyebut owner_user).
+  if (path === "/v1/relay/agents" && request.method === "POST") {
+    if (who.scope !== "app" && who.scope !== "admin") return err(403, "forbidden", "Butuh token app atau ADMIN_TOKEN.");
+    if (!allowedInMode(b.mode, "write")) return brakeResponse(b);
+    return handleCreateRelayAgent(request, env, who);
+  }
+  if (path === "/v1/relay/agents/revoke" && request.method === "POST") {
+    if (who.scope !== "app") return err(403, "forbidden", "Token ini bukan token app.");
+    return handleRevokeRelayAgent(request, env, who);
+  }
+  if (path === "/v1/relay/status" && request.method === "GET") {
+    if (who.scope !== "app") return err(403, "forbidden", "Token ini bukan token app.");
+    if (!allowedInMode(b.mode, "read")) return brakeResponse(b);
+    return handleRelayStatus(env, url, who);
+  }
 
   if (path.startsWith("/v1/admin/")) {
     if (who.scope !== "admin") return err(403, "forbidden", "Khusus ADMIN_TOKEN.");
@@ -601,6 +1030,7 @@ export default {
       res = err(500, "internal", "Terjadi kesalahan di server cermin.");
     }
     if (env.DB) ctx.waitUntil(flushUsage(env).catch(() => {}));
+    if (res.status === 101) return res; // upgrade WebSocket relay: jangan dibungkus ulang
     const cors = corsHeaders(request, env);
     if (Object.keys(cors).length) {
       const h = new Headers(res.headers);
