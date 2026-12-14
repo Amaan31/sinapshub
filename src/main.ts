@@ -97,6 +97,7 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
 import "./styles.css";
+import "./sinaps/sinaps-ui.css";
 import { avatarOverrideUrl, initHub, openHub, openNewGroup, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
@@ -13113,11 +13114,11 @@ function render(): void {
           <div class="mobile-im-body">${mobileBodyHtml}</div>
           ${renderSinapsAgentBar()}
           <nav class="mobile-bottom-nav" aria-label="${tHtml("主导航")}">
-            <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
+            <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button" ${mobileTab === "messages" ? 'aria-current="page"' : ""}>
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("消息")}</span>
             </button>
-            <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
+            <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button" ${mobileTab === "contacts" ? 'aria-current="page"' : ""}>
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
               <span class="mobile-nav-label">${tHtml("联系人")}</span>
             </button>
@@ -13129,7 +13130,7 @@ function render(): void {
               <span class="mobile-nav-icon">${ICON_SINAPS_HOME}</span>
               <span class="mobile-nav-label">${tHtml("Home")}</span>
             </button>
-            <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
+            <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button" ${mobileTab === "me" ? 'aria-current="page"' : ""}>
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("我")}</span>
             </button>
