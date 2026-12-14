@@ -282,27 +282,33 @@ as $$
 $$;
 
 -- Rujukan antar-baris (balas pesan, tugas, konten, pesan keputusan) wajib dari ruang yang sama.
+-- SEMUA rujukan kolom dibaca lewat jsonb (to_jsonb(new)), BUKAN new.<kolom> langsung:
+-- trigger ini dipasang di 5 tabel (messages, content_items, approvals, reviews, decisions)
+-- yang kolomnya beda-beda. PL/pgSQL mengevaluasi akses field record saat runtime, jadi
+-- new.reply_to / new.message_id meledak ("record \"new\" has no field ...") di tabel yang
+-- tidak punya kolom itu — walau cabangnya dijaga tg_table_name. jsonb: kunci yang tidak
+-- ada = null, aman di semua tabel.
 create or replace function public.check_same_room()
 returns trigger language plpgsql security definer set search_path = pg_catalog, public as $$
 declare j jsonb := to_jsonb(new);
 begin
-  if tg_table_name = 'messages' and new.reply_to is not null then
-    if not exists (select 1 from public.messages x where x.id = new.reply_to and x.room_id = new.room_id) then
+  if (j->>'reply_to') is not null then
+    if not exists (select 1 from public.messages x where x.id = (j->>'reply_to')::bigint and x.room_id = (j->>'room_id')::uuid) then
       raise exception 'reply_to must be in the same room';
     end if;
   end if;
-  if j ? 'task_id' and (j->>'task_id') is not null then
-    if not exists (select 1 from public.tasks x where x.id = (j->>'task_id')::bigint and x.room_id = new.room_id) then
+  if (j->>'task_id') is not null then
+    if not exists (select 1 from public.tasks x where x.id = (j->>'task_id')::bigint and x.room_id = (j->>'room_id')::uuid) then
       raise exception 'task_id must be in the same room';
     end if;
   end if;
-  if j ? 'content_id' and (j->>'content_id') is not null then
-    if not exists (select 1 from public.content_items x where x.id = (j->>'content_id')::bigint and x.room_id = new.room_id) then
+  if (j->>'content_id') is not null then
+    if not exists (select 1 from public.content_items x where x.id = (j->>'content_id')::bigint and x.room_id = (j->>'room_id')::uuid) then
       raise exception 'content_id must be in the same room';
     end if;
   end if;
-  if tg_table_name = 'decisions' and new.message_id is not null then
-    if not exists (select 1 from public.messages x where x.id = new.message_id and x.room_id = new.room_id) then
+  if (j->>'message_id') is not null then
+    if not exists (select 1 from public.messages x where x.id = (j->>'message_id')::bigint and x.room_id = (j->>'room_id')::uuid) then
       raise exception 'message_id must be in the same room';
     end if;
   end if;

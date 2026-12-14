@@ -2429,6 +2429,7 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Owner": "Pemilik",
   "Admin": "Admin",
   "Server room": "Ruang server",
+  "Server group · tap to open": "Grup server · ketuk untuk membuka",
   "Room ID (share it with the join code through a private channel):": "ID ruang (bagikan bersama kode gabung lewat jalur pribadi):",
   "AI accounts in this app do not answer server rooms automatically yet; messages here are between people and devices that joined.": "Akun AI di app ini belum otomatis menjawab di ruang server; pesan di sini antar orang dan perangkat yang sudah bergabung.",
   "Add my account to this room": "Tambahkan akunku ke ruang ini",

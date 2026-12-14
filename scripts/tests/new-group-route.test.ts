@@ -72,3 +72,16 @@ test("tambah perangkat: nama saja ditolak dengan pesan di form; relay/ADB saja b
   assert.match(hub, /role="alert">\$\{escapeHtml\(devAddError\)\}/);
   assert.match(hub, /Relay or ADB alone is enough; the HTTP address is not required then\./);
 });
+
+test("ruang server tampil di daftar Pesan utama dan ketuk membuka topiknya", () => {
+  const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
+  // Desktop + mobile sama-sama memasukkan baris ruang server ke daftar grup.
+  assert.equal(main.match(/serverRoomRows\(\(\) => render\(\)\)/g)?.length, 2);
+  assert.match(main, /data-open-server-room-id/);
+  assert.match(main, /openServerRoomById\(roomId\)/);
+  // Satu sumber data dengan tab Ruang Sinaps; belum masuk = kosong.
+  assert.match(hub, /export function serverRoomRows/);
+  assert.match(hub, /if \(!c\?\.signedIn\) return \[\];/);
+  assert.match(hub, /buildServerRoomRows\(\s*srv\.rooms,\s*srv\.latest,\s*srv\.msgs,\s*srv\.members,/);
+  assert.match(hub, /export function openServerRoomById/);
+});

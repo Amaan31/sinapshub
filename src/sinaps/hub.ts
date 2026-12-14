@@ -65,6 +65,7 @@ import { initMaster, loadMaster, masterPage, onMasterAction, onMasterChange } fr
 import { confirmApprovalPin, ensureAdbUnlocked, type AdbKeyStatus } from "./pinGate";
 import {
   RuangServerClient,
+  buildServerRoomRows,
   RuangServerError,
   SERVER_ROOM_PREFIX,
   memberKeyToAccount,
@@ -78,6 +79,7 @@ import {
   type ServerMember,
   type ServerMessage,
   type ServerRoom,
+  type ServerRoomListRow,
 } from "./ruangServer";
 import {
   TG_ROOM_PREFIX,
@@ -1522,6 +1524,8 @@ const srv = {
   rooms: [] as ServerRoom[],
   members: {} as Record<string, ServerMember[]>,
   msgs: {} as Record<string, ServerMessage[]>,
+  /** Cuplikan pesan terakhir tiap ruang (daftar Pesan utama); bukan cache riwayat. */
+  latest: {} as Record<string, ServerMessage>,
   error: "",
   loadedAt: 0,
 };
@@ -1588,6 +1592,8 @@ async function srvRefresh(openRoomId?: string): Promise<void> {
         Object.assign(m, topicMetaFromServer(r));
       }
       saveRuang();
+      // Cuplikan pesan terakhir untuk daftar Pesan utama (satu query; gagal = cuplikan kosong saja).
+      srv.latest = await c.fetchLatestMessages(srv.rooms.map((r) => r.id)).catch(() => srv.latest);
     }
     const ids = openRoomId ? [openRoomId] : [];
     for (const id of ids) {
@@ -3842,6 +3848,7 @@ async function onClick(ev: Event): Promise<void> {
       srv.rooms = [];
       srv.members = {};
       srv.msgs = {};
+      srv.latest = {};
       if (ruang.open?.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
       render();
       return;
@@ -5602,6 +5609,51 @@ export function openNewGroup(): void {
   ruang.showNewGroup = true;
   openHub("office");
   document.getElementById("room-name")?.focus();
+}
+
+/**
+ * Baris ruang server untuk daftar Pesan utama (layar utama, bukan Hub): satu sumber
+ * data dengan tab Ruang Sinaps (srv.rooms/msgs/members/latest). Server belum masuk
+ * (belum diatur / brankas terkunci / belum sign-in) = daftar kosong, tidak ada baris
+ * menyesatkan. Memicu masuk-otomatis yang sama seperti tab Ruang Sinaps; bila datanya
+ * berubah sesudah itu, onLoaded dipanggil sekali supaya daftar utama menggambar ulang.
+ */
+let srvRowsSig = "";
+export function serverRoomRows(onLoaded?: () => void): ServerRoomListRow[] {
+  if (onLoaded) {
+    void srvAutoSignIn().then(() => {
+      const sig = srv.rooms.map((r) => `${r.id}:${srv.latest[r.id]?.id ?? 0}`).join(",");
+      if (sig !== srvRowsSig) {
+        srvRowsSig = sig;
+        onLoaded();
+      }
+    });
+  }
+  const c = ruangClient;
+  if (!c?.signedIn) return [];
+  return buildServerRoomRows(
+    srv.rooms,
+    srv.latest,
+    srv.msgs,
+    srv.members,
+    c.userKey,
+    (roomId) => ruang.topics[`${SERVER_ROOM_PREFIX}${roomId}`]?.lastReadAt ?? 0
+  );
+}
+
+/** Ketuk baris ruang server di daftar Pesan utama → Hub › Kantor › Ruang Sinaps topik itu. */
+export function openServerRoomById(roomId: string): void {
+  const room = srv.rooms.find((r) => r.id === roomId);
+  if (room) {
+    void openServerRoom(room);
+    return;
+  }
+  officeTab = "rooms";
+  ruang.open = `${SERVER_ROOM_PREFIX}${roomId}`;
+  ruang.showInfo = false;
+  ruang.showNewGroup = false;
+  openHub("office");
+  void srvAutoSignIn(true);
 }
 
 export function close(): void {

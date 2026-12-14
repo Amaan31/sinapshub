@@ -97,7 +97,8 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
 import "./styles.css";
-import { avatarOverrideUrl, initHub, openHub, openNewGroup, openRumahAmaan } from "./sinaps/hub";
+import { avatarOverrideUrl, initHub, openHub, openNewGroup, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import type {
   AccountKey,
@@ -3878,12 +3879,15 @@ function buildDefaultChatPlatformFilterPills(state: ManagerSnapshot): ChatFilter
   const pills: ChatFilterPill[] = [
     { id: "all", label: t("全部"), count: 0, hasUnread: false, hasAlert: false },
   ];
-  if (state.groupChats.length > 0) {
+  const srvRows = serverRoomRows();
+  if (state.groupChats.length > 0 || srvRows.length > 0) {
     pills.push({
       id: "group",
       label: t("群聊"),
-      count: state.groupChats.length,
-      hasUnread: state.groupChats.some((g) => getUnreadCount(unreadKeyForGroup(g.id)) > 0),
+      count: state.groupChats.length + srvRows.length,
+      hasUnread:
+        state.groupChats.some((g) => getUnreadCount(unreadKeyForGroup(g.id)) > 0) ||
+        srvRows.some((r) => r.unread > 0),
       hasAlert: state.groupChats.some((g) => groupHasNeedsAuth(g)),
     });
   }
@@ -3988,6 +3992,46 @@ function renderChatPlatformFilterBar(state: ManagerSnapshot, variant: "desktop" 
   `;
 }
 
+/** Cuplikan baris ruang server di daftar Pesan utama. */
+function serverRoomPreview(row: ServerRoomListRow): string {
+  if (!row.preview) return t("Server group · tap to open");
+  return row.previewMine ? t("我: {0}", row.preview) : `${row.previewSender}: ${row.preview}`;
+}
+
+function serverRoomMatches(row: ServerRoomListRow, q: string): boolean {
+  return (
+    !q ||
+    row.name.toLowerCase().includes(q) ||
+    row.preview.toLowerCase().includes(q) ||
+    row.previewSender.toLowerCase().includes(q)
+  );
+}
+
+/** Baris grup ruang server (Ruang Sinaps) di daftar Pesan utama; ketuk membuka topiknya di Hub. */
+function renderServerRoomRowHtml(row: ServerRoomListRow, mobile: boolean, pinned = false): string {
+  const timeText = row.lastAtMs ? formatShortTime(row.lastAtMs) : "";
+  const pinId = `srvroom:${row.id}`;
+  return `
+        <div class="wx-chat-row ${mobile ? "wx-mob-chat-row" : ""} ${pinned ? "pinned" : ""}" data-open-server-room-id="${escapeHtml(row.id)}">
+          <div class="wx-chat-avatar wx-group-avatar-wrap">
+            <span>${escapeHtml(row.icon || Array.from(row.name.trim())[0] || "R")}</span>
+            ${row.unread > 0 ? renderUnreadBadgeHtml(row.unread) : ""}
+          </div>
+          <div class="wx-chat-body">
+            <div class="wx-chat-top">
+              <span class="wx-chat-name">${escapeHtml(row.name)}</span>
+              <span class="wx-brand-tag group">${tHtml("Ruang Sinaps")}</span>
+              ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
+            </div>
+            <div class="wx-chat-sub">
+              <span class="wx-chat-preview">${escapeHtml(serverRoomPreview(row))}</span>
+              ${mobile ? "" : `<button class="wx-pin-btn ${pinned ? "pinned" : ""}" data-desktop-pin-id="${escapeHtml(pinId)}" title="${pinned ? t("取消置顶") : t("置顶会话")}" type="button">${pinned ? t("已置顶") : t("置顶")}</button>`}
+            </div>
+          </div>
+        </div>
+      `;
+}
+
 function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
   const providerMap = new Map(state.providers.map((p) => [p.id, p]));
   const directChatMap = new Map<string, CueDirectChatRecord>();
@@ -4062,6 +4106,19 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
       `,
     });
   }
+    for (const row of serverRoomRows(() => render())) {
+      if (!serverRoomMatches(row, q)) continue;
+      const id = `srvroom:${row.id}`;
+      const pinned = desktopPinnedIds.has(id);
+      entries.push({
+        id,
+        pinned,
+        active: false,
+        orderRank: 0,
+        timeMs: row.lastAtMs,
+        html: renderServerRoomRowHtml(row, false, pinned),
+      });
+    }
   }
 
   for (const acc of state.accounts) {
@@ -9714,6 +9771,14 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       `,
     });
   }
+    for (const row of serverRoomRows(() => render())) {
+      if (!serverRoomMatches(row, q)) continue;
+      entries.push({
+        sortMs: row.lastAtMs,
+        rank: row.lastAtMs ? 0 : 1,
+        html: renderServerRoomRowHtml(row, true),
+      });
+    }
   }
 
   const hiddenRumah = rumahProviderIds(state);
@@ -14272,6 +14337,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     render();
     openNewGroup();
   };
+  document.querySelectorAll<HTMLElement>("[data-open-server-room-id]").forEach((row) => {
+    row.addEventListener("click", (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest("[data-desktop-pin-id]")) return;
+      if (modal.kind !== "none") return;
+      const roomId = row.dataset.openServerRoomId;
+      if (roomId) openServerRoomById(roomId);
+    });
+  });
   document.querySelector("#create-group-btn")?.addEventListener("click", handleOpenCreateGroup);
   document.querySelector("#stage-create-group-btn")?.addEventListener("click", handleOpenCreateGroup);
 

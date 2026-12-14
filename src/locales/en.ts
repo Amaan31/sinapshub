@@ -2426,6 +2426,7 @@ export const english = {
   "Owner": "Owner",
   "Admin": "Admin",
   "Server room": "Server room",
+  "Server group · tap to open": "Server group · tap to open",
   "Room ID (share it with the join code through a private channel):": "Room ID (share it with the join code through a private channel):",
   "AI accounts in this app do not answer server rooms automatically yet; messages here are between people and devices that joined.": "AI accounts in this app do not answer server rooms automatically yet; messages here are between people and devices that joined.",
   "Add my account to this room": "Add my account to this room",

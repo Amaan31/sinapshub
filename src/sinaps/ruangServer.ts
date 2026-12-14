@@ -270,6 +270,21 @@ export class RuangServerClient {
     return Array.isArray(v) ? (v as ServerMessage[]) : [];
   }
 
+  /**
+   * Pesan terakhir tiap ruang dalam SATU query (untuk cuplikan daftar Pesan utama).
+   * Urut id menurun + batas baris: yang diambil per ruang adalah baris pertama yang muncul.
+   * Hasilnya hanya cuplikan — TIDAK dimasukkan ke cache riwayat ruang (bisa berlubang).
+   */
+  async fetchLatestMessages(roomIds: string[]): Promise<Record<string, ServerMessage>> {
+    const ids = roomIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 200);
+    if (!ids.length) return {};
+    const v = await this.raw(
+      "GET",
+      `/rest/v1/messages?select=id,room_id,author_key,body,reply_to,mentions,client_id,created_at,deleted_at&room_id=in.(${ids.join(",")})&order=id.desc&limit=200`
+    );
+    return latestByRoom(Array.isArray(v) ? (v as ServerMessage[]) : []);
+  }
+
   /** Kirim pesan. clientId membuat kirim ulang tidak dobel (indeks unik room_id+client_id). */
   async sendMessage(m: { roomId: string; body: string; replyTo?: number | null; mentions?: string[]; clientId: string; authorKey?: string }): Promise<ServerMessage | null> {
     const author = m.authorKey ?? this.userKey;
@@ -313,6 +328,61 @@ export function mergeMessages(cache: ServerMessage[], incoming: ServerMessage[],
   return Array.from(byId.values())
     .sort((a, b) => a.id - b.id)
     .slice(-max);
+}
+
+/** Dari daftar pesan urut id menurun, ambil yang pertama (= terbaru) untuk tiap ruang. */
+export function latestByRoom(msgs: ServerMessage[]): Record<string, ServerMessage> {
+  const out: Record<string, ServerMessage> = {};
+  for (const m of msgs) if (!out[m.room_id]) out[m.room_id] = m;
+  return out;
+}
+
+/** Satu baris ruang server untuk daftar Pesan utama (bentuk grup). */
+export interface ServerRoomListRow {
+  id: string;
+  name: string;
+  icon: string;
+  memberCount: number;
+  /** Cuplikan pesan terakhir; kosong bila belum ada datanya. */
+  preview: string;
+  previewSender: string;
+  previewMine: boolean;
+  lastAtMs: number;
+  /** Belum dibaca dari pesan yang sudah dimuat; 0 bila datanya belum ada/sudah dibaca. */
+  unread: number;
+}
+
+/**
+ * Susun baris daftar Pesan dari data yang sama dengan tab Ruang Sinaps
+ * (srv.rooms / srv.msgs / srv.members + cuplikan srv.latest). Murni, tanpa jaringan.
+ */
+export function buildServerRoomRows(
+  rooms: ServerRoom[],
+  latest: Record<string, ServerMessage>,
+  msgs: Record<string, ServerMessage[]>,
+  members: Record<string, ServerMember[]>,
+  userKey: string | null,
+  lastReadAt: (roomId: string) => number
+): ServerRoomListRow[] {
+  return rooms.map((r) => {
+    const loaded = msgs[r.id] ?? [];
+    const last = loaded[loaded.length - 1] ?? latest[r.id];
+    const names = new Map((members[r.id] ?? []).map((m) => [m.member_key, m.display_name] as [string, string]));
+    const since = lastReadAt(r.id);
+    return {
+      id: r.id,
+      name: r.name,
+      icon: r.icon ?? "",
+      memberCount: (members[r.id] ?? []).length,
+      preview: last && !last.deleted_at ? last.body : "",
+      previewSender: last ? names.get(last.author_key) ?? last.author_key.split(":")[0] : "",
+      previewMine: !!last && !!userKey && last.author_key === userKey,
+      lastAtMs: last ? Date.parse(last.created_at) || 0 : 0,
+      unread: loaded.filter(
+        (m) => m.author_key !== userKey && !m.deleted_at && (Date.parse(m.created_at) || 0) > since
+      ).length,
+    };
+  });
 }
 
 /** Metadata topik dari baris ruang server (dipakai tampilan). */

@@ -157,3 +157,52 @@ test("topik server: metadata & PATCH", async () => {
   assert.ok(!("pinned_message_id" in b));
   assert.equal(await c.updateTopic("r", { icon: "x" }), false, "bukan owner → 0 baris");
 });
+
+import { buildServerRoomRows, latestByRoom } from "../../src/sinaps/ruangServer.ts";
+test("daftar Pesan utama: baris ruang server (cuplikan + belum dibaca)", async () => {
+  const roomA = "11111111-1111-1111-1111-111111111111";
+  const roomB = "22222222-2222-2222-2222-222222222222";
+  const msg = (id: number, room_id: string, author_key: string, body: string, at: string) =>
+    ({ id, room_id, author_key, body, reply_to: null, mentions: [], client_id: null, created_at: at, deleted_at: null });
+  // latestByRoom: daftar urut id menurun, yang pertama per ruang yang menang.
+  const latest = latestByRoom([
+    msg(9, roomA, "muse:x", "terbaru A", "2026-12-15T01:00:00Z"),
+    msg(8, roomB, "user:u-1", "punyaku B", "2026-12-15T00:30:00Z"),
+    msg(7, roomA, "muse:x", "lama A", "2026-12-15T00:00:00Z"),
+  ] as any);
+  assert.equal(latest[roomA].body, "terbaru A");
+  assert.equal(latest[roomB].body, "punyaku B");
+
+  const rooms = [
+    { id: roomA, slug: "tesszz", name: "tesszz", kind: "group", icon: "" },
+    { id: roomB, slug: "b", name: "Ruang B", kind: "group" },
+    { id: "33333333-3333-3333-3333-333333333333", slug: "c", name: "Ruang C", kind: "group" },
+  ] as any;
+  const members = { [roomA]: [{ room_id: roomA, member_key: "muse:x", display_name: "VERA", kind: "agent", platform: "", role: "member" }] } as any;
+  const loaded = { [roomA]: [msg(7, roomA, "muse:x", "lama A", "2026-12-15T00:00:00Z"), msg(9, roomA, "muse:x", "terbaru A", "2026-12-15T01:00:00Z")] } as any;
+  const rows = buildServerRoomRows(rooms, latest, loaded, members, "user:u-1", () => Date.parse("2026-12-15T00:15:00Z"));
+  assert.equal(rows[0].name, "tesszz");
+  assert.equal(rows[0].preview, "terbaru A");
+  assert.equal(rows[0].previewSender, "VERA");
+  assert.equal(rows[0].previewMine, false);
+  assert.equal(rows[0].unread, 1, "hanya pesan sesudah lastReadAt");
+  assert.equal(rows[1].previewMine, true);
+  assert.equal(rows[1].unread, 0, "pesan sendiri tidak dihitung; riwayat belum dimuat = 0");
+  assert.equal(rows[2].preview, "", "tanpa data cuplikan kosong (tampilan memakai teks cadangan)");
+  assert.equal(rows[2].lastAtMs, 0);
+
+  // fetchLatestMessages: satu query in.(...) urut id.desc, id bukan uuid dibuang.
+  const seen: string[] = [];
+  const http = async (_m: string, url: string) => {
+    seen.push(url);
+    return { status: 200, body: JSON.stringify([msg(9, roomA, "muse:x", "terbaru A", "2026-12-15T01:00:00Z")]) };
+  };
+  const c = new RuangServerClient(BASE, KEY, http as any, { userId: "u", accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600e3 }, () => {});
+  const got = await c.fetchLatestMessages([roomA, "bukan-uuid;drop"]);
+  assert.equal(got[roomA].body, "terbaru A");
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /order=id\.desc/);
+  assert.ok(seen[0].includes(`room_id=in.(${roomA})`), "hanya uuid sah yang masuk query");
+  assert.deepEqual(await c.fetchLatestMessages([]), {});
+  assert.equal(seen.length, 1, "tanpa ruang = tanpa query");
+});
