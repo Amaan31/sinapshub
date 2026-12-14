@@ -647,7 +647,7 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "点击右上角 + 新增 AI 账号或发起多账号群聊": "Ketuk + untuk menambah akun AI atau memulai grup chat",
   "前往联系人": "Ke Kontak",
   "快捷菜单": "Menu cepat",
-  "搜索对话、账号或群聊": "Cari percakapan, akun, atau grup",
+  "搜索对话、账号或群聊": "Cari chat",
   "无匹配群聊": "Tidak ada grup chat yang cocok",
   "暂无群聊，点击右侧 + 创建": "Belum ada grup. Ketuk + untuk membuat.",
   "成员": "Anggota",

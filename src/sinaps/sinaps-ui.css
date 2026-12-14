@@ -1,21 +1,22 @@
 /* ===================================================================
-   Sinaps Hub — rombak antarmuka (Gelombang Q, permintaan Amaan
-   15 Des 2026: "antarmuka aplikasi nya masih terasa aplikasi
-   jepang/cina itu" -> "rombak semua").
-   Layar Pesan/Kontak/Saya/nav bawah/chat warisan upstream bergaya
-   WeChat/QQ (abu-abu #ededed, hijau #07c160, avatar kotak, kartu
-   seksi QQ) diganti bahasa visual Sinaps Hub: navy/hitam, cyan
-   #36e2f2, ungu #9b7bff, daftar chat ala aplikasi chat modern
-   (avatar lingkaran kiri, nama + cuplikan + waktu + lencana).
+   Sinaps Hub — rombak antarmuka (Gelombang Q: lepas gaya WeChat/QQ;
+   Gelombang R, permintaan Amaan 15 Des 2026: "tampilan tele aja deh").
+   Arah visual: rasa Telegram yang familiar — latar charcoal/navy
+   gelap tenang, aksen biru lembut, permukaan datar tanpa glow,
+   daftar chat baris datar (avatar lingkaran + nama + cuplikan +
+   waktu + lencana), gelembung masuk abu gelap / keluar biru gelap,
+   composer datar, navigasi bawah sederhana. Hanya rasa tata
+   letak/warna; tidak ada aset/logo Telegram yang disalin.
    Hanya tampilan: tidak ada perilaku/fitur/data yang berubah.
-   Tema Terang/Gelap tetap bekerja lewat variabel yang sama.
+   Tema Terang/Gelap/Gelap futuristis tetap bekerja lewat variabel
+   yang sama (futuristis kini ikut palet tenang ini).
    =================================================================== */
 
 :root {
   --sx-radius-s: 10px;
   --sx-radius-m: 14px;
-  --sx-radius-l: 18px;
-  --sx-violet: #9b7bff;
+  --sx-radius-l: 12px;
+  --sx-blue: #2aabee;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -23,96 +24,179 @@
 /* Terang */
 .wx-mobile,
 .desktop-shell.wx-desktop {
-  --wx-mob-bg: #eef2f8;
+  --wx-mob-bg: #ffffff;
   --wx-mob-bar: #ffffff;
   --wx-mob-surface: #ffffff;
-  --wx-mob-hover: #eef4fb;
-  --wx-mob-active: #e2eefb;
-  --wx-mob-divider: #e3eaf3;
-  --wx-mob-search-bg: #eef2f8;
-  --wx-mob-text: #0e1626;
-  --wx-mob-sub: #5b6b84;
-  --wx-mob-muted: #8b9bb4;
-  --wx-mob-accent: #0284c7;
-  --wx-mob-bubble-user: #d9f2fd;
-  --wx-mob-bubble-user-text: #082f49;
+  --wx-mob-hover: #f4f4f5;
+  --wx-mob-active: #eef4fa;
+  --wx-mob-divider: #e6e9ec;
+  --wx-mob-search-bg: #f0f2f5;
+  --wx-mob-text: #000000;
+  --wx-mob-sub: #707579;
+  --wx-mob-muted: #8d949b;
+  --wx-mob-accent: #3390ec;
+  --wx-mob-bubble-user: #effdde;
+  --wx-mob-bubble-user-text: #000000;
   --wx-mob-bubble-ai: #ffffff;
   --wx-mob-composer-bg: #ffffff;
 
-  --wx-rail-bg: #e8eef7;
-  --wx-rail-icon: #5b6b84;
-  --wx-rail-hover: rgba(2, 132, 199, 0.08);
-  --wx-rail-hover-text: #0e1626;
-  --wx-rail-active: #0284c7;
-  --wx-rail-divider: #dbe4f0;
+  --wx-rail-bg: #f4f4f5;
+  --wx-rail-icon: #707579;
+  --wx-rail-hover: rgba(51, 144, 236, 0.08);
+  --wx-rail-hover-text: #000000;
+  --wx-rail-active: #3390ec;
+  --wx-rail-divider: #e6e9ec;
   --wx-list-bg: #ffffff;
-  --wx-list-hover: #eef4fb;
-  --wx-list-active: #e2eefb;
-  --wx-stage-bg: #eef2f8;
+  --wx-list-hover: #f4f4f5;
+  --wx-list-active: #3390ec;
+  --wx-stage-bg: #dfe7ec;
   --wx-header-bg: #ffffff;
   --wx-drawer-bg: #ffffff;
   --wx-composer-bg: #ffffff;
   --wx-card-bg: #ffffff;
-  --wx-input-bg: #eef2f8;
-  --wx-border: #e3eaf3;
-  --wx-bubble-user: #d9f2fd;
-  --wx-bubble-user-text: #082f49;
+  --wx-input-bg: #f0f2f5;
+  --wx-border: #e6e9ec;
+  --wx-bubble-user: #effdde;
+  --wx-bubble-user-text: #000000;
   --wx-bubble-ai: #ffffff;
-  --wx-accent: #0284c7;
-  --wx-accent-hover: #0369a1;
-  --wx-text: #0e1626;
-  --wx-text-sub: #5b6b84;
-  --wx-text-muted: #8b9bb4;
+  --wx-accent: #3390ec;
+  --wx-accent-hover: #2b7cd3;
+  --wx-text: #000000;
+  --wx-text-sub: #707579;
+  --wx-text-muted: #8d949b;
 }
 
-/* Gelap + Gelap futuristis (bawaan): navy, bukan abu-abu WeChat */
+/* Gelap + Gelap futuristis (bawaan): charcoal/navy tenang ala Telegram */
 :root[data-theme="dark"] .wx-mobile,
 :root[data-theme="dark"] .desktop-shell.wx-desktop {
-  --wx-mob-bg: #070b17;
-  --wx-mob-bar: #0a0f1f;
-  --wx-mob-surface: #0a0f1f;
-  --wx-mob-hover: #0f1833;
-  --wx-mob-active: #12214a;
-  --wx-mob-divider: #1a2647;
-  --wx-mob-search-bg: #0f1730;
-  --wx-mob-text: #e7eeff;
-  --wx-mob-sub: #93a3c8;
-  --wx-mob-muted: #5c6a8c;
-  --wx-mob-accent: #36e2f2;
-  --wx-mob-bubble-user: #0e3a4d;
-  --wx-mob-bubble-user-text: #e7fbff;
-  --wx-mob-bubble-ai: #101a33;
-  --wx-mob-composer-bg: #0a0f1f;
+  --wx-mob-bg: #0b141d;
+  --wx-mob-bar: #15212e;
+  --wx-mob-surface: #15212e;
+  --wx-mob-hover: #1c2a38;
+  --wx-mob-active: #20303f;
+  --wx-mob-divider: #101921;
+  --wx-mob-search-bg: #242f3d;
+  --wx-mob-text: #ffffff;
+  --wx-mob-sub: #708499;
+  --wx-mob-muted: #5d6f7f;
+  --wx-mob-accent: #2aabee;
+  --wx-mob-bubble-user: #2b5278;
+  --wx-mob-bubble-user-text: #ffffff;
+  --wx-mob-bubble-ai: #182533;
+  --wx-mob-composer-bg: #17212b;
 
-  --wx-rail-bg: #070b17;
-  --wx-rail-icon: #93a3c8;
-  --wx-rail-hover: rgba(54, 226, 242, 0.08);
-  --wx-rail-hover-text: #e7eeff;
-  --wx-rail-active: #36e2f2;
-  --wx-rail-divider: #1a2647;
-  --wx-list-bg: #0a0f1f;
-  --wx-list-hover: #0f1833;
-  --wx-list-active: #12214a;
-  --wx-stage-bg: #05070f;
-  --wx-header-bg: #0a0f1f;
-  --wx-drawer-bg: #0a0f1f;
-  --wx-composer-bg: #0a0f1f;
-  --wx-card-bg: #0d1528;
-  --wx-input-bg: #0f1730;
-  --wx-border: #1a2647;
-  --wx-bubble-user: #0e3a4d;
-  --wx-bubble-user-text: #e7fbff;
-  --wx-bubble-ai: #101a33;
-  --wx-accent: #36e2f2;
-  --wx-accent-hover: #5eeaf6;
-  --wx-text: #e7eeff;
-  --wx-text-sub: #93a3c8;
-  --wx-text-muted: #5c6a8c;
+  --wx-rail-bg: #0b141d;
+  --wx-rail-icon: #708499;
+  --wx-rail-hover: rgba(42, 171, 238, 0.1);
+  --wx-rail-hover-text: #ffffff;
+  --wx-rail-active: #2aabee;
+  --wx-rail-divider: #101921;
+  --wx-list-bg: #15212e;
+  --wx-list-hover: #1c2a38;
+  --wx-list-active: #2b5278;
+  --wx-stage-bg: #0b141d;
+  --wx-header-bg: #15212e;
+  --wx-drawer-bg: #15212e;
+  --wx-composer-bg: #15212e;
+  --wx-card-bg: #15212e;
+  --wx-input-bg: #242f3d;
+  --wx-border: #101921;
+  --wx-bubble-user: #2b5278;
+  --wx-bubble-user-text: #ffffff;
+  --wx-bubble-ai: #182533;
+  --wx-accent: #2aabee;
+  --wx-accent-hover: #4db8f2;
+  --wx-text: #ffffff;
+  --wx-text-sub: #708499;
+  --wx-text-muted: #5d6f7f;
+}
+
+/* variabel tema app (Hub/Rumah/desktop ikut palet yang sama) */
+:root {
+  --rail-bg: #f4f4f5;
+  --rail-hover: #ececee;
+  --rail-active: #e3f0fc;
+  --list-bg: #ffffff;
+  --stage-bg: #dfe7ec;
+  --card-hover: #f4f4f5;
+  --card-active: #eef4fa;
+  --card-active-border: #b9d9f8;
+  --border: #e6e9ec;
+  --border-strong: #d3d9de;
+  --text-main: #000000;
+  --text-sub: #707579;
+  --text-muted: #8d949b;
+  --primary: #3390ec;
+  --primary-hover: #2b7cd3;
+  --primary-soft: rgba(51, 144, 236, 0.12);
+}
+:root[data-theme="dark"],
+:root[data-skin="future"] {
+  --rail-bg: #0b141d;
+  --rail-hover: #1c2a38;
+  --rail-active: #20303f;
+  --list-bg: #15212e;
+  --stage-bg: #0b141d;
+  --card-hover: #1c2a38;
+  --card-active: #20303f;
+  --card-active-border: #2b5278;
+  --border: #101921;
+  --border-strong: #242f3d;
+  --text-main: #ffffff;
+  --text-sub: #708499;
+  --text-muted: #5d6f7f;
+  --primary: #2aabee;
+  --primary-hover: #4db8f2;
+  --primary-soft: rgba(42, 171, 238, 0.16);
+  --online: #0acb6b;
+  --sinaps-violet: #2aabee;
+  --sinaps-glow: none;
+  --sinaps-glow-soft: none;
+}
+:root[data-skin="future"] body,
+:root[data-skin="future"] #app {
+  background: var(--stage-bg);
+}
+:root[data-skin="future"] .btn.primary,
+:root[data-skin="future"] .icon-btn.primary {
+  color: #ffffff;
+  box-shadow: none;
+}
+:root[data-skin="future"] .account-row.active,
+:root[data-skin="future"] .wx-chat-row.active,
+:root[data-skin="future"] .wx-contact-row.active {
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-skin="future"] .me-section,
+:root[data-skin="future"] .modal-card {
+  box-shadow: none;
+}
+:root[data-skin="future"] .mobile-tabs {
+  border-top: 1px solid var(--border);
+  background: var(--list-bg);
+}
+:root[data-skin="future"] .mobile-tab.active {
+  text-shadow: none;
+}
+:root[data-skin="future"] .status-dot {
+  box-shadow: none;
+}
+:root[data-skin="future"] .modal-input,
+:root[data-skin="future"] .modal-textarea {
+  background: var(--list-bg);
+}
+:root[data-skin="future"] .modal-input:focus,
+:root[data-skin="future"] .modal-textarea:focus {
+  box-shadow: none;
+}
+:root[data-skin="future"] .avatar.has-photo {
+  box-shadow: none;
 }
 
 /* hijau keras warisan WeChat -> aksen Sinaps */
 .wx-group-avatar {
-  background: linear-gradient(135deg, #0e7490, var(--sx-violet));
+  background: #2a6ea5;
 }
 .wx-online-pip,
 .wx-presence-dot.online,
@@ -130,8 +214,8 @@
   color: var(--wx-accent, var(--primary));
 }
 .wx-desktop .chat-user-avatar {
-  background: #0e7490;
-  color: #ecfeff;
+  background: #2a6ea5;
+  color: #ffffff;
 }
 .dash-kpi-card.ok .dash-kpi-val,
 .dash-status-pill.ok {
@@ -147,8 +231,8 @@
   border-bottom: 1px solid var(--wx-mob-divider);
 }
 .wx-mobile .wx-mob-header .mobile-im-title {
-  font-size: 21px;
-  font-weight: 750;
+  font-size: 22px;
+  font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--wx-mob-text);
 }
@@ -222,11 +306,8 @@
 }
 .wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active {
   background: var(--wx-mob-accent);
-  color: #03121a;
-  font-weight: 700;
-}
-:root:not([data-theme="dark"]) .wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active {
   color: #ffffff;
+  font-weight: 700;
 }
 .wx-chat-filter-bar.is-mobile .wx-chat-filter-config-btn {
   width: 34px;
@@ -241,11 +322,8 @@
   font-weight: 600;
 }
 .wx-chat-filter-pill.active {
-  color: #03121a;
-  font-weight: 700;
-}
-:root:not([data-theme="dark"]) .wx-chat-filter-pill.active {
   color: #ffffff;
+  font-weight: 700;
 }
 
 /* ---------- daftar chat (Pesan) ala aplikasi chat modern ---------- */
@@ -267,7 +345,6 @@
 }
 .wx-mobile .wx-mob-chat-row.active {
   background: var(--wx-mob-active);
-  box-shadow: inset 3px 0 0 var(--wx-mob-accent);
 }
 .wx-chat-avatar,
 .wx-mobile .wx-mob-chat-row .wx-chat-avatar {
@@ -315,16 +392,13 @@
 }
 .wx-unread-badge {
   background: var(--wx-mob-accent, var(--wx-accent, var(--primary)));
-  color: #03121a;
+  color: #ffffff;
   font-weight: 750;
   min-width: 20px;
   height: 20px;
   padding: 0 6px;
   border-radius: 999px;
   font-size: 11.5px;
-}
-:root:not([data-theme="dark"]) .wx-unread-badge {
-  color: #ffffff;
 }
 .wx-search-hits-title {
   font-size: 12px;
@@ -424,7 +498,7 @@
   padding: 10px 12px;
 }
 .account-row.active {
-  box-shadow: inset 3px 0 0 var(--primary);
+  background: var(--card-active);
 }
 .avatar {
   border-radius: 50%;
@@ -483,7 +557,6 @@
   width: 60px;
   height: 60px;
   border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--wx-mob-accent);
 }
 .me-profile-name {
   font-size: 19px;
@@ -558,8 +631,7 @@
 }
 .mobile-nav-icon {
   height: 26px;
-  padding: 2px 16px;
-  border-radius: 999px;
+  padding: 2px 0;
 }
 .mobile-nav-icon svg {
   width: 23px;
@@ -572,22 +644,8 @@
 .wx-mobile .mobile-nav-item.active {
   color: var(--wx-mob-accent);
 }
-.mobile-nav-item.active .mobile-nav-icon {
-  background: var(--primary-soft);
-}
 .mobile-nav-item.active .mobile-nav-label {
-  font-weight: 800;
-}
-.mobile-nav-item.active::before {
-  content: "";
-  position: absolute;
-  top: -7px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 28px;
-  height: 3px;
-  border-radius: 0 0 4px 4px;
-  background: var(--wx-mob-accent, var(--primary));
+  font-weight: 700;
 }
 
 /* ---------- layar chat (grup + akun) ---------- */
@@ -607,21 +665,21 @@
   padding: 14px 12px;
 }
 .group-bubble {
-  border-radius: 16px;
-  padding: 9px 13px;
+  border-radius: 12px;
+  padding: 7px 11px;
   font-size: 15px;
   line-height: 1.45;
-  box-shadow: 0 1px 2px rgba(2, 8, 23, 0.18);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
 }
 .group-msg.user .group-bubble,
 .group-bubble.user {
-  border-bottom-right-radius: 5px;
+  border-bottom-right-radius: 4px;
   background: var(--wx-mob-bubble-user, var(--wx-bubble-user));
   color: var(--wx-mob-bubble-user-text, var(--wx-bubble-user-text));
 }
 .group-msg:not(.user) .group-bubble,
 .group-bubble.assistant {
-  border-bottom-left-radius: 5px;
+  border-bottom-left-radius: 4px;
   background: var(--wx-mob-bubble-ai, var(--wx-bubble-ai));
 }
 .chat-user-avatar,
@@ -634,14 +692,11 @@
   padding: 8px 10px calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 8px);
 }
 .composer-input-box {
-  border-radius: 24px;
-  border: 1px solid var(--wx-mob-divider, var(--wx-border));
+  border-radius: 22px;
+  border: none;
   background: var(--wx-mob-search-bg, var(--wx-input-bg));
   min-height: 48px;
   padding: 4px 6px 4px 16px;
-}
-.composer-input-box:focus-within {
-  border-color: var(--wx-mob-accent, var(--wx-accent));
 }
 .group-chat-input {
   font-size: 15.5px;
@@ -651,11 +706,8 @@
   min-height: 48px;
   border-radius: 50%;
   background: var(--wx-mob-accent, var(--wx-accent));
-  color: #03121a;
-  font-weight: 750;
-}
-:root:not([data-theme="dark"]) .group-send-btn {
   color: #ffffff;
+  font-weight: 750;
 }
 .group-member-chip,
 .target-category-chip {
@@ -681,7 +733,7 @@
 .wx-rail-btn.active,
 .rail-btn.active {
   font-weight: 750;
-  box-shadow: inset 3px 0 0 var(--wx-rail-active, var(--primary));
+  background: var(--rail-active);
 }
 .wx-chat-row {
   padding: 10px 14px;
@@ -689,7 +741,7 @@
   border-radius: 0;
 }
 .wx-chat-row.active {
-  box-shadow: inset 3px 0 0 var(--wx-accent);
+  background: var(--wx-list-active);
 }
 .desktop-shell .wx-chat-avatar {
   width: 48px;
@@ -704,9 +756,6 @@
   padding: 8px 16px;
 }
 .btn.primary {
-  color: #03121a;
-}
-:root:not([data-theme="dark"]) .btn.primary {
   color: #ffffff;
 }
 .mini-btn,
@@ -748,3 +797,133 @@ select {
 .wx-chat-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wx-brand-tag { flex-shrink: 0; white-space: nowrap; }
 .wx-chat-time { flex-shrink: 0; }
+
+/* ---------- Ruang Sinaps: datar ala Telegram (tanpa gradien cyan-ungu) ---------- */
+.sx-root .rs-badge {
+  background: var(--primary);
+  color: #ffffff;
+}
+.sx-root .rs-gicon {
+  background: #2a6ea5;
+  color: #ffffff;
+}
+.sx-root .rs-msg.is-mine .rs-bubble {
+  background: var(--wx-bubble-user, #2b5278);
+  border-color: transparent;
+  border-radius: 12px 12px 4px 12px;
+}
+:root:not([data-theme="dark"]) .sx-root .rs-msg.is-mine .rs-bubble {
+  background: #effdde;
+}
+.sx-root .rs-bubble {
+  border-radius: 12px 12px 12px 4px;
+}
+.sx-root .rs-h0,
+.sx-root .rs-q0 {
+  color: var(--primary);
+}
+.sx-root .rs-row.active,
+.sx-root .rs-row:active {
+  background: var(--card-active);
+}
+
+/* ---------- acuan rekaman Telegram Amaan (15 Des 06:07 WIB) ---------- */
+/* chip folder: teks saja, aktif biru + garis bawah */
+.wx-chat-filter-bar.is-mobile .wx-chat-filter-pill {
+  background: transparent;
+  border-radius: 0;
+  padding: 0 10px;
+  color: var(--wx-mob-sub);
+  box-shadow: inset 0 -2px 0 transparent;
+}
+.wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active {
+  background: transparent;
+  color: var(--wx-mob-accent);
+  box-shadow: inset 0 -2px 0 var(--wx-mob-accent);
+}
+/* tombol melayang biru kanan bawah (tombol + yang sama, menu ikut di atasnya) */
+.wx-mobile .mobile-plus-btn {
+  position: fixed;
+  right: 16px;
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 92px);
+  width: 56px;
+  height: 56px;
+  z-index: 30;
+  background: var(--wx-mob-accent);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.wx-mobile .mobile-plus-btn svg {
+  width: 26px;
+  height: 26px;
+}
+.wx-mobile .mobile-quick-menu {
+  position: fixed;
+  top: auto;
+  right: 16px;
+  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 158px);
+}
+/* navigasi bawah pill melayang */
+.wx-mobile .mobile-bottom-nav {
+  margin: 0 12px calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 10px);
+  border: 1px solid var(--wx-mob-divider);
+  border-radius: 999px;
+  padding: 6px;
+  background: var(--wx-mob-bar);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+}
+.wx-mobile .mobile-nav-item {
+  border-radius: 999px;
+  min-height: 50px;
+}
+.wx-mobile .mobile-nav-item.active {
+  background: var(--wx-mob-active);
+  color: var(--wx-mob-accent);
+}
+:root:not([data-theme="dark"]) .wx-mobile .mobile-nav-item.active {
+  background: #e3f0fc;
+}
+/* Kontak: kartu seksi radius besar, judul seksi biru kecil */
+.wx-mobile .qq-group-list {
+  padding: 12px 12px 96px;
+  gap: 12px;
+  background: var(--wx-mob-bg);
+}
+.wx-mobile .qq-section {
+  border: 1px solid var(--wx-mob-divider);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.qq-section-title {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--wx-mob-accent, var(--primary));
+}
+/* Saya: profil tengah, kartu menu radius besar, ikon kotak warna-warni */
+.wx-mobile .me-profile-card {
+  flex-direction: column;
+  text-align: center;
+  border-radius: 16px;
+  padding: 22px 18px;
+}
+.wx-mobile .me-profile-logo {
+  width: 84px;
+  height: 84px;
+}
+.me-profile-name {
+  font-size: 22px;
+}
+.wx-mobile .me-section {
+  border-radius: 16px;
+}
+.wx-mobile .me-cell-icon {
+  color: #ffffff;
+  background: #2aabee;
+}
+.wx-mobile .me-cell:nth-child(2) .me-cell-icon { background: #0acb6b; }
+.wx-mobile .me-cell:nth-child(3) .me-cell-icon { background: #f2994a; }
+.wx-mobile .me-cell:nth-child(4) .me-cell-icon { background: #8774e1; }
+.wx-mobile .me-cell:nth-child(5) .me-cell-icon { background: #eb5b8f; }
+.wx-mobile .me-cell:nth-child(6) .me-cell-icon { background: #2ec4b6; }
+.wx-mobile .me-cell:nth-child(7) .me-cell-icon { background: #5b8def; }
+.wx-mobile .me-cell:nth-child(8) .me-cell-icon { background: #e17055; }
