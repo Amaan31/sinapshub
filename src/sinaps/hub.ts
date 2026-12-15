@@ -1536,6 +1536,25 @@ let devAddError = "";
 let devDraft: Record<string, string> = {};
 let srvAutoBusy = false;
 let srvAutoLastTry = 0;
+/** Tanda tangan baris ruang server yang terakhir digambar daftar Pesan utama. */
+let srvRowsSig = "";
+
+function srvRowsSignature(): string {
+  return srv.rooms.map((r) => `${r.id}:${srv.latest[r.id]?.id ?? 0}`).join(",");
+}
+
+/**
+ * Data ruang server berubah di sisi Hub (masuk otomatis sesudah brankas dibuka,
+ * refresh dari tab Ruang Sinaps): gambar ulang daftar utama (Pesan) supaya baris
+ * ruang server muncul tanpa menunggu snapshot backend berubah. Hanya bila tanda
+ * tangannya berubah, jadi tidak ada lingkaran render <-> refresh.
+ */
+function notifyMainRoomsChanged(): void {
+  const sig = srvRowsSignature();
+  if (sig === srvRowsSig) return;
+  srvRowsSig = sig;
+  if (snap) snapshotSink?.(snap);
+}
 
 function ruangServerClient(): RuangServerClient | null {
   const base = supabaseBase(officeServer.supabaseUrl);
@@ -1625,7 +1644,7 @@ async function srvAutoSignIn(force = false): Promise<void> {
   if (c.signedIn) {
     if (force || Date.now() - srv.loadedAt > 60_000) {
       srvAutoBusy = true;
-      try { await srvRefresh(); render(); } finally { srvAutoBusy = false; }
+      try { await srvRefresh(); render(); notifyMainRoomsChanged(); } finally { srvAutoBusy = false; }
     }
     return;
   }
@@ -1642,6 +1661,7 @@ async function srvAutoSignIn(force = false): Promise<void> {
   } finally {
     srvAutoBusy = false;
     render();
+    notifyMainRoomsChanged();
   }
 }
 
@@ -5618,11 +5638,10 @@ export function openNewGroup(): void {
  * menyesatkan. Memicu masuk-otomatis yang sama seperti tab Ruang Sinaps; bila datanya
  * berubah sesudah itu, onLoaded dipanggil sekali supaya daftar utama menggambar ulang.
  */
-let srvRowsSig = "";
 export function serverRoomRows(onLoaded?: () => void): ServerRoomListRow[] {
   if (onLoaded) {
     void srvAutoSignIn().then(() => {
-      const sig = srv.rooms.map((r) => `${r.id}:${srv.latest[r.id]?.id ?? 0}`).join(",");
+      const sig = srvRowsSignature();
       if (sig !== srvRowsSig) {
         srvRowsSig = sig;
         onLoaded();
@@ -5662,6 +5681,10 @@ export function close(): void {
   cookieImportKey = null;
   document.documentElement.classList.remove("sx-open");
   document.getElementById("sinaps-hub")?.remove();
+  // Layar utama di belakang Hub bisa basi (mis. daftar Pesan digambar sebelum
+  // brankas dibuka/ruang server termuat): gambar ulang dengan data terkini.
+  srvRowsSig = srvRowsSignature();
+  if (snap) snapshotSink?.(snap);
 }
 
 export function openRumahAmaan(): void {

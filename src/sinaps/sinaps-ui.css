@@ -862,6 +862,14 @@ select {
   top: auto;
   right: 16px;
   bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) + 158px);
+  /* panel melayang di atas tombol +: tinggi terbatas (~separuh layar) dan
+     daftar platform panjang digeser di dalam panel, bukan memenuhi layar */
+  width: min(80vw, 300px);
+  max-height: min(54dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 /* navigasi bawah pill melayang */
 .wx-mobile .mobile-bottom-nav {
