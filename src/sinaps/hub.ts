@@ -62,7 +62,7 @@ import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
 import { initMuseApi, loadMuseApiStatus, museApiCardBody, onMuseApiAction } from "./museApi";
 import { initMaster, loadMaster, masterPage, onMasterAction, onMasterChange } from "./master";
-import { confirmApprovalPin, ensureAdbUnlocked, type AdbKeyStatus } from "./pinGate";
+import { confirmApprovalPin, ensureAdbUnlocked, promptPin, type AdbKeyStatus } from "./pinGate";
 import {
   RuangServerClient,
   buildServerRoomRows,
@@ -718,7 +718,8 @@ function setFlash(msg: string): void {
 
 async function askPin(reason: string): Promise<boolean> {
   if (!hasPin()) return true;
-  const pin = window.prompt(`${reason}\n${t("Enter your 6-digit PIN")}`) ?? "";
+  // Gelombang V: dialog PIN masked keyboard angka, bukan window.prompt plaintext.
+  const pin = (await promptPin(reason)) ?? "";
   if (!pin) return false;
   const ok = await verifyPin(pin);
   if (!ok) setFlash(t("Wrong PIN"));
@@ -4984,8 +4985,14 @@ async function onClick(ev: Event): Promise<void> {
         return;
       }
       await guard("pin", async () => {
-        const ok = await changePin(val("pin-old"), next);
-        flash = ok ? t("PIN saved") : t("Wrong PIN");
+        try {
+          const ok = await changePin(val("pin-old"), next);
+          flash = ok ? t("PIN saved") : t("Wrong PIN");
+        } catch (e) {
+          flash = String(e).includes("PIN_BACKEND_SYNC_FAILED")
+            ? t("PIN saved, but syncing it to the backend failed. Control and dangerous commands may reject this PIN until you change the PIN again in Security.")
+            : errText(e);
+        }
       });
       return;
     }

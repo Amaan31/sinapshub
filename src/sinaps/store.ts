@@ -152,6 +152,12 @@ export function vaultUnlocked(): boolean {
   return vaultCache !== null;
 }
 
+/** PIN sesi yang membuka brankas, hanya selama brankas terbuka. Dipakai membuka kunci ADB
+ *  backend tanpa meminta PIN kedua kali dalam sesi yang sama; tidak pernah disimpan ke disk. */
+export function vaultSessionPin(): string | null {
+  return vaultCache !== null ? vaultPin : null;
+}
+
 export function lockVault(): void {
   vaultCache = null;
   vaultPin = null;
@@ -222,12 +228,20 @@ export async function changePin(oldPin: string, newPin: string): Promise<boolean
   await setPin(newPin);
   vaultPin = newPin;
   await persistVault();
-  // Salinan pemeriksa PIN di backend (dipakai untuk salin/ganti token MCP). Gagal di sini tidak
-  // membatalkan ganti PIN; backend akan mendaftar ulang saat PIN dipakai untuk MCP.
+  // Salinan pemeriksa PIN di backend (dipakai salin/ganti token MCP dan membuka kunci ADB).
+  // Gelombang V: kegagalan sinkron dulu hanya console.warn sehingga catatan PIN frontend dan
+  // backend bisa beda diam-diam lalu PIN yang benar ditolak "PIN salah" di Kendalikan. Sekarang
+  // dicoba perbaiki sekali (PIN lama sudah terbukti lewat unlockVault di atas); bila tetap gagal,
+  // galat dilempar supaya pengguna tahu, bukan diam.
   try {
     await invoke<boolean>("sinaps_mcpm_pin_sync", { pin: newPin, oldPin: hadPin ? oldPin : null });
   } catch (e) {
-    console.warn("sinaps_mcpm_pin_sync", e);
+    try {
+      await invoke<boolean>("sinaps_mcpm_pin_repair", { pin: newPin });
+    } catch {
+      throw new Error("PIN_BACKEND_SYNC_FAILED");
+    }
+    console.warn("sinaps_mcpm_pin_sync diperbaiki lewat pin_repair", e);
   }
   return true;
 }

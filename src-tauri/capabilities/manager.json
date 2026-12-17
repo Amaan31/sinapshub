@@ -235,6 +235,7 @@
     "allow-sinaps-mcpm-token",
     "allow-sinaps-mcpm-rotate-token",
     "allow-sinaps-mcpm-pin-sync",
+    "allow-sinaps-mcpm-pin-repair",
     "allow-sinaps-mcpm-approvals",
     "allow-sinaps-mcpm-answer",
     "allow-sinaps-museapi-status",

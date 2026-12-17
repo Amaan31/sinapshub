@@ -1935,6 +1935,16 @@ fn sinaps_mcpm_pin_sync(webview: tauri::Webview, pin: String, old_pin: Option<St
   Ok(true)
 }
 
+/// Gelombang V: perbaiki catatan PIN backend ke PIN brankas yang sudah terbukti benar di
+/// frontend (brankas terbuka / verifikasi frontend lolos) tetapi ditolak catatan backend.
+/// Hanya jendela manager; kunci ADB tidak disentuh.
+#[tauri::command]
+fn sinaps_mcpm_pin_repair(webview: tauri::Webview, pin: String) -> Result<bool, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_mcp_machines::pin_repair(&pin)?;
+  Ok(true)
+}
+
 /// Gelombang I: apakah kartu persetujuan ini (perintah mesin berbahaya) butuh PIN backend.
 #[tauri::command]
 fn sinaps_approval_pin_required(webview: tauri::Webview, approval_id: String) -> Result<bool, String> {
@@ -4341,6 +4351,7 @@ pub fn run() {
       sinaps_mcpm_token,
       sinaps_mcpm_rotate_token,
       sinaps_mcpm_pin_sync,
+      sinaps_mcpm_pin_repair,
       sinaps_mcpm_approvals,
       sinaps_mcpm_answer,
       sinaps_museapi_status,

@@ -358,6 +358,33 @@ pub fn pin_sync(pin: &str, old_pin: Option<&str>) -> Result<(), String> {
   Ok(())
 }
 
+/// Gelombang V: perbaiki catatan PIN backend agar sama dengan PIN brankas frontend.
+/// Dipanggil frontend HANYA setelah PIN terbukti benar untuk brankas (brankas terbuka di sesi
+/// ini, PIN ketikan lolos verifikasi frontend, atau PIN lama terbukti saat ganti PIN) tetapi
+/// catatan backend menolaknya — tanda sinkronisasi lama gagal diam-diam dan kedua catatan beda.
+/// Hanya jendela manager yang boleh memanggil (dijaga di lib.rs); kunci ADB tidak disentuh di
+/// sini, jadi kunci yang dibungkus PIN lain tetap gagal sebagai ADB_KEY_PIN_MISMATCH.
+pub fn pin_repair(pin: &str) -> Result<(), String> {
+  if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
+    return Err("MCPM_PIN_FORMAT".into());
+  }
+  let mut salt = [0u8; 16];
+  rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut salt);
+  let mut cfg = config();
+  cfg.pin_salt = salt.iter().map(|b| format!("{b:02x}")).collect();
+  cfg.pin_hash = pin_digest(pin, &salt);
+  cfg.pin_fails = 0;
+  cfg.pin_locked_until_ms = 0;
+  save_config(&cfg)?;
+  if let Ok(mut c) = config_lock().lock() {
+    c.pin_salt = cfg.pin_salt.clone();
+    c.pin_hash = cfg.pin_hash.clone();
+    c.pin_fails = 0;
+    c.pin_locked_until_ms = 0;
+  }
+  Ok(())
+}
+
 /// Salin token (dari UI): PIN diperiksa di backend, lalu dibuatkan token klien baru.
 pub fn token_for_copy(pin: &str) -> Result<String, String> {
   verify_pin(pin)?;

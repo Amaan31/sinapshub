@@ -223,6 +223,7 @@ const APP_COMMANDS: &[&str] = &[
   "sinaps_mcpm_token",
   "sinaps_mcpm_rotate_token",
   "sinaps_mcpm_pin_sync",
+  "sinaps_mcpm_pin_repair",
   "sinaps_mcpm_approvals",
   "sinaps_mcpm_answer",
   "sinaps_museapi_status",
