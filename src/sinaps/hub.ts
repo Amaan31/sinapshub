@@ -1677,7 +1677,9 @@ async function openServerRoom(room: ServerRoom): Promise<void> {
   ruang.open = `${SERVER_ROOM_PREFIX}${room.id}`;
   ruang.showInfo = false;
   ruangScrollBottom = true;
-  render();
+  // Ketuk dari daftar Pesan utama: overlay Hub masih tertutup dan render()
+  // berhenti bila tertutup, jadi buka overlay-nya (sekalian muat status brankas).
+  openHub("office");
   srv.loadedAt = 0;
   await srvRefresh(room.id);
   srv.rooms = mergeCreatedRoom(srv.rooms, room);

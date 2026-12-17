@@ -85,3 +85,9 @@ test("ruang server tampil di daftar Pesan utama dan ketuk membuka topiknya", () 
   assert.match(hub, /buildServerRoomRows\(\s*srv\.rooms,\s*srv\.latest,\s*srv\.msgs,\s*srv\.members,/);
   assert.match(hub, /export function openServerRoomById/);
 });
+
+test("ketuk baris ruang server dari Pesan membuka overlay Hub (bukan hanya render)", () => {
+  // render() berhenti bila Hub tertutup, jadi openServerRoom wajib membuka overlay.
+  const body = hub.slice(hub.indexOf("async function openServerRoom"), hub.indexOf("function serverTopics"));
+  assert.match(body, /openHub\("office"\)|open = true;/);
+});
