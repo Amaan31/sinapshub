@@ -467,7 +467,11 @@ impl Conn {
 
 impl Conn {
   async fn send(&mut self, p: Packet) -> Result<(), String> {
-    self.stream.write_all(&encode_packet(&p)).await.map_err(io_err)
+    // Gelombang W: tulis yang menggantung tidak boleh menahan invoke selamanya.
+    tokio::time::timeout(Duration::from_secs(10), self.stream.write_all(&encode_packet(&p)))
+      .await
+      .map_err(|_| "ADB_TIMEOUT: send".to_string())?
+      .map_err(io_err)
   }
 
   async fn recv(&mut self, wait: Duration) -> Result<Packet, String> {
@@ -488,12 +492,17 @@ impl Conn {
 
   /// Satu layanan `exec:...` sampai perangkat menutup stream. Keluaran dibatasi `cap` byte.
   async fn run(&mut self, service: &str, cap: usize) -> Result<Vec<u8>, String> {
+    // Gelombang W: batas total; paket tak dikenal tidak memperpanjang tunggu selamanya.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let local = self.next_id;
     self.next_id = self.next_id.wrapping_add(1).max(1);
     let mut name = service.as_bytes().to_vec();
     name.push(0);
     self.send(Packet { cmd: A_OPEN, arg0: local, arg1: 0, data: name }).await?;
     let remote = loop {
+      if std::time::Instant::now() >= deadline {
+        return Err("ADB_TIMEOUT".into());
+      }
       let p = self.recv(Duration::from_secs(10)).await?;
       match p.cmd {
         A_OKAY if p.arg1 == local => break p.arg0,
@@ -503,6 +512,9 @@ impl Conn {
     };
     let mut out = Vec::new();
     loop {
+      if std::time::Instant::now() >= deadline {
+        return Err("ADB_TIMEOUT".into());
+      }
       let p = self.recv(Duration::from_secs(20)).await?;
       if p.arg1 != local {
         continue;
@@ -649,7 +661,13 @@ async fn handshake(conn: &mut Conn, key: &RsaPrivateKey) -> Result<String, Strin
     .await?;
   let mut sent_sig = false;
   let mut sent_pub = false;
+  // Gelombang W: batas total jabat tangan (termasuk menunggu Izinkan 60 dtk);
+  // paket tak dikenal tidak memperpanjang tunggu selamanya.
+  let deadline = std::time::Instant::now() + Duration::from_secs(80);
   loop {
+    if std::time::Instant::now() >= deadline {
+      return Err(if sent_pub { "ADB_AUTH_TIMEOUT".into() } else { "ADB_TIMEOUT".into() });
+    }
     // Setelah kunci publik dikirim, pengguna perlu waktu untuk mengetuk "Izinkan" di perangkat.
     let wait = Duration::from_secs(if sent_pub { 60 } else { 10 });
     let p = match conn.recv(wait).await {
@@ -748,6 +766,15 @@ pub async fn connect(address: &str, key: &RsaPrivateKey, relay: Option<crate::si
     }
   }
   sessions().lock().await.remove(&addr);
+  // Gelombang W: batas keras seluruh tahap menyambung di backend (frontend punya
+  // batasnya sendiri 100 dtk). Apa pun yang menggantung di bawah berakhir jelas.
+  tokio::time::timeout(Duration::from_secs(95), connect_inner(&addr, is_relay, key))
+    .await
+    .map_err(|_| "RELAY_CLOSED: connect deadline".to_string())?
+}
+
+async fn connect_inner(addr: &str, is_relay: bool, key: &RsaPrivateKey) -> Result<ConnectInfo, String> {
+  let addr = addr.to_string();
   let io = if is_relay {
     Io::Relay(Box::new(crate::sinaps_relay::open_stream(&addr).await?))
   } else {
@@ -1263,7 +1290,7 @@ mod tests {
     assert_eq!(normalize_address("[fd7a:115c::1]:5555").unwrap(), "[fd7a:115c::1]:5555");
     assert_eq!(normalize_address("[fd7a:115c::1]").unwrap(), "[fd7a:115c::1]:5555");
     assert_eq!(normalize_address("relay:mi9se").unwrap(), "relay:mi9se");
-    assert_eq!(normalize_address(" relay:mi-9.se_1 ").unwrap(), "relay:mi-9.se_1");
+    assert_eq!(normalize_address(" relay:mi-9se ").unwrap(), "relay:mi-9se");
     for bad in ["", "http://1.2.3.4:5555", "1.2.3.4:0", "1.2.3.4:99999", "a b:1", "host/x", "fd7a::1", "u@h:1", "1.2.3.4:abc", "relay:", "relay:a b", "relay:a/b"] {
       assert!(normalize_address(bad).is_err(), "{bad}");
     }

@@ -10,8 +10,12 @@ export interface RelayTarget {
   token: string;
 }
 
-/** Id mesin relay: huruf/angka/titik/garis bawah/strip, 1..64 (sama dengan validasi Rust). */
-export const RELAY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+/**
+ * Id mesin relay, sama persis dengan validasi Worker (`isMachineId`) dan Rust:
+ * huruf kecil/angka/strip, diawali huruf/angka, maks 32. Id di luar pola ini pasti
+ * ditolak Worker HTTP 400, jadi ditolak jelas di app sebelum menyambung.
+ */
+export const RELAY_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export function validRelayId(value: string): boolean {
   return RELAY_ID_RE.test(value.trim());
@@ -49,6 +53,78 @@ export function relayErrorKind(raw: unknown): RelayErrorKind | null {
   if (text.includes("RELAY_TLS_UNSUPPORTED")) return "tls-unsupported";
   if (text.includes("RELAY_CLOSED")) return "closed";
   return null;
+}
+
+/**
+ * Detail galat relay apa adanya untuk ditampilkan sesudah pesan manusiawi, mis.
+ * "RELAY_UNAUTHORIZED: HTTP 401 unauthorized". Tanpa ini UI membuang kode/sebab
+ * dari Worker dan pengguna hanya melihat pesan umum (Gelombang W).
+ */
+export function relayErrorDetail(raw: unknown): string | null {
+  const text = raw instanceof Error ? raw.message : String(raw);
+  const m = /RELAY_[A-Z_]+(?::[^\n]*)?/.exec(text);
+  return m ? m[0].trim() : null;
+}
+
+/** Batas keras tahap menyambung (ms): preflight HTTPS, lalu invoke connect utuh. */
+export const RELAY_PREFLIGHT_TIMEOUT_MS = 12_000;
+export const RELAY_CONNECT_TIMEOUT_MS = 100_000;
+
+/**
+ * Timeout keras di frontend: promise yang menggantung (mis. invoke Rust yang task-nya
+ * panic sehingga callback tidak pernah dipanggil) tetap berakhir dengan galat jelas.
+ */
+export function withHardTimeout<T>(promise: Promise<T>, ms: number, makeError: () => Error): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(makeError()), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
+
+export type RelayPreflightState = "online" | "agent-offline" | "busy" | "unauthorized" | "error";
+
+export interface RelayPreflight {
+  state: RelayPreflightState;
+  httpStatus: number;
+  /** Kode galat Worker apa adanya (`error` di body), bila ada. */
+  errorCode: string | null;
+  /** Pesan Worker apa adanya (`message` di body), bila ada. */
+  message: string | null;
+}
+
+/**
+ * Hasil preflight `GET /v1/relay/status?machine=<id>` memakai token brankas, sebelum
+ * layar hitam Kendalikan: membuktikan token diterima Worker dan agen online, atau
+ * gagal jelas dengan kode HTTP + sebab Worker (Gelombang W).
+ */
+export function parseRelayPreflight(httpStatus: number, bodyText: string): RelayPreflight {
+  let body: Record<string, unknown> | null = null;
+  try {
+    const v: unknown = JSON.parse(bodyText);
+    if (v && typeof v === "object") body = v as Record<string, unknown>;
+  } catch {
+    body = null;
+  }
+  const errorCode = typeof body?.error === "string" ? body.error : null;
+  const message = typeof body?.message === "string" ? body.message : null;
+  if (httpStatus === 401 || httpStatus === 403) {
+    return { state: "unauthorized", httpStatus, errorCode, message };
+  }
+  if (httpStatus === 200 && body?.ok === true) {
+    if (body.appOnline === true) return { state: "busy", httpStatus, errorCode, message };
+    if (body.agentOnline === true) return { state: "online", httpStatus, errorCode, message };
+    return { state: "agent-offline", httpStatus, errorCode, message };
+  }
+  return { state: "error", httpStatus, errorCode, message };
 }
 
 export type RelaySetupProblem = "no-worker" | "vault-locked" | "no-token" | null;

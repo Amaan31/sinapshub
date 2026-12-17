@@ -10,7 +10,15 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "../i18n";
 import { adbVaultErrorText, ensureAdbUnlocked } from "./pinGate";
 import { containFraction, containFractionClamped, liveReasonKey, parseLiveEvent, shouldFallback, toBytes } from "./scrcpyView";
-import { relayErrorKind, type RelayTarget } from "./relay";
+import {
+  parseRelayPreflight,
+  relayErrorDetail,
+  relayErrorKind,
+  RELAY_CONNECT_TIMEOUT_MS,
+  RELAY_PREFLIGHT_TIMEOUT_MS,
+  withHardTimeout,
+  type RelayTarget,
+} from "./relay";
 
 interface ConnectInfo {
   address: string;
@@ -84,23 +92,32 @@ export function adbErrorText(e: unknown, address = ""): string {
   const code = raw.split(":")[0].trim();
   const detail = raw.slice(code.length + 1).trim();
   // Gelombang O: galat relay (kode bisa terbungkus "ADB_IO: RELAY_...").
+  // Gelombang W: detail kode/HTTP/sebab Worker ditampilkan apa adanya, tidak dibuang.
+  const relayDetail = relayErrorDetail(raw);
+  const withDetail = (text: string): string => (relayDetail ? `${text} (${relayDetail})` : text);
   switch (relayErrorKind(raw)) {
     case "offline":
-      return t("The relay agent is offline. The Mi 9 SE or its container may be off, or the relay agent is not running yet. Start it there, then press Reconnect.");
+      return withDetail(t("The relay agent is offline. The Mi 9 SE or its container may be off, or the relay agent is not running yet. Start it there, then press Reconnect."));
     case "unauthorized":
-      return t("The relay rejected the device token. Check that the Cloudflare device token saved in the vault matches the Worker (Office > Server & safeguards).");
+      return withDetail(t("The relay rejected the device token. Check that the Cloudflare device token saved in the vault matches the Worker (Office > Server & safeguards)."));
     case "busy":
-      return t("Another control session is already using this relay. Close it first, then press Reconnect.");
+      return withDetail(t("Another control session is already using this relay. Close it first, then press Reconnect."));
     case "quota":
-      return t("The relay rate limit or quota was hit. Wait a while, then try again.");
+      return withDetail(t("The relay rate limit or quota was hit. Wait a while, then try again."));
     case "not-configured":
-      return t("Relay is not set up yet: the Cloudflare Worker URL or the device token is missing (Office > Server & safeguards).");
+      return withDetail(t("Relay is not set up yet: the Cloudflare Worker URL or the device token is missing (Office > Server & safeguards)."));
     case "tls-unsupported":
-      return t("The device asked for TLS (Wireless debugging port), which relay does not support. Relay connects to plain adb over TCP, so enable adb tcpip (usually port 5555) on the device.");
+      return withDetail(t("The device asked for TLS (Wireless debugging port), which relay does not support. Relay connects to plain adb over TCP, so enable adb tcpip (usually port 5555) on the device."));
     case "closed":
-      return t("The relay connection closed. Press Reconnect.");
+      return withDetail(t("The relay connection closed. Press Reconnect."));
     case null:
       break;
+  }
+  if (code === "RELAY_CONNECT_TIMEOUT") {
+    return t("Connecting through the relay timed out after {0} seconds and was stopped. Press Reconnect. ({1})", Math.round(RELAY_CONNECT_TIMEOUT_MS / 1000), raw);
+  }
+  if (code === "RELAY_PREFLIGHT_TIMEOUT" || code === "RELAY_PREFLIGHT_FAILED") {
+    return t("The relay check before connecting failed, so the control screen was not opened. ({0})", raw);
   }
   switch (code) {
     case "ADB_BAD_ADDRESS":
@@ -233,6 +250,45 @@ function showReconnect(on: boolean): void {
   if (b) b.hidden = !on;
 }
 
+/**
+ * Gelombang W: cek relay dulu memakai token brankas (HTTPS, timeout keras) sebelum
+ * layar hitam: token ditolak / agen offline / sesi lain aktif gagal jelas di sini
+ * dengan kode HTTP + sebab Worker, bukan menggantung di "Menyambung…".
+ */
+async function relayPreflight(s: NonNullable<typeof session>): Promise<boolean> {
+  if (!s.relay) return true;
+  const machine = s.address.slice("relay:".length);
+  setStatus(t("Checking the relay for {0} (device token and agent)…", s.address));
+  try {
+    const res = await withHardTimeout(
+      invoke<{ status: number; body: string }>("sinaps_http_request", {
+        request: {
+          method: "GET",
+          url: `${s.relay.workerUrl.replace(/\/+$/, "")}/v1/relay/status?machine=${encodeURIComponent(machine)}`,
+          headers: { authorization: `Bearer ${s.relay.token}` },
+        },
+      }),
+      RELAY_PREFLIGHT_TIMEOUT_MS,
+      () => new Error("RELAY_PREFLIGHT_TIMEOUT")
+    );
+    const pre = parseRelayPreflight(res.status, res.body);
+    if (pre.state === "online") return true;
+    const detail = `HTTP ${pre.httpStatus}${pre.errorCode ? ` ${pre.errorCode}` : ""}${pre.message ? `: ${pre.message}` : ""}`;
+    if (pre.state === "unauthorized") setStatus(adbErrorText(`RELAY_UNAUTHORIZED: ${detail}`), true);
+    else if (pre.state === "agent-offline") setStatus(adbErrorText(`RELAY_AGENT_OFFLINE: ${detail}`), true);
+    else if (pre.state === "busy") setStatus(adbErrorText(`RELAY_BUSY: ${detail}`), true);
+    else setStatus(adbErrorText(`RELAY_PREFLIGHT_FAILED: ${detail}`), true);
+    showReconnect(true);
+    return false;
+  } catch (e) {
+    if (!s.alive) return false;
+    const raw = e instanceof Error ? e.message : String(e);
+    setStatus(adbErrorText(raw.startsWith("RELAY_") ? raw : `RELAY_PREFLIGHT_FAILED: ${raw}`), true);
+    showReconnect(true);
+    return false;
+  }
+}
+
 async function connect(): Promise<void> {
   const s = session;
   if (!s) return;
@@ -241,13 +297,25 @@ async function connect(): Promise<void> {
     showReconnect(true);
     return;
   }
-  setStatus(
-    s.relay
-      ? t("Connecting through the Cloudflare relay to {0}… If the device asks \"Allow USB debugging?\", tap Allow on the device.", s.address)
-      : t("Connecting to {0}… If the device asks \"Allow USB debugging?\", tap Allow.", s.address)
-  );
+  if (s.relay && !(await relayPreflight(s))) return;
+  if (!s.alive) return;
+  // Status tahap dengan detik berjalan: pengguna tahu tahap ini hidup dan berapa lama,
+  // dan timeout keras di bawah memastikan tahap ini selalu berakhir (Gelombang W).
+  const stageText = s.relay
+    ? t("Connecting through the Cloudflare relay to {0}… If the device asks \"Allow USB debugging?\", tap Allow on the device.", s.address)
+    : t("Connecting to {0}… If the device asks \"Allow USB debugging?\", tap Allow.", s.address);
+  const startedAt = Date.now();
+  setStatus(stageText);
+  const ticker = window.setInterval(() => {
+    if (s.alive && session === s) setStatus(`${stageText} (${Math.floor((Date.now() - startedAt) / 1000)} ${t("seconds")})`);
+  }, 1000);
   try {
-    await invoke<ConnectInfo>("sinaps_adb_connect", { address: s.address, relay: s.relay });
+    await withHardTimeout(
+      invoke<ConnectInfo>("sinaps_adb_connect", { address: s.address, relay: s.relay }),
+      RELAY_CONNECT_TIMEOUT_MS,
+      () => new Error("RELAY_CONNECT_TIMEOUT")
+    );
+    window.clearInterval(ticker);
     if (!s.alive) {
       void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
       return;
@@ -262,6 +330,11 @@ async function connect(): Promise<void> {
     if (!s.alive) return;
     if (!(await startLive(s))) void frameLoop(s, s.live === null ? liveNote : "");
   } catch (e) {
+    window.clearInterval(ticker);
+    // Timeout keras frontend: putuskan sesi backend supaya tidak ada sesi basi tertinggal.
+    if (String(e instanceof Error ? e.message : e).startsWith("RELAY_CONNECT_TIMEOUT")) {
+      void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
+    }
     if (!s.alive) return;
     setStatus(adbErrorText(e, s.address), true);
     showReconnect(true);

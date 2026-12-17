@@ -6,12 +6,13 @@ import { isRelayAddress, relayAddress, relayErrorKind, relaySetupProblem, validR
 
 test("id mesin relay sah/tidak sah (sama dengan validasi Rust)", () => {
   assert.equal(validRelayId("mi9se"), true);
-  assert.equal(validRelayId("mi-9.se_1"), true);
+  assert.equal(validRelayId("mi-9se"), true);
+  assert.equal(validRelayId("mi-9.se_1"), false);
   assert.equal(validRelayId(""), false);
   assert.equal(validRelayId("a b"), false);
   assert.equal(validRelayId("a/b"), false);
   assert.equal(validRelayId("a:b"), false);
-  assert.equal(validRelayId("x".repeat(65)), false);
+  assert.equal(validRelayId("x".repeat(33)), false);
 });
 
 test("alamat relay:<id>", () => {

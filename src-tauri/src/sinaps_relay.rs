@@ -68,11 +68,14 @@ fn config_for(address: &str) -> Option<RelayConfig> {
   configs().lock().ok()?.get(address).cloned()
 }
 
-/// Id mesin relay: huruf/angka/titik/garis bawah/strip, 1..=64 (aman di query string tanpa encode).
+/// Id mesin relay, sama persis dengan validasi Worker (`isMachineId`):
+/// `^[a-z0-9][a-z0-9-]{0,31}$`. Id di luar pola ini pasti ditolak Worker HTTP 400,
+/// jadi ditolak jelas di app sebelum menyambung (Gelombang W).
 pub fn valid_machine_id(id: &str) -> bool {
   !id.is_empty()
-    && id.len() <= 64
-    && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    && id.len() <= 32
+    && id.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// `relay:<id>` → `<id>` bila bentuknya sah.
@@ -108,13 +111,30 @@ pub fn ws_url(worker_url: &str, machine: &str) -> Result<String, String> {
 }
 
 /// Petakan status HTTP sebelum upgrade WSS ke kode galat yang jelas untuk UI.
+/// Gelombang W: status + kode sebab Worker (`error` di body JSON) ikut dibawa apa
+/// adanya, mis. `RELAY_UNAUTHORIZED: HTTP 401 unauthorized`, tidak dibuang UI.
 pub fn http_error_code(status: u16) -> String {
-  match status {
-    401 | 403 => "RELAY_UNAUTHORIZED".into(),
-    503 => "RELAY_AGENT_OFFLINE".into(),
-    409 => "RELAY_BUSY".into(),
-    429 => "RELAY_QUOTA".into(),
-    other => format!("RELAY_CLOSED: HTTP {other}"),
+  http_error_detail(status, "")
+}
+
+pub fn http_error_detail(status: u16, body: &str) -> String {
+  let base = match status {
+    401 | 403 => "RELAY_UNAUTHORIZED",
+    503 => "RELAY_AGENT_OFFLINE",
+    409 => "RELAY_BUSY",
+    429 => "RELAY_QUOTA",
+    _ => "RELAY_CLOSED",
+  };
+  // Ambil field "error" dari body JSON Worker tanpa parser penuh; hanya teks aman.
+  let reason = body
+    .split("\"error\"")
+    .nth(1)
+    .and_then(|rest| rest.split('"').nth(1))
+    .map(|r| sanitize_reason(r.as_bytes()))
+    .filter(|r| !r.is_empty());
+  match reason {
+    Some(r) => format!("{base}: HTTP {status} {r}"),
+    None => format!("{base}: HTTP {status}"),
   }
 }
 
@@ -220,6 +240,22 @@ fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
   S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Gelombang W (akar macet 18 Des 2026): di Android/iOS rustls terkompilasi dengan DUA
+/// provider crypto sekaligus (ring dari tokio-tungstenite `rustls-tls-webpki-roots` +
+/// aws-lc-rs dari reqwest/app). Tanpa provider bawaan terpasang, `ClientConfig::builder()`
+/// di dalam tokio-tungstenite PANIC sebelum request apa pun terkirim; task command Tauri
+/// mati dan invoke tidak pernah kembali, UI menggantung di "Menyambung…" selamanya.
+/// Pasang aws-lc-rs sebagai provider bawaan sekali sebelum WSS pertama.
+fn ensure_crypto_provider() {
+  #[cfg(any(target_os = "android", target_os = "ios"))]
+  {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+      let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+  }
+}
+
 /// Sambungkan WSS baru ke Worker. Galat HTTP sebelum upgrade dipetakan ke kode RELAY_*;
 /// token tidak pernah masuk pesan galat/log.
 async fn connect_ws(cfg: &RelayConfig, machine: &str) -> Result<Arc<Session>, String> {
@@ -231,11 +267,16 @@ async fn connect_ws(cfg: &RelayConfig, machine: &str) -> Result<Arc<Session>, St
   let mut req = url.as_str().into_client_request().map_err(|_| "RELAY_NOT_CONFIGURED: worker url".to_string())?;
   let auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "RELAY_NOT_CONFIGURED: token".to_string())?;
   req.headers_mut().insert("Authorization", auth);
+  ensure_crypto_provider();
   let (ws, _resp) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req))
     .await
     .map_err(|_| "RELAY_CLOSED: connect timeout".to_string())?
     .map_err(|e| match e {
-      WsError::Http(resp) => http_error_code(resp.status().as_u16()),
+      WsError::Http(resp) => {
+        let status = resp.status().as_u16();
+        let body = resp.body().as_deref().unwrap_or("");
+        http_error_detail(status, body)
+      }
       // Pesan galat tungstenite tidak memuat header/token; cukup kode + ringkasan pendek.
       other => format!("RELAY_CLOSED: {}", sanitize_reason(other.to_string().as_bytes())),
     })?;
@@ -259,7 +300,12 @@ async fn connect_ws(cfg: &RelayConfig, machine: &str) -> Result<Arc<Session>, St
         tokio::select! {
           msg = out_rx.recv() => {
             let Some(msg) = msg else { break };
-            if write.send(msg).await.is_err() { break }
+            // Gelombang W: kirim yang menggantung (jaringan mati diam-diam) tidak boleh
+            // menahan antrean selamanya; lewat batas ini sesi ditutup jelas.
+            match tokio::time::timeout(Duration::from_secs(15), write.send(msg)).await {
+              Ok(Ok(())) => {}
+              _ => break,
+            }
           }
           _ = stop.changed() => {
             let _ = write.send(Message::Close(None)).await;
@@ -347,19 +393,31 @@ fn deliver(session: &Session, id: u32, msg: Inbound, last: bool) {
 }
 
 /// Ambil sesi WSS yang masih hidup untuk alamat ini, atau buat baru dari konfigurasi tersimpan.
-/// Kunci peta dipegang selama menyambung (maks CONNECT_TIMEOUT) supaya dua pembuka stream
-/// bersamaan tidak membuat dua WSS (yang kedua akan kena 409 RELAY_BUSY dari Worker).
 async fn session_for(address: &str) -> Result<Arc<Session>, String> {
   let machine = machine_id_of(address).ok_or_else(|| "ADB_BAD_ADDRESS".to_string())?;
-  let mut map = sessions().lock().await;
-  if let Some(s) = map.get(address) {
-    if s.is_alive() {
-      return Ok(Arc::clone(s));
+  {
+    let mut map = sessions().lock().await;
+    if let Some(s) = map.get(address) {
+      if s.is_alive() {
+        return Ok(Arc::clone(s));
+      }
+      map.remove(address);
     }
-    map.remove(address);
   }
+  // Gelombang W: kunci peta TIDAK dipegang selama menyambung. Bila connect menggantung,
+  // close_session/disconnect dan percobaan ulang tetap bisa jalan, tidak ikut terkunci.
   let cfg = config_for(address).ok_or_else(|| "RELAY_NOT_CONFIGURED".to_string())?;
   let session = connect_ws(&cfg, machine).await?;
+  let mut map = sessions().lock().await;
+  if let Some(existing) = map.get(address) {
+    if existing.is_alive() {
+      // Pembuka lain menang duluan: pakai sesinya, tutup sesi kita.
+      let existing = Arc::clone(existing);
+      drop(map);
+      session.close();
+      return Ok(existing);
+    }
+  }
   map.insert(address.to_string(), Arc::clone(&session));
   Ok(session)
 }
@@ -516,11 +574,12 @@ mod tests {
   #[test]
   fn machine_ids() {
     assert_eq!(machine_id_of("relay:mi9se"), Some("mi9se"));
-    assert_eq!(machine_id_of("relay:mi-9.se_1"), Some("mi-9.se_1"));
-    for bad in ["relay:", "relay:a b", "relay:a/b", "relay:a:b", "100.88.202.60:5555", "relay"] {
+    assert_eq!(machine_id_of("relay:mi-9se"), Some("mi-9se"));
+    for bad in ["relay:", "relay:a b", "relay:a/b", "relay:a:b", "relay:Mi9se", "relay:mi_9se", "relay:mi.9se", "relay:-mi9se", "100.88.202.60:5555", "relay"] {
       assert_eq!(machine_id_of(bad), None, "{bad}");
     }
-    assert!(!valid_machine_id(&"x".repeat(65)));
+    assert!(valid_machine_id(&"x".repeat(32)));
+    assert!(!valid_machine_id(&"x".repeat(33)));
   }
 
   #[test]
@@ -544,11 +603,19 @@ mod tests {
 
   #[test]
   fn http_codes() {
-    assert_eq!(http_error_code(401), "RELAY_UNAUTHORIZED");
-    assert_eq!(http_error_code(503), "RELAY_AGENT_OFFLINE");
-    assert_eq!(http_error_code(409), "RELAY_BUSY");
-    assert_eq!(http_error_code(429), "RELAY_QUOTA");
+    assert_eq!(http_error_code(401), "RELAY_UNAUTHORIZED: HTTP 401");
+    assert_eq!(http_error_code(503), "RELAY_AGENT_OFFLINE: HTTP 503");
+    assert_eq!(http_error_code(409), "RELAY_BUSY: HTTP 409");
+    assert_eq!(http_error_code(429), "RELAY_QUOTA: HTTP 429");
     assert_eq!(http_error_code(500), "RELAY_CLOSED: HTTP 500");
+    assert_eq!(
+      http_error_detail(401, "{\"ok\":false,\"error\":\"unauthorized\",\"message\":\"x\"}"),
+      "RELAY_UNAUTHORIZED: HTTP 401 unauthorized"
+    );
+    assert_eq!(
+      http_error_detail(503, "{\"ok\":false,\"error\":\"agent_offline\"}"),
+      "RELAY_AGENT_OFFLINE: HTTP 503 agent_offline"
+    );
   }
 
   #[test]

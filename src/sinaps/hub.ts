@@ -2668,7 +2668,7 @@ function pageDevices(): string {
          <input id="dev-name" class="sx-input" maxlength="40" value="${escapeHtml(devDraft.name ?? "")}" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
          <input id="dev-addr" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.address ?? "")}" placeholder="http://100.x.y.z:8080"/>
          <input id="dev-adb" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.adb ?? "")}" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
-         <input id="dev-relay" class="sx-input" maxlength="64" value="${escapeHtml(devDraft.relay ?? "")}" placeholder="${tHtml("Relay machine ID (optional), e.g. mi9se")}"/>
+         <input id="dev-relay" class="sx-input" maxlength="32" value="${escapeHtml(devDraft.relay ?? "")}" placeholder="${tHtml("Relay machine ID (optional), e.g. mi9se")}"/>
          <input id="dev-ssh" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.ssh ?? "")}" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
          <input id="dev-ssh-user" class="sx-input" maxlength="32" value="${escapeHtml(devDraft.sshUser ?? "")}" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
          <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}" ${devDraft.kind === x.id ? "selected" : ""}>${tHtml(x.label)}</option>`).join("")}</select>
@@ -4600,7 +4600,7 @@ async function onClick(ev: Event): Promise<void> {
         return;
       }
       if (relay && !validRelayId(relay)) {
-        devAddError = t("The relay machine ID is not valid. Use letters, numbers, dot, underscore or dash (max 64).");
+        devAddError = t("The relay machine ID is not valid. Use lowercase letters, numbers or dash, starting with a letter or number (max 32), e.g. mi9se.");
         render();
         return;
       }
@@ -4643,11 +4643,11 @@ async function onClick(ev: Event): Promise<void> {
     case "dev-relay": {
       const d = devices.find((x) => x.id === id);
       if (!d) return;
-      const value = window.prompt(t("Relay machine ID (letters, numbers, dot, underscore or dash). Leave empty to remove."), d.relay ?? "");
+      const value = window.prompt(t("Relay machine ID (lowercase letters, numbers or dash, e.g. mi9se). Leave empty to remove."), d.relay ?? "");
       if (value === null) return;
       const relay = value.trim();
       if (relay && !validRelayId(relay)) {
-        setFlash(t("The relay machine ID is not valid. Use letters, numbers, dot, underscore or dash (max 64)."));
+        setFlash(t("The relay machine ID is not valid. Use lowercase letters, numbers or dash, starting with a letter or number (max 32), e.g. mi9se."));
         return;
       }
       if (relay !== (d.relay ?? "")) d.adbConfirmed = false;
