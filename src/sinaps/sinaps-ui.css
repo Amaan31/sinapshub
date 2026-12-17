@@ -78,7 +78,7 @@
   --wx-mob-search-bg: #242f3d;
   --wx-mob-text: #ffffff;
   --wx-mob-sub: #708499;
-  --wx-mob-muted: #5d6f7f;
+  --wx-mob-muted: #7d8fa3;
   --wx-mob-accent: #2aabee;
   --wx-mob-bubble-user: #2b5278;
   --wx-mob-bubble-user-text: #ffffff;
@@ -108,7 +108,7 @@
   --wx-accent-hover: #4db8f2;
   --wx-text: #ffffff;
   --wx-text-sub: #708499;
-  --wx-text-muted: #5d6f7f;
+  --wx-text-muted: #7d8fa3;
 }
 
 /* variabel tema app (Hub/Rumah/desktop ikut palet yang sama) */
@@ -144,7 +144,7 @@
   --border-strong: #242f3d;
   --text-main: #ffffff;
   --text-sub: #708499;
-  --text-muted: #5d6f7f;
+  --text-muted: #7d8fa3;
   --primary: #2aabee;
   --primary-hover: #4db8f2;
   --primary-soft: rgba(42, 171, 238, 0.16);
@@ -840,6 +840,15 @@ select {
   background: transparent;
   color: var(--wx-mob-accent);
   box-shadow: inset 0 -2px 0 var(--wx-mob-accent);
+}
+/* Aturan skin futuristis lama di styles.css memaksa teks chip aktif #03121a
+   (dulu latarnya cyan terang); sekarang latarnya transparan di atas navy,
+   jadi teksnya hilang. Override dengan spesifisitas yang sama: biru aksen. */
+:root[data-skin="future"] .wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active {
+  color: var(--wx-mob-accent);
+}
+:root[data-skin="future"] .wx-chat-filter-pill.active {
+  color: #ffffff;
 }
 /* tombol melayang biru kanan bawah (tombol + yang sama, menu ikut di atasnya) */
 .wx-mobile .mobile-plus-btn {

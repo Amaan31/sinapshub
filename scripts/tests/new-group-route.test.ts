@@ -91,3 +91,9 @@ test("ketuk baris ruang server dari Pesan membuka overlay Hub (bukan hanya rende
   const body = hub.slice(hub.indexOf("async function openServerRoom"), hub.indexOf("function serverTopics"));
   assert.match(body, /openHub\("office"\)|open = true;/);
 });
+
+test("chip filter aktif Pesan tidak hilang: teks biru aksen di atas latar transparan", () => {
+  const ui = readFileSync(new URL("../../src/sinaps/sinaps-ui.css", import.meta.url), "utf8");
+  // Aturan skin futuristis lama memaksa teks #03121a; override harus lebih spesifik.
+  assert.match(ui, /:root\[data-skin="future"\] \.wx-chat-filter-bar\.is-mobile \.wx-chat-filter-pill\.active \{\s*color: var\(--wx-mob-accent\);/);
+});
