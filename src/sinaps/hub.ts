@@ -104,6 +104,7 @@ import {
 } from "./ruangTelegram";
 import { isNetworkErrorText, machineHintKind } from "./humanError";
 import { bindSwipeReply, renderTopic, renderTopicList, type RuangCtx, type RuangState, type TopicFilter, type TopicMeta } from "./ruangSinaps";
+import { hubBackAction, isRoomChatView, type RoomOrigin } from "./roomNavigation";
 import {
   activeLock,
   connectionGuide,
@@ -562,6 +563,10 @@ let open = false;
 let flash = "";
 let busy = "";
 let officeTab: "rooms" | "tasks" | "review" | "library" | "server" = "rooms";
+// Asal layar chat/panel grup baru: back harus pulang ke tempat pengguna datang,
+// bukan selalu daftar topik Kantor. Hub sendiri tetap pusat setting/manajemen.
+let roomOrigin: RoomOrigin | null = null;
+let newGroupOrigin: RoomOrigin | null = null;
 let officeTestLines: Array<{ ok: boolean; text: string }> = [];
 let broadcastStatus: Record<string, string> = {};
 let broadcastRunning = false;
@@ -1185,7 +1190,18 @@ function render(): void {
   const scroll = mainBefore?.scrollTop ?? 0;
   // Ruang Sinaps: pesan baru masuk saat pengguna sedang di bawah → tetap ikut ke bawah.
   if (mainBefore && ruang.open && el.querySelector(".rs-topic-view") && mainBefore.scrollHeight - mainBefore.scrollTop - mainBefore.clientHeight < 80) ruangScrollBottom = true;
-  el.innerHTML = `
+  const chatView = isRoomChatView(page, officeTab, Boolean(ruang.open));
+  // Ruang terbuka = layar chat biasa, bukan halaman manajemen Hub: tanpa rel kiri,
+  // tab Kantor, banner brankas, tombol darurat, atau X. Header chat punya panah back.
+  el.innerHTML = chatView
+    ? `
+    <div class="sx-shell sx-shell-chat">
+      ${flash && flash !== t("Vault unlocked") ? `<div class="sx-flash sx-flash-chat" role="status">${escapeHtml(flash)} <button class="sx-link" data-act="flash-x">${tHtml("Dismiss")}</button></div>` : ""}
+      <main class="sx-main sx-main-chat">${officeRooms()}</main>
+      ${avatarEditor ? renderAvatarEditor() : ""}
+      ${cookieImportKey ? renderCookieImport() : ""}
+    </div>`
+    : `
     <div class="sx-shell">
       <header class="sx-top">
         <button class="sx-icon-btn" data-act="close" aria-label="${tHtml("Close")}">&#x2715;</button>
@@ -1244,6 +1260,69 @@ function renderPage(): string {
       return pageDevices();
     case "security":
       return pageSecurity();
+  }
+}
+
+/** Panah header chat: pulang ke asal ruang, bukan selalu daftar topik Kantor. */
+function goBackFromRoom(): void {
+  const action = hubBackAction({
+    open,
+    editorOpen: false,
+    roomOpen: true,
+    roomOrigin,
+    newGroupOpen: false,
+    newGroupOrigin: null,
+  });
+  ruang.open = null;
+  ruang.showInfo = false;
+  roomOrigin = null;
+  if (action === "back-to-messages") {
+    close();
+    return;
+  }
+  page = "office";
+  officeTab = "rooms";
+  render();
+}
+
+/**
+ * Back Android/Escape saat overlay Hub/chat terbuka. Mengembalikan true bila
+ * ditangani di sini; false hanya di layar utama root, tempat app boleh keluar.
+ */
+export function handleHubBack(): boolean {
+  const action = hubBackAction({
+    open,
+    editorOpen: Boolean(avatarEditor || cookieImportKey),
+    roomOpen: isRoomChatView(page, officeTab, Boolean(ruang.open)),
+    roomOrigin,
+    newGroupOpen: page === "office" && officeTab === "rooms" && Boolean(ruang.showNewGroup),
+    newGroupOrigin,
+  });
+  switch (action) {
+    case "none":
+      return false;
+    case "close-editor":
+      avatarEditor = null;
+      cookieImportKey = null;
+      render();
+      return true;
+    case "back-to-messages":
+    case "back-to-office-topics":
+      goBackFromRoom();
+      return true;
+    case "close-new-group-to-messages":
+      ruang.showNewGroup = false;
+      newGroupOrigin = null;
+      close();
+      return true;
+    case "close-new-group":
+      ruang.showNewGroup = false;
+      newGroupOrigin = null;
+      render();
+      return true;
+    case "close-hub":
+      close();
+      return true;
   }
 }
 
@@ -1670,15 +1749,17 @@ async function srvAutoSignIn(force = false): Promise<void> {
  * Ruang hasil buat/gabung dimasukkan ke daftar lokal dulu (tanpa dobel), lalu
  * daftar+anggota+pesan di-refresh; bila refresh gagal/kosong ruangnya tetap terbuka.
  */
-async function openServerRoom(room: ServerRoom): Promise<void> {
+async function openServerRoom(room: ServerRoom, origin: RoomOrigin = "office"): Promise<void> {
   srv.rooms = mergeCreatedRoom(srv.rooms, room);
   page = "office";
   officeTab = "rooms";
+  roomOrigin = origin;
   ruang.open = `${SERVER_ROOM_PREFIX}${room.id}`;
   ruang.showInfo = false;
+  ruang.showNewGroup = false;
   ruangScrollBottom = true;
-  // Ketuk dari daftar Pesan utama: overlay Hub masih tertutup dan render()
-  // berhenti bila tertutup, jadi buka overlay-nya (sekalian muat status brankas).
+  // Overlay dipakai sebagai wadah layar chat; render() menggambarnya chat-first
+  // tanpa chrome Hub. openHub sekalian memuat status brankas.
   openHub("office");
   srv.loadedAt = 0;
   await srvRefresh(room.id);
@@ -2133,7 +2214,8 @@ function officeRooms(): string {
   const ctx = ruangCtx();
   const g = ruang.open ? ctx.rooms.find((x) => x.id === ruang.open) : undefined;
   if (ruang.open && !g && !ruang.open.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
-  if (ruang.open && !g) return `<p class="sx-muted">${tHtml("Loading…")}</p>`;
+  if (ruang.open && !g)
+    return `<section class="rs-wrap rs-topic-view"><header class="rs-head"><button class="sx-icon-btn" data-act="rs-back" aria-label="${tHtml("Back")}">&#x2190;</button><span class="rs-head-text"><b>${tHtml("Loading…")}</b></span></header></section>`;
   return g ? renderTopic(ctx, ruang, g, roomSearch[g.id] ?? "") : renderTopicList(ctx, ruang);
 }
 
@@ -3765,6 +3847,7 @@ async function onClick(ev: Event): Promise<void> {
     }
     case "rs-new-group":
       ruang.showNewGroup = !ruang.showNewGroup;
+      newGroupOrigin = ruang.showNewGroup ? "office" : null;
       roomCreateError = "";
       render();
       if (ruang.showNewGroup) document.getElementById("room-name")?.focus();
@@ -3802,7 +3885,8 @@ async function onClick(ev: Event): Promise<void> {
             }
           }
           ruang.showNewGroup = false;
-          await openServerRoom(room);
+          await openServerRoom(room, newGroupOrigin ?? "office");
+          newGroupOrigin = null;
           setFlash(
             failed.length
               ? t("Group created, but these members could not be added: {0}. You can add them later from the topic info.", failed.join(", "))
@@ -3819,16 +3903,19 @@ async function onClick(ev: Event): Promise<void> {
         applySnapshot(await invoke("create_group_chat", { name, members }));
         const created = (snap?.groupChats ?? []).find((g) => !before.has(g.id));
         if (created) {
+          roomOrigin = newGroupOrigin ?? "office";
           ruang.open = created.id;
           ruang.showInfo = false;
           ruangScrollBottom = true;
         }
         ruang.showNewGroup = false;
+        newGroupOrigin = null;
         flash = t("Group created on this device only (the server is not signed in).");
       });
       return;
     }
     case "rs-open": {
+      roomOrigin = "office";
       ruang.open = btn.dataset.gid ?? null;
       ruang.showInfo = false;
       ruangScrollBottom = true;
@@ -3844,6 +3931,7 @@ async function onClick(ev: Event): Promise<void> {
       page = "office";
       officeTab = "rooms";
       ruang.open = null;
+      roomOrigin = null;
       ruang.showInfo = false;
       render();
       if (ruangServerClient()?.signedIn) {
@@ -3871,7 +3959,10 @@ async function onClick(ev: Event): Promise<void> {
       srv.members = {};
       srv.msgs = {};
       srv.latest = {};
-      if (ruang.open?.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
+      if (ruang.open?.startsWith(SERVER_ROOM_PREFIX)) {
+        ruang.open = null;
+        roomOrigin = null;
+      }
       render();
       return;
     case "srv-refresh":
@@ -3927,8 +4018,7 @@ async function onClick(ev: Event): Promise<void> {
       return;
     }
     case "rs-back":
-      ruang.open = null;
-      render();
+      goBackFromRoom();
       return;
     case "rs-filter":
       ruang.filter = (btn.dataset.f as TopicFilter) || "all";
@@ -5627,6 +5717,8 @@ export function openHub(target: Page = "home"): void {
 export function openNewGroup(): void {
   officeTab = "rooms";
   ruang.open = null;
+  roomOrigin = null;
+  newGroupOrigin = "messages";
   ruang.showInfo = false;
   ruang.showNewGroup = true;
   openHub("office");
@@ -5662,14 +5754,15 @@ export function serverRoomRows(onLoaded?: () => void): ServerRoomListRow[] {
   );
 }
 
-/** Ketuk baris ruang server di daftar Pesan utama → Hub › Kantor › Ruang Sinaps topik itu. */
+/** Ketuk baris ruang server di daftar Pesan utama → layar chat penuh, back pulang ke Pesan. */
 export function openServerRoomById(roomId: string): void {
   const room = srv.rooms.find((r) => r.id === roomId);
   if (room) {
-    void openServerRoom(room);
+    void openServerRoom(room, "messages");
     return;
   }
   officeTab = "rooms";
+  roomOrigin = "messages";
   ruang.open = `${SERVER_ROOM_PREFIX}${roomId}`;
   ruang.showInfo = false;
   ruang.showNewGroup = false;
@@ -5681,6 +5774,13 @@ export function close(): void {
   open = false;
   avatarEditor = null;
   cookieImportKey = null;
+  // Overlay tertutup = tidak ada layar chat/panel yang hidup; membuka Hub lagi
+  // harus masuk manajemen, bukan menghidupkan ruang lama.
+  ruang.open = null;
+  ruang.showInfo = false;
+  ruang.showNewGroup = false;
+  roomOrigin = null;
+  newGroupOrigin = null;
   document.documentElement.classList.remove("sx-open");
   document.getElementById("sinaps-hub")?.remove();
   // Layar utama di belakang Hub bisa basi (mis. daftar Pesan digambar sebelum
@@ -5774,7 +5874,7 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
     runTokenRefresh();
   }, 30_000);
   document.addEventListener("keydown", (e) => {
-    if (open && e.key === "Escape") close();
+    if (open && e.key === "Escape") handleHubBack();
   });
 }
 

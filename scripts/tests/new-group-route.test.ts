@@ -28,7 +28,7 @@ test("jalur room-create tetap: server bila masuk, lokal jujur bila belum, langsu
   assert.match(roomCreate, /if \(c\?\.signedIn\)/);
   assert.match(roomCreate, /await c\.createRoom\(name\)/);
   assert.match(roomCreate, /await c\.addOwnMember\(/);
-  assert.match(roomCreate, /await openServerRoom\(room\)/);
+  assert.match(roomCreate, /await openServerRoom\(room, newGroupOrigin \?\? "office"\)/);
   assert.match(roomCreate, /Group created on this device only \(the server is not signed in\)\./);
 });
 

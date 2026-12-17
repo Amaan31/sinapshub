@@ -316,7 +316,7 @@ export function renderTopic(ctx: RuangCtx, st: RuangState, g: GroupChatRecord, s
       </div>`;
   return `<section class="rs-wrap rs-topic-view">
     <header class="rs-head">
-      <button class="sx-icon-btn" data-act="rs-back" aria-label="${tHtml("Back to topics")}">&#x2190;</button>
+      <button class="sx-icon-btn" data-act="rs-back" aria-label="${tHtml("Back")}">&#x2190;</button>
       ${topicIcon(g, meta)}
       <span class="rs-head-text"><b>${escapeHtml(g.name)}</b><span class="sx-muted">${tHtml("{0} messages · {1} members, {2} online", g.messages.length, g.members.length, online)}</span></span>
       <button class="sx-icon-btn" data-act="rs-info" aria-pressed="${st.showInfo}" aria-label="${tHtml("Topic info")}">&#x2630;</button>

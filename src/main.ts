@@ -98,7 +98,7 @@ function localizeAccountAlias(alias: string | null | undefined): string {
 }
 import "./styles.css";
 import "./sinaps/sinaps-ui.css";
-import { avatarOverrideUrl, initHub, openHub, openNewGroup, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import type {
@@ -23037,6 +23037,9 @@ function bindImChannelEvents(): void {
 
 (window as unknown as { __maamHandleAndroidBack?: () => boolean }).__maamHandleAndroidBack =
   (): boolean => {
+    // Overlay Hub/chat berada di atas layar utama: back mundur di sana dulu,
+    // jangan jatuh ke toast/keluar app selama ruang atau Hub masih terbuka.
+    if (handleHubBack()) return true;
     if (mobileQuickMenuOpen) {
       mobileQuickMenuOpen = false;
       render();

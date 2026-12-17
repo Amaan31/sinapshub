@@ -21,6 +21,22 @@
   height: 100%;
   padding-top: max(env(safe-area-inset-top, 0px), var(--sinaps-safe-top, 0px));
 }
+/* Ruang terbuka: chat penuh satu kolom, tanpa chrome manajemen Hub. */
+.sx-shell-chat {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "flash" "main";
+}
+.sx-main-chat {
+  padding: 0 12px;
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px));
+}
+.sx-main-chat .rs-topic-view {
+  min-height: 100%;
+}
+.sx-flash-chat {
+  margin-bottom: 10px;
+}
 .sx-top {
   grid-area: top;
   display: flex;
@@ -681,6 +697,11 @@ video.sinaps-av-video {
     grid-template-columns: 72px minmax(0, 1fr);
     grid-template-rows: auto auto 1fr;
     grid-template-areas: "top top" "nav flash" "nav main";
+  }
+  .sx-shell-chat {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "flash" "main";
   }
   .sx-nav {
     padding: 8px 4px;
