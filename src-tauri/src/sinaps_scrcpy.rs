@@ -55,6 +55,21 @@ impl Default for Opts {
   }
 }
 
+impl Opts {
+  /// Setelan per jalur. Relay lewat Cloudflare (POCO → Worker → Mi 9 SE) jauh lebih
+  /// sempit dan berliku daripada adb langsung LAN/Tailscale: 4 Mbps membuat antrean
+  /// frame basi menumpuk di agen/Worker/app dan delay kendali membengkak (laporan
+  /// Amaan 18 Des 2026). Jalur relay diturunkan ke 1024px/1,5 Mbps/30fps — cukup
+  /// terbaca untuk kendali, jauh lebih ringan dikejar jaringan. Langsung tetap tajam.
+  pub fn for_address(address: &str) -> Self {
+    if address.starts_with("relay:") {
+      Opts { max_size: 1024, bit_rate: 1_500_000, max_fps: 30 }
+    } else {
+      Opts::default()
+    }
+  }
+}
+
 /// scid 31 bit (server menolak nilai negatif selain -1).
 pub fn new_scid() -> u32 {
   rand::random::<u32>() & 0x7fff_ffff
@@ -68,7 +83,7 @@ pub fn socket_name(scid: u32) -> String {
 pub fn server_service(scid: u32, o: &Opts) -> String {
   format!(
     "exec:CLASSPATH={DEVICE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server {SCRCPY_VERSION} scid={scid:08x} log_level=info \
-     audio=false max_size={} max_fps={} video_bit_rate={} tunnel_forward=true control=true clipboard_autosync=false \
+     audio=false max_size={} max_fps={} video_bit_rate={} video_codec_options=i-frame-interval=2 tunnel_forward=true control=true clipboard_autosync=false \
      send_device_meta=false send_dummy_byte=false",
     o.max_size, o.max_fps, o.bit_rate
   )
@@ -664,4 +679,21 @@ pub async fn stop_address(address: &str) {
 
 pub async fn running() -> usize {
   lives().lock().await.len()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn relay_opts_lighter_than_direct() {
+    let relay = Opts::for_address("relay:mi9se");
+    assert_eq!(relay, Opts { max_size: 1024, bit_rate: 1_500_000, max_fps: 30 });
+    assert_eq!(Opts::for_address("192.168.1.2:5555"), Opts::default());
+    let svc = server_service(1, &relay);
+    assert!(svc.contains("max_size=1024"), "{svc}");
+    assert!(svc.contains("video_bit_rate=1500000"), "{svc}");
+    assert!(svc.contains("video_codec_options=i-frame-interval=2"), "{svc}");
+    assert!(svc.contains("audio=false"), "{svc}");
+  }
 }

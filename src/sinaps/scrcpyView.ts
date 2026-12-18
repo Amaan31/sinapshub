@@ -81,6 +81,24 @@ export function containFractionClamped(clientX: number, clientY: number, box: Re
   return { x: clamp((clientX - left) / w), y: clamp((clientY - top) / h) };
 }
 
+/**
+ * Batas antrean VideoDecoder (frame yang sudah dikirim tapi belum selesai didekode).
+ * Lewat batas ini frame delta dibuang dan kita menunggu frame kunci berikutnya
+ * (drop-to-latest): menampilkan frame basi berurutan hanya menambah delay kendali.
+ * Frame kunci yang datang saat antrean penuh me-reset dekoder supaya antrean basi
+ * ikut terbuang, bukan didekode dulu. Server diminta i-frame-interval=2 detik
+ * (sinaps_scrcpy.rs) jadi pemulihan sesudah buang paling lama ~2 detik.
+ */
+export const DECODE_QUEUE_MAX = 3;
+
+export type FrameAction = "decode" | "drop-wait-key" | "reset-decode";
+
+export function frameAction(decodeQueueSize: number, key: boolean, waitingKey: boolean): FrameAction {
+  if (waitingKey && !key) return "drop-wait-key";
+  if (decodeQueueSize > DECODE_QUEUE_MAX) return key ? "reset-decode" : "drop-wait-key";
+  return "decode";
+}
+
 /** Alasan berhenti yang berarti layar live tidak bisa dipakai → turun ke mode gambar berkala. */
 export function shouldFallback(reason: string): boolean {
   const code = reason.split(":")[0].trim();

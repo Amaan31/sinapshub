@@ -9,7 +9,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "../i18n";
 import { adbVaultErrorText, ensureAdbUnlocked } from "./pinGate";
-import { containFraction, containFractionClamped, liveReasonKey, parseLiveEvent, shouldFallback, toBytes } from "./scrcpyView";
+import { containFraction, containFractionClamped, frameAction, liveReasonKey, parseLiveEvent, shouldFallback, toBytes } from "./scrcpyView";
 import {
   parseRelayPreflight,
   relayErrorDetail,
@@ -58,6 +58,7 @@ type AcquireResult =
 interface Live {
   id: number | null;
   decoder: VideoDecoder | null;
+  codec: string;
   ctx: CanvasRenderingContext2D | null;
   width: number;
   height: number;
@@ -551,6 +552,7 @@ async function startLive(s: NonNullable<typeof session>): Promise<boolean> {
   const live: Live = {
     id: null,
     decoder: null,
+    codec: "",
     ctx: canvas.getContext("2d"),
     width: 0,
     height: 0,
@@ -607,6 +609,7 @@ function onLiveMessage(s: NonNullable<typeof session>, live: Live, msg: unknown)
         // dekoder lama sudah tertutup
       }
       live.waitingKey = true;
+      live.codec = ev.codec;
       live.decoder = new VideoDecoder({
         output: (frame) => {
           const c = q<HTMLCanvasElement>(".sx-adb-canvas");
@@ -621,16 +624,28 @@ function onLiveMessage(s: NonNullable<typeof session>, live: Live, msg: unknown)
         endLive(s, live, `LIVE_DECODER: ${String(e instanceof Error ? e.message : e)}`);
       }
       return;
-    case "frame":
+    case "frame": {
       if (!live.decoder || live.decoder.state !== "configured") return;
-      if (live.waitingKey && !ev.key) return;
+      // Drop-to-latest: antrean dekoder penuh = frame yang datang sudah basi.
+      // Buang delta dan tunggu frame kunci (server i-frame-interval=2 dtk);
+      // frame kunci saat antrean penuh me-reset dekoder agar antrean basi ikut terbuang.
+      const act = frameAction(live.decoder.decodeQueueSize, ev.key, live.waitingKey);
+      if (act === "drop-wait-key") {
+        live.waitingKey = true;
+        return;
+      }
       live.waitingKey = false;
       try {
+        if (act === "reset-decode") {
+          live.decoder.reset();
+          live.decoder.configure({ codec: live.codec, optimizeForLatency: true });
+        }
         live.decoder.decode(new EncodedVideoChunk({ type: ev.key ? "key" : "delta", timestamp: ev.pts, data: ev.data }));
       } catch (e) {
         endLive(s, live, `LIVE_DECODER: ${String(e instanceof Error ? e.message : e)}`);
       }
       return;
+    }
     case "end":
       endLive(s, live, ev.reason);
       return;

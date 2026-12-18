@@ -1626,7 +1626,7 @@ async fn sinaps_adb_scrcpy_start(
   sinaps_adb_manager_only(&webview)?;
   let key = sinaps_adb_key(false).await?.ok_or_else(|| "ADB_KEY_PIN_REQUIRED".to_string())?;
   let sink: sinaps_scrcpy::Sink = Arc::new(move |bytes: Vec<u8>| on_event.send(tauri::ipc::InvokeResponseBody::Raw(bytes)).is_ok());
-  sinaps_scrcpy::start(&address, &key, sinaps_scrcpy::Opts::default(), sink).await
+  sinaps_scrcpy::start(&address, &key, sinaps_scrcpy::Opts::for_address(&address), sink).await
 }
 
 #[tauri::command]

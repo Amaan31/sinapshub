@@ -59,3 +59,13 @@ test("alasan berhenti: tutup layar sendiri tidak memicu mode gambar", () => {
   assert.equal(liveReasonKey("SCRCPY_SERVER_EXITED: x"), "The live screen server on the device stopped.");
   assert.equal(liveReasonKey("ADB_IO: x"), null);
 });
+
+test("frameAction: antrean dekoder penuh membuang frame basi, frame kunci me-reset", async () => {
+  const { frameAction, DECODE_QUEUE_MAX } = await import("../../src/sinaps/scrcpyView.ts");
+  assert.equal(frameAction(0, false, false), "decode");
+  assert.equal(frameAction(DECODE_QUEUE_MAX, false, false), "decode");
+  assert.equal(frameAction(DECODE_QUEUE_MAX + 1, false, false), "drop-wait-key");
+  assert.equal(frameAction(DECODE_QUEUE_MAX + 1, true, false), "reset-decode");
+  assert.equal(frameAction(0, false, true), "drop-wait-key");
+  assert.equal(frameAction(0, true, true), "decode");
+});
