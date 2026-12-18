@@ -274,7 +274,11 @@ async fn connect_ws(cfg: &RelayConfig, machine: &str) -> Result<Arc<Session>, St
     .map_err(|e| match e {
       WsError::Http(resp) => {
         let status = resp.status().as_u16();
-        let body = resp.body().as_deref().unwrap_or("");
+        let body = resp
+          .body()
+          .as_deref()
+          .map(|b| std::str::from_utf8(b).unwrap_or(""))
+          .unwrap_or("");
         http_error_detail(status, body)
       }
       // Pesan galat tungstenite tidak memuat header/token; cukup kode + ringkasan pendek.
