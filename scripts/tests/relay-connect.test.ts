@@ -26,9 +26,11 @@ test("preflight status relay: token diterima + agen online", () => {
   assert.equal(r.httpStatus, 200);
 });
 
-test("preflight: agen offline / sesi app lain / token ditolak / galat Worker apa adanya", () => {
+test("preflight: agen offline / sesi app sendiri / token ditolak / galat Worker apa adanya", () => {
   assert.equal(parseRelayPreflight(200, JSON.stringify({ ok: true, agentOnline: false, appOnline: false })).state, "agent-offline");
-  assert.equal(parseRelayPreflight(200, JSON.stringify({ ok: true, agentOnline: true, appOnline: true })).state, "busy");
+  // appOnline bukan busy: WSS dipertahankan Rust untuk dipakai ulang (sering sesi
+  // sendiri) dan Worker mengambil alih sesi app lama pemilik yang sama.
+  assert.equal(parseRelayPreflight(200, JSON.stringify({ ok: true, agentOnline: true, appOnline: true })).state, "online");
   const unauth = parseRelayPreflight(401, JSON.stringify({ ok: false, error: "unauthorized", message: "Token perangkat tidak ada atau sudah dicabut." }));
   assert.equal(unauth.state, "unauthorized");
   assert.equal(unauth.errorCode, "unauthorized");

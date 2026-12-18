@@ -2,7 +2,7 @@
 // Logika murni Worker cermin Kantor (tanpa binding Cloudflare) supaya bisa diuji dengan `node --test`.
 
 export const SERVICE = "sinaps-kantor-mirror";
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";
 
 // Batas Workers Free / D1 Free (developers.cloudflare.com, dicek 11 Des 2026). Bisa ditimpa lewat [vars].
 export const DEFAULT_LIMITS = Object.freeze({
@@ -385,6 +385,7 @@ export function newReporterId() {
 export const RELAY_FRAME_MAX_BYTES = 256 * 1024; // total frame termasuk header 5 byte
 export const RELAY_SESSION_MAX_MS = 2 * 60 * 60_000; // sesi app maks 2 jam
 export const RELAY_IDLE_MAX_MS = 10 * 60_000; // tanpa frame dua arah 10 menit = idle
+export const RELAY_APP_ACTIVE_MS = 10_000; // appOnline di status hanya bila frame terakhir <=10 dtk lalu
 export const RELAY_SESSION_MAX_BYTES = 512 * 1024 * 1024; // total dua arah per sesi app
 export const RELAY_RATE_MAX_FRAMES_PER_SEC = 5_000;
 export const RELAY_RATE_MAX_BYTES_PER_SEC = 64 * 1024 * 1024;
@@ -813,8 +814,9 @@ async function handleListReports(env, who) {
 // App <-> Worker <-> Durable Object RelayRoom <-> agen di mesin tujuan.
 // Frame biner [u32 BE streamId][u8 type][payload] diteruskan apa adanya; DO tidak
 // menafsirkan isi ADB. Token hanya di header Authorization, tidak pernah di URL.
-// Satu DO per pemilik+mesin, satu app + satu agen aktif: duplikat peran sama ditolak 409,
-// app saat agen offline ditolak 503 agent_offline SEBELUM upgrade (cek atomik di dalam DO,
+// Satu DO per pemilik+mesin, satu app + satu agen aktif: agen duplikat ditolak 409,
+// app baru pemilik sama mengambil alih sesi app lama (ditutup 4011), app saat agen
+// offline ditolak 503 agent_offline SEBELUM upgrade (cek atomik di dalam DO,
 // jadi tidak ada race antara cek status dan sambung).
 
 const RELAY_CLOSE = {
@@ -826,6 +828,7 @@ const RELAY_CLOSE = {
   rateLimited: 4007,
   agentDisconnected: 4009,
   badFrame: 4010,
+  replaced: 4011,
 };
 
 // Tanpa cache: sambungan agen jarang dan berumur panjang, jadi lookup D1 per connect
@@ -896,7 +899,16 @@ async function handleRelayStatus(env, url, who) {
   if (!stub) return err(503, "not_configured", "Binding Durable Object RELAY belum dipasang di Worker.");
   const res = await stub.fetch("https://relay.internal/status");
   const data = await res.json().catch(() => null);
-  return json({ ok: true, machine, agentOnline: Boolean(data && data.agentOnline), appOnline: Boolean(data && data.appOnline) });
+  return json({
+    ok: true, machine,
+    agentOnline: Boolean(data && data.agentOnline),
+    // appOnline = sesi app yang benar-benar aktif (frame <=10 dtk lalu), bukan sekadar
+    // soket WSS yang dipertahankan app untuk dipakai ulang. appConnected = soket ada.
+    appOnline: Boolean(data && data.appOnline),
+    appConnected: Boolean(data && data.appConnected),
+    appConnectedAt: (data && data.appConnectedAt) || null,
+    appLastActivityAt: (data && data.appLastActivityAt) || null,
+  });
 }
 
 async function handleRelayWs(request, env, url, b) {
@@ -1045,12 +1057,19 @@ export class RelayRoom {
     if (url.pathname === "/status") {
       const agent = this.byRole("agent");
       const app = this.byRole("app");
+      const appMeta = app ? this.metaOf(app) : null;
+      const appLastActivityAt = appMeta ? appMeta.lastActivityAt || appMeta.connectedAt || null : null;
       return json({
         ok: true,
         agentOnline: Boolean(agent),
-        appOnline: Boolean(app),
+        // Soket app dipertahankan Rust untuk dipakai ulang antar percobaan, jadi
+        // keberadaan soket bukan tanda sesi lain mengendalikan. appOnline hanya
+        // bila ada frame dua arah dalam RELAY_APP_ACTIVE_MS terakhir.
+        appOnline: Boolean(app && appLastActivityAt && Date.now() - appLastActivityAt <= RELAY_APP_ACTIVE_MS),
+        appConnected: Boolean(app),
         agentConnectedAt: agent ? this.metaOf(agent).connectedAt || null : null,
-        appConnectedAt: app ? this.metaOf(app).connectedAt || null : null,
+        appConnectedAt: appMeta ? appMeta.connectedAt || null : null,
+        appLastActivityAt,
       });
     }
     if (url.pathname === "/kick-agent" && request.method === "POST") {
@@ -1073,13 +1092,20 @@ export class RelayRoom {
     if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
       return err(426, "upgrade_required", "Endpoint ini khusus WebSocket.");
     }
-    if (this.byRole(role)) {
-      return err(409, "role_taken", role === "app"
-        ? "Sesi app lain masih aktif untuk mesin ini."
-        : "Agen lain masih tersambung untuk mesin ini.");
+    if (role === "agent" && this.byRole("agent")) {
+      return err(409, "role_taken", "Agen lain masih tersambung untuk mesin ini.");
     }
     if (role === "app" && !this.byRole("agent")) {
       return err(503, "agent_offline", "Agen di mesin ini sedang offline.");
+    }
+    if (role === "app") {
+      // Ambil alih sesi app lama: DO ini per pemilik+mesin, jadi sambungan app
+      // baru pasti pemilik yang sama. Soket lama sering sesi sendiri yang
+      // dipertahankan Rust (RELAY_BUSY Gelombang W) atau sesi basi perangkat
+      // lain milik pemilik sama; menutupnya di sini membuat percobaan ulang
+      // tidak terkunci sampai idle 10 menit.
+      const old = this.byRole("app");
+      if (old) this.closeSocket(old, RELAY_CLOSE.replaced, "replaced_by_new_session");
     }
     const pair = new WebSocketPair();
     const client = pair[0];
@@ -1175,7 +1201,8 @@ export class RelayRoom {
       if (app) this.closeSocket(app, RELAY_CLOSE.agentDisconnected, "agent_disconnected");
       await this.clearAlarm();
     } else if (m.role === "app") {
-      await this.clearAlarm();
+      // Sesi pengganti (takeover) mungkin sudah masuk: jangan hapus alarmnya.
+      if (!this.byRole("app")) await this.clearAlarm();
       // Agen tetap menunggu sesi app berikutnya.
     }
   }
@@ -1190,7 +1217,7 @@ export class RelayRoom {
       const app = this.byRole("app");
       if (app) this.closeSocket(app, RELAY_CLOSE.agentDisconnected, "agent_disconnected");
       await this.clearAlarm();
-    } else if (m.role === "app") {
+    } else if (m.role === "app" && !this.byRole("app")) {
       await this.clearAlarm();
     }
   }

@@ -252,8 +252,9 @@ function showReconnect(on: boolean): void {
 
 /**
  * Gelombang W: cek relay dulu memakai token brankas (HTTPS, timeout keras) sebelum
- * layar hitam: token ditolak / agen offline / sesi lain aktif gagal jelas di sini
+ * layar hitam: token ditolak / agen offline gagal jelas di sini
  * dengan kode HTTP + sebab Worker, bukan menggantung di "Menyambung…".
+ * Sesi app lama tidak menghalangi: Worker mengambil alihnya (pemilik sama).
  */
 async function relayPreflight(s: NonNullable<typeof session>): Promise<boolean> {
   if (!s.relay) return true;
@@ -276,7 +277,6 @@ async function relayPreflight(s: NonNullable<typeof session>): Promise<boolean> 
     const detail = `HTTP ${pre.httpStatus}${pre.errorCode ? ` ${pre.errorCode}` : ""}${pre.message ? `: ${pre.message}` : ""}`;
     if (pre.state === "unauthorized") setStatus(adbErrorText(`RELAY_UNAUTHORIZED: ${detail}`), true);
     else if (pre.state === "agent-offline") setStatus(adbErrorText(`RELAY_AGENT_OFFLINE: ${detail}`), true);
-    else if (pre.state === "busy") setStatus(adbErrorText(`RELAY_BUSY: ${detail}`), true);
     else setStatus(adbErrorText(`RELAY_PREFLIGHT_FAILED: ${detail}`), true);
     showReconnect(true);
     return false;

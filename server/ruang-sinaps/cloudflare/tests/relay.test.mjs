@@ -309,7 +309,7 @@ test("relay: app saat agen offline ditolak 503 sebelum upgrade; pairing menerusk
   assert.equal((await wsConnect(env, { role: "app", token: other })).status, 503);
 });
 
-test("relay: duplikat peran sama ditolak 409, yang lama tetap jalan", async () => {
+test("relay: agen duplikat ditolak 409; app baru pemilik sama mengambil alih sesi lama", async () => {
   const env = freshEnv();
   const app = await appToken(env);
   const tok = await agentToken(env, app);
@@ -317,10 +317,22 @@ test("relay: duplikat peran sama ditolak 409, yang lama tetap jalan", async () =
   const dupAgent = await wsConnect(env, { role: "agent", token: tok });
   assert.equal(dupAgent.status, 409);
   assert.equal(dupAgent.body.error, "role_taken");
+  // Gelombang W: WSS app dipertahankan Rust untuk dipakai ulang, jadi appOnline
+  // sering berarti sesi sendiri. Sambungan app baru (DO per pemilik+mesin, jadi
+  // pasti pemilik sama) mengambil alih: yang lama ditutup 4011, bukan 409.
   const dupApp = await wsConnect(env, { role: "app", token: app });
-  assert.equal(dupApp.status, 409);
-  await appWs.send(frame(1, 2, [42]));
+  assert.equal(dupApp.status, 101, JSON.stringify(dupApp.body));
+  assert.equal(appWs.closedWith.code, 4011);
+  await dupApp.client.send(frame(1, 2, [42]));
   assert.equal(agent.inbox.length, 1);
+  // Status: sesi app yang tidak aktif >10 detik tidak dilaporkan appOnline
+  // (preflight app lama tidak boleh menganggapnya busy), tapi appConnected jujur.
+  const room = [...env.RELAY.rooms.values()][0].room;
+  for (const m of room.meta.values()) if (m.role === "app") m.lastActivityAt = Date.now() - 60_000;
+  const st = await call(env, "GET", "/v1/relay/status?machine=mi9-se", { token: app });
+  assert.equal(st.body.agentOnline, true);
+  assert.equal(st.body.appOnline, false);
+  assert.equal(st.body.appConnected, true);
 });
 
 test("relay: frame maks 256 KiB; lebih besar / tipe asing / teks menutup kedua sisi", async () => {

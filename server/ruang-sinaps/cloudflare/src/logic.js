@@ -1,7 +1,7 @@
 // Logika murni Worker cermin Kantor (tanpa binding Cloudflare) supaya bisa diuji dengan `node --test`.
 
 export const SERVICE = "sinaps-kantor-mirror";
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";
 
 // Batas Workers Free / D1 Free (developers.cloudflare.com, dicek 11 Des 2026). Bisa ditimpa lewat [vars].
 export const DEFAULT_LIMITS = Object.freeze({
@@ -384,6 +384,7 @@ export function newReporterId() {
 export const RELAY_FRAME_MAX_BYTES = 256 * 1024; // total frame termasuk header 5 byte
 export const RELAY_SESSION_MAX_MS = 2 * 60 * 60_000; // sesi app maks 2 jam
 export const RELAY_IDLE_MAX_MS = 10 * 60_000; // tanpa frame dua arah 10 menit = idle
+export const RELAY_APP_ACTIVE_MS = 10_000; // appOnline di status hanya bila frame terakhir <=10 dtk lalu
 export const RELAY_SESSION_MAX_BYTES = 512 * 1024 * 1024; // total dua arah per sesi app
 export const RELAY_RATE_MAX_FRAMES_PER_SEC = 5_000;
 export const RELAY_RATE_MAX_BYTES_PER_SEC = 64 * 1024 * 1024;

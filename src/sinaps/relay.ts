@@ -90,7 +90,7 @@ export function withHardTimeout<T>(promise: Promise<T>, ms: number, makeError: (
   });
 }
 
-export type RelayPreflightState = "online" | "agent-offline" | "busy" | "unauthorized" | "error";
+export type RelayPreflightState = "online" | "agent-offline" | "unauthorized" | "error";
 
 export interface RelayPreflight {
   state: RelayPreflightState;
@@ -120,7 +120,9 @@ export function parseRelayPreflight(httpStatus: number, bodyText: string): Relay
     return { state: "unauthorized", httpStatus, errorCode, message };
   }
   if (httpStatus === 200 && body?.ok === true) {
-    if (body.appOnline === true) return { state: "busy", httpStatus, errorCode, message };
+    // appOnline tidak menghalangi: soket WSS dipertahankan Rust antar percobaan
+    // (sering sesi sendiri, RELAY_BUSY 18 Des 2026) dan Worker mengambil alih
+    // sesi app lama pemilik yang sama saat sambungan baru masuk.
     if (body.agentOnline === true) return { state: "online", httpStatus, errorCode, message };
     return { state: "agent-offline", httpStatus, errorCode, message };
   }
