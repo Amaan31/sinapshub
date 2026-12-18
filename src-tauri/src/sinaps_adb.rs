@@ -114,10 +114,21 @@ pub fn decode_header(raw: &[u8; 24]) -> Result<Header, String> {
   Ok(h)
 }
 
-/// Sejak versi 0x01000001 adbd tidak memeriksa checksum (dan boleh mengirim 0). Untuk versi lama
-/// checksum harus cocok.
+/// Sejak versi 0x01000001 adbd tidak memeriksa checksum dan mengirim 0. Paket AUTH datang
+/// SEBELUM CNXN perangkat, jadi versi peer belum diketahui (peer_version = 0) padahal kita
+/// sudah mengiklankan A_VERSION: checksum 0 harus diterima di tahap itu, kalau tidak handshake
+/// mati sebelum tanda tangan/kunci publik terkirim dan dialog Izinkan tidak pernah muncul
+/// (terbukti di Mi 9 SE 18 Des 2026: AUTH token checksum_field=0, jumlah data != 0).
+/// Checksum bukan-nol yang salah tetap ditolak; peer lama yang versinya sudah diketahui
+/// (< A_VERSION) tetap dituntut checksum cocok persis.
 pub fn checksum_ok(h: &Header, data: &[u8], peer_version: u32) -> bool {
-  peer_version >= A_VERSION || h.checksum == checksum(data)
+  if peer_version >= A_VERSION {
+    return true;
+  }
+  if peer_version == 0 && h.checksum == 0 {
+    return true;
+  }
+  h.checksum == checksum(data)
 }
 
 /// Struct RSAPublicKey milik mincrypt Android (dipakai adbd untuk `adb_keys`):
@@ -1203,6 +1214,21 @@ mod tests {
   }
 
   #[test]
+  fn auth_checksum_zero_accepted_before_cnxn() {
+    // Regresi 18 Des 2026: adbd modern mengirim AUTH token dengan checksum 0 sebelum CNXN
+    // perangkat, saat peer_version masih 0. Menolaknya membunuh handshake sebelum dialog
+    // "Izinkan USB debugging?" sempat muncul.
+    let token = [7u8; 20];
+    let h = Header { cmd: A_AUTH, arg0: AUTH_TOKEN, arg1: 0, len: 20, checksum: 0 };
+    assert!(checksum_ok(&h, &token, 0));
+    // Checksum bukan-nol yang salah tetap ditolak walau versi peer belum diketahui.
+    let bad = Header { checksum: 12345, ..h };
+    assert!(!checksum_ok(&bad, &token, 0));
+    // Peer lama yang versinya sudah diketahui tetap dituntut checksum cocok.
+    assert!(!checksum_ok(&h, &token, 0x0100_0000));
+  }
+
+  #[test]
   fn inverse_mod_2_32_works() {
     for a in [1u32, 3, 5, 0xffff_ffff, 0x1234_5679, 0x8000_0001] {
       assert_eq!(a.wrapping_mul(inverse_mod_2_32(a)), 1, "a={a:#x}");
@@ -1377,11 +1403,18 @@ mod tests {
       let p = c.recv(Duration::from_secs(5)).await.unwrap();
       assert_eq!(p.cmd, A_CNXN);
       let token = [9u8; 20];
-      c.send(Packet { cmd: A_AUTH, arg0: AUTH_TOKEN, arg1: 0, data: token.to_vec() }).await.unwrap();
+      // adbd modern mengirim checksum 0 (termasuk AUTH sebelum CNXN perangkat);
+      // tiruan ini harus sama, kalau tidak regresi checksum 18 Des 2026 tidak tertangkap.
+      async fn send_zero_checksum(c: &mut Conn, p: Packet) {
+        let mut raw = encode_packet(&p);
+        raw[16..20].copy_from_slice(&0u32.to_le_bytes());
+        c.stream.write_all(&raw).await.unwrap();
+      }
+      send_zero_checksum(&mut c, Packet { cmd: A_AUTH, arg0: AUTH_TOKEN, arg1: 0, data: token.to_vec() }).await;
       let sig = c.recv(Duration::from_secs(5)).await.unwrap();
       assert_eq!((sig.cmd, sig.arg0), (A_AUTH, AUTH_SIGNATURE));
       // Pura-pura kunci belum dikenal: minta kunci publik.
-      c.send(Packet { cmd: A_AUTH, arg0: AUTH_TOKEN, arg1: 0, data: token.to_vec() }).await.unwrap();
+      send_zero_checksum(&mut c, Packet { cmd: A_AUTH, arg0: AUTH_TOKEN, arg1: 0, data: token.to_vec() }).await;
       let pk = c.recv(Duration::from_secs(5)).await.unwrap();
       assert_eq!((pk.cmd, pk.arg0), (A_AUTH, AUTH_RSAPUBLICKEY));
       assert_eq!(*pk.data.last().unwrap(), 0);

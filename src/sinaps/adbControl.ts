@@ -184,7 +184,9 @@ export function adbErrorText(e: unknown, address = ""): string {
     case "ADB_TIMEOUT":
     case "ADB_IO":
     case "ADB_BAD_PACKET":
-      return t("The connection to the device was lost. Press Reconnect.");
+      // Detail kode apa adanya ikut ditampilkan: pesan umum saja menyembunyikan sebab
+      // (mis. ADB_BAD_PACKET: checksum, 18 Des 2026) dan membuat debug buta.
+      return `${t("The connection to the device was lost. Press Reconnect.")} (${raw})`;
     case "ADB_INPUT_FAILED":
       return t("The device could not run the input command: {0}", detail);
     case "ADB_SIZE_UNKNOWN":
