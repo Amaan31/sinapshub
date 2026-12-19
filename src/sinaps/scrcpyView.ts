@@ -99,6 +99,34 @@ export function frameAction(decodeQueueSize: number, key: boolean, waitingKey: b
   return "decode";
 }
 
+/**
+ * Watchdog layar live: frame terakhir lebih tua dari ini = gambar diam/putus diam-diam
+ * (app ditinggal sebentar lalu proses dibekukan Android, WSS mati tanpa galat, dekoder
+ * menunggu frame kunci yang tidak datang). Layar harus menyambung ulang sendiri,
+ * bukan menampilkan frame basi selamanya (laporan Amaan 20 Des 2026).
+ */
+export const LIVE_STALE_MS = 4000;
+
+export function liveStale(lastFrameAt: number, now: number): boolean {
+  return lastFrameAt > 0 && now - lastFrameAt > LIVE_STALE_MS;
+}
+
+export interface AutoReconnectState {
+  visible: boolean;
+  alive: boolean;
+  connected: boolean;
+  liveEnded: boolean;
+  lastFrameAt: number;
+  now: number;
+  reconnecting: boolean;
+}
+
+/** Kembali ke app / watchdog: sambung ulang otomatis bila sesi mati atau gambar basi. */
+export function shouldAutoReconnect(s: AutoReconnectState): boolean {
+  if (!s.visible || !s.alive || s.reconnecting) return false;
+  return !s.connected || s.liveEnded || liveStale(s.lastFrameAt, s.now);
+}
+
 /** Alasan berhenti yang berarti layar live tidak bisa dipakai → turun ke mode gambar berkala. */
 export function shouldFallback(reason: string): boolean {
   const code = reason.split(":")[0].trim();

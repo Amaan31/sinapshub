@@ -9,7 +9,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "../i18n";
 import { adbVaultErrorText, ensureAdbUnlocked } from "./pinGate";
-import { containFraction, containFractionClamped, frameAction, liveReasonKey, parseLiveEvent, shouldFallback, toBytes } from "./scrcpyView";
+import { containFraction, containFractionClamped, frameAction, liveReasonKey, parseLiveEvent, shouldAutoReconnect, shouldFallback, toBytes } from "./scrcpyView";
 import {
   parseRelayPreflight,
   relayErrorDetail,
@@ -65,6 +65,8 @@ interface Live {
   waitingKey: boolean;
   ended: boolean;
   touching: boolean;
+  /** Waktu frame terakhir diterima (watchdog gambar diam). */
+  lastFrameAt: number;
   pendingMove: { x: number; y: number } | null;
   chain: Promise<unknown>;
 }
@@ -85,6 +87,9 @@ let session: {
   heartbeat: number | null;
   live: Live | null;
   snapshots: boolean;
+  connecting: boolean;
+  lastReconnectAt: number;
+  watchdog: number | null;
 } | null = null;
 
 /** Pesan jujur en/id untuk kode galat dari Rust (`ADB_...`). */
@@ -294,7 +299,17 @@ async function relayPreflight(s: NonNullable<typeof session>): Promise<boolean> 
 
 async function connect(): Promise<void> {
   const s = session;
-  if (!s) return;
+  if (!s || s.connecting) return;
+  s.connecting = true;
+  s.lastReconnectAt = Date.now();
+  try {
+    await connectInner(s);
+  } finally {
+    s.connecting = false;
+  }
+}
+
+async function connectInner(s: NonNullable<typeof session>): Promise<void> {
   showReconnect(false);
   if (!(await ensureAdbUnlocked(t("Controlling a device"), (m) => setStatus(m, true)))) {
     showReconnect(true);
@@ -450,6 +465,58 @@ function onPointerUp(ev: PointerEvent): void {
   }
 }
 
+const AUTO_RECONNECT_COOLDOWN_MS = 8000;
+
+/** Sambung ulang otomatis (watchdog/kembali ke app), dengan jeda supaya tidak berputar kencang. */
+function scheduleAutoReconnect(s: NonNullable<typeof session>): void {
+  window.setTimeout(() => {
+    if (session !== s || !s.alive) return;
+    if (Date.now() - s.lastReconnectAt < AUTO_RECONNECT_COOLDOWN_MS) return;
+    if (
+      shouldAutoReconnect({
+        visible: document.visibilityState === "visible",
+        alive: s.alive,
+        connected: s.connected,
+        liveEnded: !s.live || s.live.ended,
+        lastFrameAt: s.live?.lastFrameAt ?? 0,
+        now: Date.now(),
+        reconnecting: s.connecting,
+      })
+    ) {
+      setStatus(t("Reconnecting…"));
+      void connect();
+    }
+  }, 1500);
+}
+
+function onVisibility(): void {
+  const s = session;
+  if (!s || !s.alive) return;
+  if (document.visibilityState === "hidden") {
+    // Lepas sentuhan yang sedang berjalan: pointer yang tertinggal "down" di perangkat
+    // membuat sentuhan berikutnya ditolak InputDispatcher (pointers already down).
+    const live = s.live;
+    if (live?.touching) {
+      live.touching = false;
+      const p = live.pendingMove ?? { x: 0.5, y: 0.5 };
+      live.pendingMove = null;
+      void liveControl(s, { type: "touch", action: "up", ...p });
+    }
+    return;
+  }
+  // Kembali ke app: sesi sering sudah mati diam-diam saat proses dibekukan Android.
+  scheduleAutoReconnect(s);
+}
+
+function startWatchdog(s: NonNullable<typeof session>): void {
+  s.watchdog = window.setInterval(() => {
+    if (session !== s || !s.alive || document.visibilityState !== "visible") return;
+    if (s.live && !s.live.ended && Date.now() - s.lastReconnectAt >= AUTO_RECONNECT_COOLDOWN_MS) {
+      scheduleAutoReconnect(s);
+    }
+  }, 1000);
+}
+
 export function closeAdbControl(): void {
   const s = session;
   if (!s) return;
@@ -458,6 +525,9 @@ export function closeAdbControl(): void {
   stopLive(s);
   s.el.remove();
   document.removeEventListener("keydown", onKey);
+  document.removeEventListener("visibilitychange", onVisibility);
+  if (s.watchdog !== null) window.clearInterval(s.watchdog);
+  s.watchdog = null;
   session = null;
   void releaseLease(s);
   void invoke("sinaps_adb_disconnect", { address: s.address }).catch(() => undefined);
@@ -559,6 +629,7 @@ async function startLive(s: NonNullable<typeof session>): Promise<boolean> {
     waitingKey: true,
     ended: false,
     touching: false,
+    lastFrameAt: 0,
     pendingMove: null,
     chain: Promise.resolve(),
   };
@@ -625,6 +696,7 @@ function onLiveMessage(s: NonNullable<typeof session>, live: Live, msg: unknown)
       }
       return;
     case "frame": {
+      live.lastFrameAt = Date.now();
       if (!live.decoder || live.decoder.state !== "configured") return;
       // Drop-to-latest: antrean dekoder penuh = frame yang datang sudah basi.
       // Buang delta dan tunggu frame kunci (server i-frame-interval=2 dtk);
@@ -666,7 +738,18 @@ function endLive(s: NonNullable<typeof session>, live: Live, reason: string): vo
   live.decoder = null;
   if (live.id !== null) void invoke("sinaps_adb_scrcpy_stop", { id: live.id }).catch(() => undefined);
   if (s.live === live) s.live = null;
-  if (s.alive && s.connected && session === s && shouldFallback(reason)) void frameLoop(s, liveText(reason));
+  if (s.alive && s.connected && session === s && shouldFallback(reason)) {
+    if (s.relay) {
+      // Lewat relay, PNG screencap berkala (ratusan KiB/frame) jauh lebih berat daripada
+      // video dan membuat jalur makin macet: lebih baik sambung ulang layar live.
+      s.connected = false;
+      setStatus(liveText(reason), true);
+      showReconnect(true);
+      scheduleAutoReconnect(s);
+    } else {
+      void frameLoop(s, liveText(reason));
+    }
+  }
 }
 
 function stopLive(s: NonNullable<typeof session>): void {
@@ -806,6 +889,9 @@ export function openAdbControl(name: string, address: string, machineRef: string
     heartbeat: null,
     live: null,
     snapshots: false,
+    connecting: false,
+    lastReconnectAt: 0,
+    watchdog: null,
   };
   const canvas = el.querySelector<HTMLCanvasElement>(".sx-adb-canvas");
   canvas?.addEventListener("pointerdown", onLiveDown);
@@ -850,5 +936,7 @@ export function openAdbControl(name: string, address: string, machineRef: string
     }
   });
   document.addEventListener("keydown", onKey);
+  document.addEventListener("visibilitychange", onVisibility);
+  startWatchdog(session);
   void connect();
 }

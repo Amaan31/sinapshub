@@ -40,11 +40,13 @@ const MAX_INCOMING_PAYLOAD: usize = 2 * 1024 * 1024;
 /// Kecil saja (16): antrean besar hanya menumpuk data basi dan menambah delay kendali;
 /// pesan kontrol kecil tidak boleh mengantre di belakang puluhan frame video.
 const OUT_QUEUE: usize = 16;
-/// Antrean data masuk per stream: penuh = frame berikutnya untuk stream itu dibuang dan stream
-/// ditutup dengan galat (pembaca terlalu lambat; lebih baik gagal jelas daripada memori membengkak).
-/// 16 frame (±1 MiB) cukup untuk ledakan sesaat; 64 frame sebelumnya bisa menahan
-/// beberapa detik video basi di app sebelum didekode (delay parah 18 Des 2026).
-const IN_QUEUE: usize = 16;
+/// Antrean data masuk per stream: penuh = stream ditutup dengan galat (pembaca terlalu
+/// lambat). 16 frame (W3) terlalu kecil untuk ledakan frame kunci + WebView tersendat
+/// sesaat: stream video mati "reader too slow" dan gambar diam (20 Des 2026).
+/// 64 frame (±4 MiB) menahan ledakan itu; delay dijaga dekoder drop-to-latest di
+/// frontend, bukan dengan membunuh stream. Byte adb tidak bisa dibuang di tengah
+/// (protokol rusak), jadi antrean memang harus menampung atau gagal jelas.
+const IN_QUEUE: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Konfigurasi relay dari frontend (workerUrl = alamat Worker kantor, token = token perangkat

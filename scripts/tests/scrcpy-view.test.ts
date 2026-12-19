@@ -69,3 +69,19 @@ test("frameAction: antrean dekoder penuh membuang frame basi, frame kunci me-res
   assert.equal(frameAction(0, false, true), "drop-wait-key");
   assert.equal(frameAction(0, true, true), "decode");
 });
+
+test("watchdog live: frame berhenti >4 dtk = basi, sambung ulang otomatis", async () => {
+  const { liveStale, shouldAutoReconnect, LIVE_STALE_MS } = await import("../../src/sinaps/scrcpyView.ts");
+  assert.equal(LIVE_STALE_MS, 4000);
+  assert.equal(liveStale(1000, 1000 + LIVE_STALE_MS), false);
+  assert.equal(liveStale(1000, 1000 + LIVE_STALE_MS + 1), true);
+  assert.equal(liveStale(0, 999999), false); // belum ada frame pertama: bukan basi, masih mulai
+  const base = { visible: true, alive: true, connected: true, liveEnded: false, lastFrameAt: 1000, now: 2000, reconnecting: false };
+  assert.equal(shouldAutoReconnect(base), false);
+  assert.equal(shouldAutoReconnect({ ...base, now: 1000 + LIVE_STALE_MS + 1 }), true);
+  assert.equal(shouldAutoReconnect({ ...base, connected: false }), true);
+  assert.equal(shouldAutoReconnect({ ...base, liveEnded: true }), true);
+  assert.equal(shouldAutoReconnect({ ...base, visible: false, connected: false }), false);
+  assert.equal(shouldAutoReconnect({ ...base, alive: false, connected: false }), false);
+  assert.equal(shouldAutoReconnect({ ...base, reconnecting: true, connected: false }), false);
+});

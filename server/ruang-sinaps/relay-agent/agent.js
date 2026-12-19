@@ -582,6 +582,10 @@ class RelayAgent extends EventEmitter {
       connected: false,
       pending: [],
       pendingBytes: 0,
+      outQueue: [], // app -> adbd saat soket adbd lambat (jangan pause WSS global)
+      outBytes: 0,
+      outBlocked: false,
+      paused: false,
       peerClosed: false, // close/error already sent to the WS side
       idleTimer: null,
     };
@@ -598,10 +602,11 @@ class RelayAgent extends EventEmitter {
     socket.once('connect', () => {
       stream.connected = true;
       socket.setTimeout(0);
-      for (const chunk of stream.pending) socket.write(chunk);
+      for (const chunk of stream.pending) this.queueToSocket(stream, chunk);
       stream.pending = [];
       stream.pendingBytes = 0;
     });
+    socket.on('drain', () => this.flushToSocket(stream));
     socket.on('data', (chunk) => {
       if (this.streams.get(streamId) !== stream) return; // stream basi yang sudah diganti
       this.touchStream(stream);
@@ -610,9 +615,13 @@ class RelayAgent extends EventEmitter {
       for (let off = 0; off < chunk.length; off += maxPayload) {
         const part = chunk.subarray(off, off + maxPayload);
         const flushed = this.sendRelay(streamId, TYPE.DATA, part);
-        if (!flushed && this.wsSocket) {
+        if (!flushed && this.wsSocket && !stream.paused) {
+          stream.paused = true;
           socket.pause();
-          this.wsSocket.once('drain', () => socket.resume());
+          this.wsSocket.once('drain', () => {
+            stream.paused = false;
+            socket.resume();
+          });
         }
       }
     });
@@ -646,12 +655,45 @@ class RelayAgent extends EventEmitter {
       stream.pending.push(Buffer.from(payload));
       return;
     }
-    const flushed = stream.socket.write(payload);
-    if (!flushed && this.wsSocket) {
-      this.wsSocket.pause();
-      stream.socket.once('drain', () => {
-        if (this.wsSocket) this.wsSocket.resume();
-      });
+    this.queueToSocket(stream, Buffer.from(payload));
+  }
+
+  // Tulis ke adbd dengan buffer per-stream. Dulu soket adbd yang lambat membuat
+  // seluruh WSS di-pause: OKAY video dan pesan kontrol stream lain ikut berhenti,
+  // gambar diam dan sentuh mati (20 Des 2026). Sekarang hanya stream ini yang
+  // mengantre (dibatasi; lewat batas stream ditutup jelas).
+  queueToSocket(stream, chunk) {
+    stream.outQueue.push(chunk);
+    stream.outBytes += chunk.length;
+    if (stream.outBytes > 4 * 1024 * 1024) {
+      log('warn', `stream ${stream.id}: adbd write buffer full, closing`);
+      this.failStream(stream);
+      return;
+    }
+    this.flushToSocket(stream);
+  }
+
+  flushToSocket(stream) {
+    if (stream.outBlocked) return;
+    while (stream.outQueue.length > 0) {
+      const chunk = stream.outQueue[0];
+      let flushed;
+      try {
+        flushed = stream.socket.write(chunk);
+      } catch {
+        this.failStream(stream);
+        return;
+      }
+      stream.outQueue.shift();
+      stream.outBytes -= chunk.length;
+      if (!flushed) {
+        stream.outBlocked = true;
+        stream.socket.once('drain', () => {
+          stream.outBlocked = false;
+          this.flushToSocket(stream);
+        });
+        return;
+      }
     }
   }
 

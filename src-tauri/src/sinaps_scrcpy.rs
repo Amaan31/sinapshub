@@ -59,11 +59,13 @@ impl Opts {
   /// Setelan per jalur. Relay lewat Cloudflare (POCO → Worker → Mi 9 SE) jauh lebih
   /// sempit dan berliku daripada adb langsung LAN/Tailscale: 4 Mbps membuat antrean
   /// frame basi menumpuk di agen/Worker/app dan delay kendali membengkak (laporan
-  /// Amaan 18 Des 2026). Jalur relay diturunkan ke 1024px/1,5 Mbps/30fps — cukup
-  /// terbaca untuk kendali, jauh lebih ringan dikejar jaringan. Langsung tetap tajam.
+  /// Amaan 18 Des 2026). W3 1024px/1,5 Mbps/30fps pun masih di atas kapasitas jalur
+  /// nyata: push jar 734 KiB lewat relay terukur ~15 detik (~0,4 Mbps efektif,
+  /// 20 Des 2026), jadi video 1,5 Mbps tidak pernah terkejar — gambar diam dan
+  /// sentuh ikut tertahan. Relay diturunkan ke 800px/600 kbps/20fps. Langsung tetap tajam.
   pub fn for_address(address: &str) -> Self {
     if address.starts_with("relay:") {
-      Opts { max_size: 1024, bit_rate: 1_500_000, max_fps: 30 }
+      Opts { max_size: 800, bit_rate: 600_000, max_fps: 20 }
     } else {
       Opts::default()
     }
@@ -79,12 +81,16 @@ pub fn socket_name(scid: u32) -> String {
   format!("scrcpy_{scid:08x}")
 }
 
-/// Layanan adb untuk menjalankan server.
+/// Layanan adb untuk menjalankan server. `cleanup=false`: bawaan scrcpy menghapus
+/// jar server dari /data/local/tmp saat sesi berakhir, jadi tiap sesi berikutnya
+/// harus push ulang 734 KiB — lewat relay itu terukur ~15 detik sebelum gambar
+/// pertama (20 Des 2026). Jar dibiarkan di perangkat; ensure_server memeriksa
+/// SHA-256-nya tiap sesi, jadi versi lama/asing tetap diganti.
 pub fn server_service(scid: u32, o: &Opts) -> String {
   format!(
     "exec:CLASSPATH={DEVICE_SERVER_PATH} app_process / com.genymobile.scrcpy.Server {SCRCPY_VERSION} scid={scid:08x} log_level=info \
      audio=false max_size={} max_fps={} video_bit_rate={} video_codec_options=i-frame-interval=2 tunnel_forward=true control=true clipboard_autosync=false \
-     send_device_meta=false send_dummy_byte=false",
+     cleanup=false send_device_meta=false send_dummy_byte=false",
     o.max_size, o.max_fps, o.bit_rate
   )
 }
@@ -626,6 +632,26 @@ pub async fn start(address: &str, key: &RsaPrivateKey, opts: Opts, sink: Sink) -
     });
   }
 
+  // Lepas pointer yang mungkin nyangkut "down" dari sesi sebelumnya (app ditinggal
+  // di tengah sentuhan): InputDispatcher menolak DOWN berikutnya dengan
+  // "pointers already down" dan touchscreen terasa mati (logcat 20 Des 2026).
+  {
+    let size = size.clone();
+    let ctl = ctl_tx.clone();
+    tokio::spawn(async move {
+      for _ in 0..100 {
+        let (w, h) = *size.lock().unwrap();
+        if w > 0 && h > 0 {
+          let _ = ctl
+            .send(msg_touch(MOTION_UP, 0, (w / 2) as i32, (h / 2) as i32, w.min(0xffff) as u16, h.min(0xffff) as u16, 0.0, 0, 0))
+            .await;
+          break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+    });
+  }
+
   // Masukkan ke peta dulu, baru pasang pembersih: bila sesi sudah berhenti sebelum ini, pembersih
   // melihat nilai stop = true pada pengecekan pertamanya dan langsung menghapus entri.
   lives().lock().await.insert(id, Live { control: ctl_tx, size, stop: stop_tx, address });
@@ -654,7 +680,11 @@ pub async fn control(id: u64, input: ControlInput) -> Result<(), String> {
     (l.control.clone(), size)
   };
   for msg in control_bytes(&input, size)? {
-    tx.send(msg).await.map_err(|_| "SCRCPY_NOT_RUNNING".to_string())?;
+    // Antrean kontrol penuh tidak boleh menggantung rantai sentuh frontend selamanya.
+    tokio::time::timeout(Duration::from_secs(2), tx.send(msg))
+      .await
+      .map_err(|_| "SCRCPY_CONTROL_TIMEOUT".to_string())?
+      .map_err(|_| "SCRCPY_NOT_RUNNING".to_string())?;
   }
   Ok(())
 }
@@ -688,11 +718,12 @@ mod tests {
   #[test]
   fn relay_opts_lighter_than_direct() {
     let relay = Opts::for_address("relay:mi9se");
-    assert_eq!(relay, Opts { max_size: 1024, bit_rate: 1_500_000, max_fps: 30 });
+    assert_eq!(relay, Opts { max_size: 800, bit_rate: 600_000, max_fps: 20 });
     assert_eq!(Opts::for_address("192.168.1.2:5555"), Opts::default());
     let svc = server_service(1, &relay);
-    assert!(svc.contains("max_size=1024"), "{svc}");
-    assert!(svc.contains("video_bit_rate=1500000"), "{svc}");
+    assert!(svc.contains("max_size=800"), "{svc}");
+    assert!(svc.contains("video_bit_rate=600000"), "{svc}");
+    assert!(svc.contains("cleanup=false"), "{svc}");
     assert!(svc.contains("video_codec_options=i-frame-interval=2"), "{svc}");
     assert!(svc.contains("audio=false"), "{svc}");
   }

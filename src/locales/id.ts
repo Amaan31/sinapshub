@@ -2012,6 +2012,7 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Home screen": "Beranda",
   "Recent apps": "Aplikasi terbaru",
   "Reconnect": "Sambung ulang",
+  "Reconnecting…": "Menyambung ulang…",
   "Type text to send": "Ketik teks untuk dikirim",
   "Send text": "Kirim teks",
   "Screen of {0}": "Layar {0}",

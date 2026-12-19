@@ -2009,6 +2009,7 @@ export const english = {
   "Home screen": "Home screen",
   "Recent apps": "Recent apps",
   "Reconnect": "Reconnect",
+  "Reconnecting…": "Reconnecting…",
   "Type text to send": "Type text to send",
   "Send text": "Send text",
   "Screen of {0}": "Screen of {0}",
