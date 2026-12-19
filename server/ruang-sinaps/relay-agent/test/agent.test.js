@@ -318,6 +318,42 @@ test('stream limit rejects extra streams with error frame', async () => {
   }
 });
 
+test('duplicate open replaces the stale stream instead of rejecting', async () => {
+  // Sesi app baru mulai lagi dari streamId 1 sementara stream sesi lama masih
+  // yatim di agen (Worker tidak memberi tahu agen saat sesi app berganti).
+  // Open duplikat harus mengganti stream lama, bukan menolaknya.
+  const worker = await startMockWorker();
+  const echo = await startEchoServer();
+  const agent = new RelayAgent(agentConfig(worker.port, echo.port));
+  try {
+    const connPromise = worker.nextConnection();
+    agent.start();
+    const conn = await connPromise;
+    conn.sendRelay(1, TYPE.OPEN);
+    conn.sendRelay(1, TYPE.DATA, Buffer.from('old'));
+    await conn.waitFor((f) => f.streamId === 1 && f.type === TYPE.DATA && f.payload.toString() === 'old');
+    assert.equal(echo.sockets.size, 1);
+
+    conn.sendRelay(1, TYPE.OPEN); // sesi app baru, id sama
+    conn.sendRelay(1, TYPE.DATA, Buffer.from('new'));
+    const echoed = await conn.waitFor(
+      (f) => f.streamId === 1 && f.type === TYPE.DATA && f.payload.toString() === 'new'
+    );
+    assert.ok(echoed);
+    await sleep(150);
+    assert.equal(agent.streams.size, 1);
+    assert.equal(echo.sockets.size, 1); // soket lama ditutup, hanya pengganti yang hidup
+    assert.equal(
+      conn.frames.filter((f) => f.streamId === 1 && (f.type === TYPE.ERROR || f.type === TYPE.CLOSE)).length,
+      0
+    );
+  } finally {
+    agent.stop();
+    await worker.close();
+    await echo.close();
+  }
+});
+
 test('reconnects with backoff after the Worker drops the connection', async () => {
   const worker = await startMockWorker();
   const echo = await startEchoServer();

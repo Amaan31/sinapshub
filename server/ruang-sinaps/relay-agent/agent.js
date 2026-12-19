@@ -556,10 +556,18 @@ class RelayAgent extends EventEmitter {
   }
 
   openStream(streamId) {
-    if (this.streams.has(streamId)) {
-      log('warn', `stream ${streamId}: duplicate open, rejecting`);
-      this.sendRelay(streamId, TYPE.ERROR);
-      return;
+    const existing = this.streams.get(streamId);
+    if (existing) {
+      // Sesi app baru (takeover/reconnect di Worker) mulai lagi dari streamId
+      // kecil, sementara stream sesi lama masih yatim di sini: Worker tidak
+      // memberi tahu agen saat sesi app berganti. DO relay per pemilik+mesin,
+      // jadi open baru pasti pemilik yang sama — ganti stream lama, jangan
+      // tolak (penolakan membuat Sambung ulang gagal RELAY_CLOSED, 19 Des 2026).
+      // peerClosed=true supaya penutupan soket lama tidak mengirim CLOSE/ERROR
+      // untuk id yang sama dan membunuh stream penggantinya di app.
+      log('warn', `stream ${streamId}: duplicate open, replacing stale stream`);
+      existing.peerClosed = true;
+      this.destroyStream(streamId);
     }
     if (this.streams.size >= this.config.maxStreams) {
       log('warn', `stream ${streamId}: stream limit (${this.config.maxStreams}) reached, rejecting`);
@@ -595,6 +603,7 @@ class RelayAgent extends EventEmitter {
       stream.pendingBytes = 0;
     });
     socket.on('data', (chunk) => {
+      if (this.streams.get(streamId) !== stream) return; // stream basi yang sudah diganti
       this.touchStream(stream);
       // Split so no relay frame exceeds the configured maximum.
       const maxPayload = this.config.maxFrameBytes - 5;
@@ -662,6 +671,7 @@ class RelayAgent extends EventEmitter {
   }
 
   failStream(stream) {
+    if (this.streams.get(stream.id) !== stream) return; // sudah diganti stream baru
     if (!stream.peerClosed && this.wsOpen) {
       stream.peerClosed = true;
       this.sendRelay(stream.id, TYPE.ERROR);

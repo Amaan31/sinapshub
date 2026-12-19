@@ -260,6 +260,20 @@ fn ensure_crypto_provider() {
   }
 }
 
+/// ID stream awal per sesi WSS diacak (bukan selalu 1): stream sesi lama bisa
+/// masih yatim di agen saat sesi app berganti (Worker tidak memberi tahu agen),
+/// dan ID kecil yang sama akan ditabrak/diganti agen. Acak membuat tabrakan
+/// praktis tidak terjadi; agen tetap mengganti stream duplikat sebagai jaring.
+fn initial_stream_id() -> u32 {
+  let nanos = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_nanos() as u64)
+    .unwrap_or(0);
+  let mixed = nanos ^ (nanos >> 32) ^ (u64::from(std::process::id()) << 16);
+  // Jaga jarak dari wrap: sesi membuka belasan stream saja.
+  ((mixed as u32) & 0x3fff_ffff) | 1
+}
+
 /// Sambungkan WSS baru ke Worker. Galat HTTP sebelum upgrade dipetakan ke kode RELAY_*;
 /// token tidak pernah masuk pesan galat/log.
 async fn connect_ws(cfg: &RelayConfig, machine: &str) -> Result<Arc<Session>, String> {
@@ -292,7 +306,7 @@ async fn connect_ws(cfg: &RelayConfig, machine: &str) -> Result<Arc<Session>, St
   let (out_tx, mut out_rx) = mpsc::channel::<Message>(OUT_QUEUE);
   let (shutdown, _) = watch::channel(false);
   let session = Arc::new(Session {
-    next_id: AtomicU32::new(1),
+    next_id: AtomicU32::new(initial_stream_id()),
     streams: StdMutex::new(HashMap::new()),
     out_tx,
     alive: AtomicBool::new(true),
@@ -624,6 +638,14 @@ mod tests {
       http_error_detail(503, "{\"ok\":false,\"error\":\"agent_offline\"}"),
       "RELAY_AGENT_OFFLINE: HTTP 503 agent_offline"
     );
+  }
+
+  #[test]
+  fn initial_stream_id_in_range() {
+    for _ in 0..100 {
+      let id = initial_stream_id();
+      assert!(id >= 1 && id <= 0x3fff_ffff, "{id}");
+    }
   }
 
   #[test]
