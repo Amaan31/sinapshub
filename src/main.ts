@@ -13328,6 +13328,10 @@ function render(): void {
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("Chat")}</span>
             </button>
+            <button class="mobile-nav-item" data-sinaps-open="master" type="button">
+              <span class="mobile-nav-icon">${ICON_SINAPS_HUB}</span>
+              <span class="mobile-nav-label">${tHtml("Master")}</span>
+            </button>
             <button class="mobile-nav-item" data-sinaps-open="office" type="button">
               <span class="mobile-nav-icon">${ICON_SINAPS_HUB}<span class="wx-unread-badge mobile-nav-badge" data-sinaps-badge hidden></span></span>
               <span class="mobile-nav-label">${tHtml("Office")}</span>
@@ -22143,6 +22147,7 @@ async function bootstrap(): Promise<void> {
     ev.preventDefault();
     if (el.dataset.sinapsOpen === "rumah") openRumahAmaan();
     else if (el.dataset.sinapsOpen === "office") openHub("office");
+    else if (el.dataset.sinapsOpen === "master") openHub("master");
     else openHub();
   });
   void initHub({

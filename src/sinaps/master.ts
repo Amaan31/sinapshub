@@ -6,6 +6,7 @@
 import { invoke } from "./invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
 import { dateLocale, escapeHtml, getLanguage, t, tHtml } from "../i18n";
+import { cycleAgentIndex, modelPanelOptions, pickSelectedAgent, swipeDirection } from "./masterSwipe";
 
 type MemberKind = "muse_account" | "api_agent" | "cli_agent";
 
@@ -37,9 +38,19 @@ interface MasterView {
   busy: boolean;
 }
 
+export interface MasterAgentAvatar {
+  url: string;
+  video: string;
+  moving: boolean;
+}
+
 export interface MasterHooks {
   setFlash: (msg: string) => void;
   render: () => void;
+  /** Avatar nyata agent (akun Muse); null = inisial. */
+  agentAvatar?: (memberId: string) => MasterAgentAvatar | null;
+  /** Mode Privasi companion: foto disembunyikan jadi inisial. */
+  privacyMode?: () => boolean;
 }
 
 let view: MasterView | null = null;
@@ -47,6 +58,16 @@ let hooks: MasterHooks | null = null;
 let partial = "";
 let sending = false;
 let showMembers = false;
+let showModelPanel = false;
+let selectedAgentId: string | null = (() => {
+  try { return localStorage.getItem("sinaps.master.agentId"); } catch { return null; }
+})();
+let swipeSuppressClickUntil = 0;
+
+function saveSelectedAgent(id: string): void {
+  selectedAgentId = id;
+  try { localStorage.setItem("sinaps.master.agentId", id); } catch { /* abaikan */ }
+}
 
 export async function initMaster(h: MasterHooks): Promise<void> {
   hooks = h;
@@ -81,6 +102,95 @@ function pickerOptions(members: Member[]): { value: string; label: string }[] {
     }
   }
   return out;
+}
+
+
+/** Panggung avatar Master: lingkaran tengah atas, swipe ganti agent, ketuk = panel model kanan. */
+function masterStage(v: MasterView): string {
+  const lockedQuery = v.mode.type === "locked" ? v.mode.query : null;
+  const agent = pickSelectedAgent(v.members, selectedAgentId, lockedQuery);
+  if (!agent) {
+    return `<div class="sx-master-stage is-empty"><p class="sx-muted">${tHtml("No members yet: sign in to a Muse account or add an AI via API / CLI agent.")}</p></div>`;
+  }
+  const enabled = v.members.filter((m) => m.enabled);
+  const many = enabled.length > 1;
+  const privacy = hooks?.privacyMode?.() ?? false;
+  const av = privacy ? null : hooks?.agentAvatar?.(agent.id) ?? null;
+  const initial = Array.from(agent.label.trim())[0]?.toUpperCase() || "A";
+  const avatarInner = av?.url
+    ? `<img class="sinaps-av-img" src="${escapeHtml(av.url)}" alt="" draggable="false"${av.video ? ` data-av-video="${escapeHtml(av.video)}"` : ""} />`
+    : `<span class="sx-master-initial" aria-hidden="true">${escapeHtml(initial)}</span>`;
+  const lockedToAgent = v.mode.type === "locked" && v.mode.query === agent.id;
+  const status = lockedToAgent
+    ? t("{0} is using the computer", agent.label)
+    : t("{0} is next in the rotation", agent.label);
+  const opts = modelPanelOptions(agent, v.mode);
+  const panel = showModelPanel
+    ? `<div class="sx-master-model-panel" role="dialog" aria-label="${tHtml("Choose model")}">
+        <div class="sx-row sx-master-model-head">
+          <b>${tHtml("Choose model")}</b>
+          <button class="sx-icon-btn" data-act="master-model-close" aria-label="${tHtml("Close model panel")}">&#x2715;</button>
+        </div>
+        <p class="sx-muted">${tHtml("Model for {0}", escapeHtml(agent.label))}</p>
+        ${opts.map((o) => o.id === "auto"
+          ? `<button class="sx-master-model-opt ${o.selected ? "is-selected" : ""}" data-act="master-model-auto" aria-pressed="${o.selected}">
+              <span><b>${tHtml("Automatic (rotate)")}</b><small>${tHtml("Automatic rotation across active agents")}</small></span>
+              <span class="sx-master-radio" aria-hidden="true"></span>
+            </button>`
+          : `<button class="sx-master-model-opt ${o.selected ? "is-selected" : ""}" data-act="master-model-lock" aria-pressed="${o.selected}">
+              <span><b>${escapeHtml(agent.label)}${o.model ? ` · ${escapeHtml(o.model)}` : ""}</b><small>${o.model ? tHtml("This agent only") : tHtml("No model reported by this agent")}</small></span>
+              <span class="sx-master-radio" aria-hidden="true"></span>
+            </button>`).join("")}
+      </div>`
+    : "";
+  return `<div class="sx-master-stage" data-master-stage>
+    <button class="sx-master-arrow" data-act="master-prev" ${many ? "" : "disabled"} aria-label="${tHtml("Previous agent")}">&#8249;</button>
+    <div class="sx-master-avatar-wrap">
+      <button class="sx-master-avatar" data-act="master-avatar" aria-haspopup="dialog" aria-expanded="${showModelPanel}" title="${tHtml("Tap the avatar to choose a model")}" aria-label="${escapeHtml(agent.label)} — ${tHtml("Choose model")}">
+        ${avatarInner}
+      </button>
+      <span class="sx-master-name-pill">${escapeHtml(agent.label)}</span>
+      ${av?.moving ? `<span class="sx-master-moving">${tHtml("Moving avatar")}</span>` : ""}
+    </div>
+    <button class="sx-master-arrow" data-act="master-next" ${many ? "" : "disabled"} aria-label="${tHtml("Next agent")}">&#8250;</button>
+    ${panel}
+    <p class="sx-master-status">${escapeHtml(status)} · ${escapeHtml(kindText(agent.kind))} · ${escapeHtml(agent.platform)}${agent.model ? ` · ${escapeHtml(agent.model)}` : ""}</p>
+    <p class="sx-muted sx-master-hint">${many ? tHtml("Swipe the avatar to switch agent") : tHtml("Only one active agent")} · ${tHtml("Tap the avatar to choose a model")}</p>
+    <div class="sx-master-dots" aria-hidden="true">${enabled.map((m) => `<span class="${m.id === agent.id ? "is-active" : ""}"></span>`).join("")}</div>
+  </div>`;
+}
+
+/** Swipe kiri/kanan pada panggung avatar mengganti agent. Dipanggil hub sesudah render. */
+export function bindMasterStage(root: ParentNode): void {
+  const stage = root.querySelector<HTMLElement>("[data-master-stage]");
+  if (!stage || stage.dataset.bound === "1") return;
+  stage.dataset.bound = "1";
+  let startX = 0;
+  let startY = 0;
+  stage.addEventListener("pointerdown", (ev) => {
+    startX = ev.clientX;
+    startY = ev.clientY;
+  });
+  stage.addEventListener("pointerup", (ev) => {
+    const dir = swipeDirection(ev.clientX - startX, ev.clientY - startY);
+    if (!dir || !view) return;
+    swipeSuppressClickUntil = Date.now() + 350;
+    void switchAgent(dir).then(() => hooks?.render());
+  });
+}
+
+async function switchAgent(dir: 1 | -1): Promise<void> {
+  if (!view) return;
+  const lockedQuery = view.mode.type === "locked" ? view.mode.query : null;
+  const current = pickSelectedAgent(view.members, selectedAgentId, lockedQuery);
+  const curIdx = current ? view.members.indexOf(current) : -1;
+  const nextIdx = cycleAgentIndex(view.members, curIdx, dir);
+  const next = nextIdx >= 0 ? view.members[nextIdx] : undefined;
+  if (!next || next.id === current?.id) return;
+  saveSelectedAgent(next.id);
+  showModelPanel = false;
+  // Ganti agent = agent itu yang memakai komputer: kunci mode ke agent tersebut.
+  view = await invoke<MasterView>("sinaps_master_set_mode", { query: next.id });
 }
 
 export function masterPage(): string {
@@ -118,7 +228,7 @@ export function masterPage(): string {
     )
     .join("");
   const busy = sending || v.busy;
-  return `<section class="sx-card sx-master">
+  return `<section class="sx-card sx-master">${masterStage(v)}
     <div class="sx-row">
       <h3 class="sx-h">${tHtml("Master")}</h3>
       ${picker}
@@ -151,6 +261,33 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
     case "master-members":
       showMembers = !showMembers;
       return;
+    case "master-prev":
+      await switchAgent(-1);
+      return;
+    case "master-next":
+      await switchAgent(1);
+      return;
+    case "master-avatar":
+      if (Date.now() < swipeSuppressClickUntil) return;
+      showModelPanel = !showModelPanel;
+      return;
+    case "master-model-close":
+      showModelPanel = false;
+      return;
+    case "master-model-auto":
+      view = await invoke<MasterView>("sinaps_master_set_mode", { query: null });
+      showModelPanel = false;
+      return;
+    case "master-model-lock": {
+      if (!v) return;
+      const lockedQuery = v.mode.type === "locked" ? v.mode.query : null;
+      const agent = pickSelectedAgent(v.members, selectedAgentId, lockedQuery);
+      if (!agent) return;
+      saveSelectedAgent(agent.id);
+      view = await invoke<MasterView>("sinaps_master_set_mode", { query: agent.id });
+      showModelPanel = false;
+      return;
+    }
     case "master-up":
     case "master-down": {
       if (!v) return;

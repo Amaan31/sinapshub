@@ -61,7 +61,7 @@ import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
 import { initMuseApi, loadMuseApiStatus, museApiCardBody, onMuseApiAction } from "./museApi";
-import { initMaster, loadMaster, masterPage, onMasterAction, onMasterChange } from "./master";
+import { bindMasterStage, initMaster, loadMaster, masterPage, onMasterAction, onMasterChange } from "./master";
 import { confirmApprovalPin, ensureAdbUnlocked, promptPin, type AdbKeyStatus } from "./pinGate";
 import {
   RuangServerClient,
@@ -1227,6 +1227,7 @@ function render(): void {
   if (main) main.scrollTop = scroll;
   el.querySelector(".sx-nav-item.is-active")?.scrollIntoView({ block: "nearest" });
   hydrateAvatars(el);
+  bindMasterStage(el);
   afterRuangRender(el);
 }
 
@@ -5854,7 +5855,25 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   void loadMcpmStatus();
   initMuseApi({ setFlash, render });
   void loadMuseApiStatus();
-  void initMaster({ setFlash, render });
+  void initMaster({
+    setFlash,
+    render,
+    privacyMode: () => {
+      try { return localStorage.getItem("sinaps.companion.privacy") === "1"; } catch { return false; }
+    },
+    agentAvatar: (memberId) => {
+      if (!memberId.startsWith("muse:")) return null;
+      const uuid = memberId.slice("muse:".length);
+      const acc = accounts().find((a) => a.providerId === "muse" && a.uuid === uuid);
+      if (!acc) return null;
+      const override = avatarOverrideUrl(acc);
+      const url = override ?? acc.avatarUrl ?? "";
+      if (!url) return null;
+      const ov = getAvatarOverride(acc);
+      const video = override ? "" : (avatarVideos[`acc:${acc.providerId}:${acc.uuid}`] ?? "");
+      return { url, video, moving: Boolean(video || ov?.videoKey || ov?.motion) };
+    },
+  });
   void loadMaster();
   await listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
