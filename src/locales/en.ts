@@ -2786,4 +2786,13 @@ export const english = {
   "On Android the guard can only renew a session while the account is open in the app; background runs are limited by the system, so it does not run continuously.": "On Android the guard can only renew a session while the account is open in the app; background runs are limited by the system, so it does not run continuously.",
   "Session needs sign-in again": "Session needs sign-in again",
   "A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.": "A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.",
+  "Display mode": "Display mode",
+  "Ecosystem": "Ecosystem",
+  "WebView": "WebView",
+  "The original website inside the app, exactly like its own web version.": "The original website inside the app, exactly like its own web version.",
+  "Main chat and side chats, moving avatar, and its own workspace, skills, memory, and tools in the Sinaps Hub interface.": "Main chat and side chats, moving avatar, and its own workspace, skills, memory, and tools in the Sinaps Hub interface.",
+  "Works on this device itself: chat here, files and terminal in the device runtime, skills online or offline.": "Works on this device itself: chat here, files and terminal in the device runtime, skills online or offline.",
+  "Chat in the Sinaps Hub interface through its own API/CLI connection.": "Chat in the Sinaps Hub interface through its own API/CLI connection.",
+  "Chat in the Sinaps Hub interface through its own connection.": "Chat in the Sinaps Hub interface through its own connection.",
+  "Ecosystem mode is not available yet for this AI. It only has the original website for now.": "Ecosystem mode is not available yet for this AI. It only has the original website for now.",
 } as const;

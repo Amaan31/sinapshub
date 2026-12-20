@@ -2789,4 +2789,13 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "On Android the guard can only renew a session while the account is open in the app; background runs are limited by the system, so it does not run continuously.": "Di Android penjaga hanya bisa memperpanjang sesi saat akun terbuka di app; jalan di latar belakang dibatasi sistem, jadi tidak berjalan terus-menerus.",
   "Session needs sign-in again": "Sesi perlu login ulang",
   "A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.": "Sesi akun Muse sudah berakhir. Buka akunnya dan login lagi supaya penjaga cookie bisa menjaganya tetap hidup.",
+  "Display mode": "Mode tampilan",
+  "Ecosystem": "Ekosistem",
+  "WebView": "WebView",
+  "The original website inside the app, exactly like its own web version.": "Situs aslinya di dalam app, persis versi web-nya.",
+  "Main chat and side chats, moving avatar, and its own workspace, skills, memory, and tools in the Sinaps Hub interface.": "Obrolan utama dan side chat, avatar bergerak, serta workspace, skill, memori, dan tool-nya sendiri di tampilan Sinaps Hub.",
+  "Works on this device itself: chat here, files and terminal in the device runtime, skills online or offline.": "Kerja di perangkat ini sendiri: chat di sini, file dan terminal di runtime perangkat, skill online atau offline.",
+  "Chat in the Sinaps Hub interface through its own API/CLI connection.": "Chat di tampilan Sinaps Hub lewat sambungan API/CLI-nya sendiri.",
+  "Chat in the Sinaps Hub interface through its own connection.": "Chat di tampilan Sinaps Hub lewat sambungannya sendiri.",
+  "Ecosystem mode is not available yet for this AI. It only has the original website for now.": "Mode Ekosistem belum tersedia buat AI ini. Untuk sekarang hanya ada situs aslinya.",
 };

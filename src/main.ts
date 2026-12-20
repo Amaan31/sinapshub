@@ -100,6 +100,7 @@ import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
+import { ecosystemFor, parseViewModes, resolveViewMode, serializeViewModes, type AiViewMode } from "./sinaps/viewMode";
 import type {
   AccountKey,
   AccountRecord,
@@ -2560,6 +2561,9 @@ let mobileTab: MobileTab = "home";
 let companionPrivacy = (() => { try { return localStorage.getItem("sinaps.companion.privacy") === "1"; } catch { return false; } })();
 let companionFavorites = new Set<string>((() => { try { return JSON.parse(localStorage.getItem("sinaps.companion.favorites") || "[]"); } catch { return []; } })());
 let companionFilter: CompanionFilter = "all";
+// Dua mode tampilan per AI: WebView situs asli vs Ekosistem bawaan.
+// Pilihan terakhir diingat per AI.
+let aiViewModes: Record<string, AiViewMode> = (() => { try { return parseViewModes(localStorage.getItem("sinaps.aiViewMode")); } catch { return {}; } })();
 let companionProfileKey: string | null = null;
 let companionRecentKey: string | null = (() => { try { return localStorage.getItem("sinaps.companion.recent"); } catch { return null; } })();
 type MasterCard = { id: string; name: string };
@@ -9719,6 +9723,7 @@ type CompanionView = CompanionItem & {
   statusLabel: string;
   statusState: string;
   preview: string;
+  lightweightChat?: boolean;
 };
 
 function buildCompanions(state: ManagerSnapshot): CompanionView[] {
@@ -9742,6 +9747,7 @@ function buildCompanions(state: ManagerSnapshot): CompanionView[] {
       avatarUrl: resolveAccountAvatarUrl(acc),
       statusLabel: presence.label, statusState: presence.state,
       preview: last?.content?.trim() || t("Tap to see chats"),
+      lightweightChat: Boolean(acc.lightweightChat),
     });
   }
   for (const ext of state.externalAgents ?? []) {
@@ -9978,6 +9984,23 @@ function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): st
         </span>
         ${companionFavBtn(c)}
       </div>
+      ${(() => {
+        const eco = ecosystemFor(c);
+        const mode = resolveViewMode(c.key, aiViewModes, c);
+        const ecoDesc = eco.kind === "muse"
+          ? t("Main chat and side chats, moving avatar, and its own workspace, skills, memory, and tools in the Sinaps Hub interface.")
+          : eco.kind === "runtime"
+            ? t("Works on this device itself: chat here, files and terminal in the device runtime, skills online or offline.")
+            : eco.kind === "api" || eco.kind === "cli"
+              ? t("Chat in the Sinaps Hub interface through its own API/CLI connection.")
+              : t("Chat in the Sinaps Hub interface through its own connection.");
+        return `<div class="cmp-section-head"><span>${tHtml("Display mode")}</span></div>
+      <div class="cmp-view-seg" role="tablist" aria-label="${tHtml("Display mode")}">
+        <button class="cmp-view-opt ${mode === "webview" ? "active" : ""}" data-cmp-view-mode="webview" type="button" role="tab" aria-selected="${mode === "webview"}">${tHtml("WebView")}</button>
+        <button class="cmp-view-opt ${mode === "ecosystem" ? "active" : ""}" data-cmp-view-mode="ecosystem" type="button" role="tab" aria-selected="${mode === "ecosystem"}" ${eco.available ? "" : "disabled"}>${tHtml("Ecosystem")}</button>
+      </div>
+      <p class="cmp-view-desc">${mode === "ecosystem" && eco.available ? escapeHtml(ecoDesc) : eco.available ? tHtml("The original website inside the app, exactly like its own web version.") : tHtml(eco.reason)}</p>`;
+      })()}
       ${threads}
       ${renderCompanionGroups(state)}
     </div></div>`;
@@ -13862,6 +13885,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     mobileTab = "ai";
     render();
   });
+  document.querySelectorAll<HTMLElement>("[data-cmp-view-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!companionProfileKey) return;
+      const mode = btn.dataset.cmpViewMode as AiViewMode;
+      aiViewModes = { ...aiViewModes, [companionProfileKey]: mode };
+      try { localStorage.setItem("sinaps.aiViewMode", serializeViewModes(aiViewModes)); } catch {}
+      rerenderPreservingScroll();
+    });
+  });
   document.querySelectorAll<HTMLElement>("[data-cmp-thread]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const c = buildCompanions(state).find((i) => i.key === companionProfileKey);
@@ -13875,6 +13907,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       companionRecentKey = c.key;
       try { localStorage.setItem("sinaps.companion.recent", companionRecentKey); } catch {}
+      // Mode tampilan: WebView = situs asli (lightweight mati),
+      // Ekosistem = UI Sinaps Hub lewat jalur native/API (lightweight nyala).
+      if (!c.extId && ["muse", "hark", "dot"].includes(c.providerId)) {
+        const wantLightweight = resolveViewMode(c.key, aiViewModes, c) === "ecosystem";
+        if (Boolean(c.lightweightChat) !== wantLightweight) {
+          const okMode = await callCommand("set_account_lightweight_chat", {
+            providerId: c.providerId, uuid: c.uuid, enabled: wantLightweight,
+          }, null);
+          if (!okMode) return;
+        }
+      }
       if (c.extId) {
         const ext = (state.externalAgents ?? []).find((e) => e.id === c.extId);
         if (ext) await openExternalDirectSession(ext);
