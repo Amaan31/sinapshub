@@ -125,6 +125,8 @@ test("splash tangan+otak bergerak terpisah, banner opsional ringkas", () => {
   assert.match(index, /sx-hand-bottom/, "tangan bawah elemen sendiri");
   assert.match(index, /sx-brain/, "otak elemen sendiri");
   assert.match(index, /900ms|1000ms|1s/, "durasi splash terasa");
-  assert.doesNotMatch(hub, /to enable this optional feature/, "kalimat fitur opsional ini dibuang");
-  assert.match(hub, /Memory server \(optional\): add your own server URL/, "banner ringkas label opsional");
+  assert.doesNotMatch(hub, /to enable this optional feature|Memory server \(optional\): add/, "kalimat lama dibuang");
+  assert.match(hub, /Add your own memory server URL to enable this feature \(optional\)/, "banner fitur ini (opsional)");
+  const idLocale = readFileSync(new URL("../../src/locales/id.ts", import.meta.url), "utf8");
+  assert.match(idLocale, /Tambahkan URL server memorimu sendiri untuk mengaktifkan fitur ini \(opsional\)/, "banner id persis koreksi Amaan");
 });

@@ -2743,7 +2743,7 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Memory server removed": "Server Memori dihapus",
   "Remove": "Hapus",
   "Not set up yet — add your own server": "Belum diatur — tambahkan servermu sendiri",
-  "Add your own memory server URL to enable this optional feature": "Tambahkan URL server memorimu sendiri untuk mengaktifkan fitur opsional ini",
+  "Add your own memory server URL to enable this feature (optional)": "Tambahkan URL server memorimu sendiri untuk mengaktifkan fitur ini (opsional)",
   "Optional: connect your own memory/library server. Nothing is built in; fill in your own server URL to use it. Agents can search it with your AI key (saved in the vault) and send results to the account you pick.": "Opsional: sambungkan server memori/pustaka milikmu sendiri. Tidak ada yang tertanam; isi URL servermu sendiri untuk memakainya. Agen bisa mencarinya pakai kunci AI kamu (disimpan di brankas) dan mengirim hasil ke akun pilihanmu.",
   "Save the Tailscale address of the phone server or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.": "Simpan alamat Tailscale server HP atau laptop (100.x.y.z:port atau nama.ts.net). Pengecekan hanya jalan kalau HP ini tersambung ke Tailscale.",
   "Name, e.g. Phone server": "Nama, mis. Server HP",
@@ -2783,5 +2783,4 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Install on this device first": "Harus install dulu di perangkat ini",
   "your own agent": "agent sendiri",
   "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.": "Tambah {0}? Agent ini harus diinstall dulu di perangkat ini sebelum bisa dipakai. App akan mengunduh dan menyiapkannya; sesudah terpasang, ia muncul sebagai AI di Rumah dan Obrolan dan bisa jadi anggota Master dan grup.",
-  "Memory server (optional): add your own server URL": "Server Memori (opsional): isi URL servermu sendiri",
 };

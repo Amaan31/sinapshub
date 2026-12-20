@@ -5895,7 +5895,7 @@ export function openAgentInstall(): void {
 export function openMemoryServer(): void {
   if (!memoryServerUrl()) {
     openHub("devices");
-    setFlash(t("Memory server (optional): add your own server URL"));
+    setFlash(t("Add your own memory server URL to enable this feature (optional)"));
     return;
   }
   void openRumah().catch((e) => {

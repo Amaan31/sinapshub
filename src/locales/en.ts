@@ -2739,7 +2739,7 @@ export const english = {
   "Enter a valid https URL": "Enter a valid https URL",
   "Memory server removed": "Memory server removed",
   "Not set up yet — add your own server": "Not set up yet — add your own server",
-  "Add your own memory server URL to enable this optional feature": "Add your own memory server URL to enable this optional feature",
+  "Add your own memory server URL to enable this feature (optional)": "Add your own memory server URL to enable this feature (optional)",
   "Optional: connect your own memory/library server. Nothing is built in; fill in your own server URL to use it. Agents can search it with your AI key (saved in the vault) and send results to the account you pick.": "Optional: connect your own memory/library server. Nothing is built in; fill in your own server URL to use it. Agents can search it with your AI key (saved in the vault) and send results to the account you pick.",
   "Save the Tailscale address of the phone server or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.": "Save the Tailscale address of the phone server or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.",
   "Name, e.g. Phone server": "Name, e.g. Phone server",
@@ -2780,5 +2780,4 @@ export const english = {
   "your own agent": "your own agent",
   "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.": "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.",
   "Verifying": "Verifying",
-  "Memory server (optional): add your own server URL": "Memory server (optional): add your own server URL",
 } as const;
