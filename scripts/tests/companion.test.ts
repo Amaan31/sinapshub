@@ -11,6 +11,7 @@ import {
 } from "../../src/sinaps/companion.ts";
 
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
+const hub = readFileSync(new URL("../../src/sinaps/hub.ts", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../src/sinaps/sinaps-ui.css", import.meta.url), "utf8");
 
 const items = [
@@ -110,10 +111,20 @@ test("motion reel whys.ux: ease-out, stagger 50ms, press scale .96, durasi 200-3
 test("splash logo bergerak: cream, ease-out singkat, lepas saat render pertama", () => {
   const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
   assert.match(index, /id="sx-splash"/);
-  assert.match(index, /\/logos\/app-logo\.svg/);
+  assert.match(index, /<svg/, "logo digambar vektor, bukan raster sekelebat");
   assert.match(index, /#F4ECDF/i);
   assert.match(index, /cubic-bezier\(0\.22,1,0\.36,1\)/);
-  assert.match(index, /280ms/);
+  assert.match(index, /900ms/);
   assert.doesNotMatch(index, /linear|glow|linear-gradient/);
   assert.match(main, /sx-splash/);
+});
+
+test("splash tangan+otak bergerak terpisah, banner opsional ringkas", () => {
+  const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
+  assert.match(index, /sx-hand-top/, "tangan atas elemen sendiri");
+  assert.match(index, /sx-hand-bottom/, "tangan bawah elemen sendiri");
+  assert.match(index, /sx-brain/, "otak elemen sendiri");
+  assert.match(index, /900ms|1000ms|1s/, "durasi splash terasa");
+  assert.doesNotMatch(hub, /to enable this optional feature/, "kalimat fitur opsional ini dibuang");
+  assert.match(hub, /Memory server \(optional\): add your own server URL/, "banner ringkas label opsional");
 });

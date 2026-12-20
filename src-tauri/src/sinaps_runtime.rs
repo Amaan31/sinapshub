@@ -18,10 +18,30 @@ const OPENCODE_URL: &str =
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct InstallProgress {
+  pub stage: String,
+  pub detail: String,
+  pub percent: Option<u8>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeStatus {
   pub ready: bool,
   pub agents: Vec<String>,
   pub proot_found: bool,
+  pub progress: Option<InstallProgress>,
+}
+
+static PROGRESS: std::sync::Mutex<Option<InstallProgress>> = std::sync::Mutex::new(None);
+
+pub fn set_progress(stage: &str, detail: &str, percent: Option<u8>) {
+  if let Ok(mut g) = PROGRESS.lock() {
+    *g = Some(InstallProgress { stage: stage.into(), detail: detail.into(), percent });
+  }
+}
+fn current_progress() -> Option<InstallProgress> {
+  PROGRESS.lock().ok().and_then(|g| g.clone())
 }
 
 fn rootfs(data_dir: &Path) -> PathBuf {
@@ -68,19 +88,32 @@ pub fn status(data_dir: &Path) -> RuntimeStatus {
     }
   }
   agents.sort();
-  RuntimeStatus { ready, agents, proot_found: proot_paths().is_some() }
+  RuntimeStatus { ready, agents, proot_found: proot_paths().is_some(), progress: current_progress() }
 }
 
 async fn download(url: &str) -> Result<Vec<u8>, String> {
+  download_stage(url, "download-agent", "").await
+}
+
+async fn download_stage(url: &str, stage: &str, label: &str) -> Result<Vec<u8>, String> {
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(600))
     .build()
     .map_err(|e| format!("RUNTIME_HTTP: {e}"))?;
-  let resp = client.get(url).send().await.map_err(|e| format!("RUNTIME_DOWNLOAD: {e}"))?;
+  let mut resp = client.get(url).send().await.map_err(|e| format!("RUNTIME_DOWNLOAD: {e}"))?;
   if !resp.status().is_success() {
     return Err(format!("RUNTIME_DOWNLOAD: HTTP {}", resp.status()));
   }
-  resp.bytes().await.map(|b| b.to_vec()).map_err(|e| format!("RUNTIME_DOWNLOAD: {e}"))
+  let total = resp.content_length();
+  let mut buf: Vec<u8> = Vec::new();
+  while let Some(chunk) = resp.chunk().await.map_err(|e| format!("RUNTIME_DOWNLOAD: {e}"))? {
+    buf.extend_from_slice(&chunk);
+    if let Some(t) = total.filter(|t| *t > 0) {
+      let pct = ((buf.len() as u64 * 100) / t).min(100) as u8;
+      set_progress(stage, &format!("{label} {} / {} MB", buf.len() / 1_048_576, t / 1_048_576), Some(pct));
+    }
+  }
+  Ok(buf)
 }
 
 fn extract_tar_gz(bytes: &[u8], dest: &Path) -> Result<(), String> {
@@ -97,12 +130,14 @@ pub async fn ensure_rootfs(data_dir: &Path, log: &mut Vec<String>) -> Result<(),
     return Ok(());
   }
   log.push(format!("Mengunduh Alpine {ALPINE_VERSION} (sekitar 4 MB)…"));
-  let bytes = download(ALPINE_URL).await?;
+  set_progress("download-alpine", "Alpine Linux", Some(0));
+  let bytes = download_stage(ALPINE_URL, "download-alpine", "Alpine").await?;
   let hash = format!("{:x}", Sha256::digest(&bytes));
   if hash != ALPINE_SHA256 {
     return Err("RUNTIME_HASH: unduhan Alpine tidak cocok hash resmi, dibatalkan".into());
   }
   log.push("Hash cocok, mengekstrak lingkungan Linux…".into());
+  set_progress("extract", "Lingkungan Linux", None);
   let dest = rootfs(data_dir);
   let tmp = data_dir.join("runtime/alpine.tmp");
   let _ = std::fs::remove_dir_all(&tmp);
@@ -178,17 +213,41 @@ fn safe_id(id: &str) -> Result<String, String> {
 
 /// Pasang agent katalog (opencode) atau binary sendiri (npm:/pip:/apk:/URL https).
 pub async fn install_agent(data_dir: &Path, id: &str, spec: &str) -> Result<String, String> {
+  let result = install_agent_inner(data_dir, id, spec).await;
+  match &result {
+    Ok(_) => set_progress("done", id, Some(100)),
+    Err(e) => set_progress("error", e, None),
+  }
+  result
+}
+
+async fn install_agent_inner(data_dir: &Path, id: &str, spec: &str) -> Result<String, String> {
   let id = safe_id(id)?;
+  // Katalog: Claude Code dan Codex dipasang lewat npm di runtime.
+  let spec_owned;
+  let spec = if spec.is_empty() && id == "claude-code" {
+    spec_owned = "npm:@anthropic-ai/claude-code".to_string();
+    &spec_owned
+  } else if spec.is_empty() && id == "codex" {
+    spec_owned = "npm:@openai/codex".to_string();
+    &spec_owned
+  } else {
+    spec
+  };
   let mut log = Vec::new();
   ensure_rootfs(data_dir, &mut log).await?;
   std::fs::create_dir_all(agents_dir(data_dir)).map_err(|e| format!("RUNTIME_DIR: {e}"))?;
   if id == "opencode" && spec.is_empty() {
     log.push("Memasang dependensi dan OpenCode 1.19.6…".into());
+    set_progress("deps", "libstdc++ ripgrep git", None);
     run_shell(data_dir, "apk add --no-cache libstdc++ libgcc ripgrep git curl tar >/dev/null && echo deps-ok", 300).await?;
-    let bytes = download(OPENCODE_URL).await?;
+    set_progress("download-agent", "OpenCode 1.19.6", Some(0));
+    let bytes = download_stage(OPENCODE_URL, "download-agent", "OpenCode").await?;
+    set_progress("extract", "OpenCode", None);
     let dest = rootfs(data_dir).join("root/.sinaps-agents/opencode-pkg");
     let _ = std::fs::remove_dir_all(&dest);
     extract_tar_gz(&bytes, &dest)?;
+    set_progress("verify", "OpenCode --version", None);
     run_shell(
       data_dir,
       "f=$(find /root/.sinaps-agents/opencode-pkg -type f -name opencode | head -1); \
@@ -199,13 +258,32 @@ pub async fn install_agent(data_dir: &Path, id: &str, spec: &str) -> Result<Stri
     .await
     .map(|v| format!("{}\nOpenCode terpasang: {}", log.join("\n"), v.trim()))
   } else if let Some(pkg) = spec.strip_prefix("npm:") {
-    run_shell(data_dir, &format!("apk add --no-cache nodejs npm >/dev/null; npm i -g --prefix /root/.sinaps-npm {pkg} && ln -sf /root/.sinaps-npm/bin/* /root/.sinaps-agents/ && echo npm-ok"), 600).await
+    set_progress("deps", "Node.js + npm", None);
+    run_shell(data_dir, "apk add --no-cache nodejs npm >/dev/null && echo node-ok", 300).await?;
+    set_progress("download-agent", pkg, None);
+    let out = run_shell(data_dir, &format!("npm i -g --prefix /root/.sinaps-npm {pkg} && ln -sf /root/.sinaps-npm/bin/* /root/.sinaps-agents/ && echo npm-ok"), 600).await?;
+    set_progress("verify", &id, None);
+    // Penanda terpasang untuk katalog (bin npm bisa beda nama dari id).
+    let _ = std::fs::write(agents_dir(data_dir).join(&id), b"npm\n");
+    Ok(out)
   } else if let Some(pkg) = spec.strip_prefix("pip:") {
-    run_shell(data_dir, &format!("apk add --no-cache python3 py3-pip >/dev/null; pip install --break-system-packages {pkg} && echo pip-ok"), 600).await
+    set_progress("deps", "Python + pip", None);
+    run_shell(data_dir, "apk add --no-cache python3 py3-pip >/dev/null && echo py-ok", 300).await?;
+    set_progress("download-agent", pkg, None);
+    let out = run_shell(data_dir, &format!("pip install --break-system-packages {pkg} && echo pip-ok"), 600).await?;
+    set_progress("verify", &id, None);
+    let _ = std::fs::write(agents_dir(data_dir).join(&id), b"pip\n");
+    Ok(out)
   } else if let Some(pkg) = spec.strip_prefix("apk:") {
-    run_shell(data_dir, &format!("apk add --no-cache {pkg} && echo apk-ok"), 300).await
+    set_progress("download-agent", pkg, None);
+    let out = run_shell(data_dir, &format!("apk add --no-cache {pkg} && echo apk-ok"), 300).await?;
+    set_progress("verify", &id, None);
+    let _ = std::fs::write(agents_dir(data_dir).join(&id), b"apk\n");
+    Ok(out)
   } else if spec.starts_with("https://") {
-    let bytes = download(spec).await?;
+    set_progress("download-agent", &id, Some(0));
+    let bytes = download_stage(spec, "download-agent", &id).await?;
+    set_progress("verify", &id, None);
     let dest = agents_dir(data_dir).join(&id);
     std::fs::write(&dest, &bytes).map_err(|e| format!("RUNTIME_WRITE: {e}"))?;
     #[cfg(unix)]
@@ -225,6 +303,8 @@ pub async fn run_agent(data_dir: &Path, id: &str, prompt: &str) -> Result<String
   let prompt = prompt.replace('\'', "'\\''");
   if id == "opencode" {
     run_shell(data_dir, &format!("opencode run '{prompt}'"), 180).await
+  } else if id == "claude-code" {
+    run_shell(data_dir, &format!("claude -p '{prompt}'"), 180).await
   } else {
     run_shell(data_dir, &format!("{id} '{prompt}'"), 180).await
   }

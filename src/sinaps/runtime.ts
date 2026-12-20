@@ -19,7 +19,35 @@ export const AGENT_CATALOG: CatalogAgent[] = [
     install: "opencode",
     run: "opencode",
   },
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    hint: "Agent coding Anthropic (npm)",
+    install: "claude-code",
+    run: "claude-code",
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    hint: "Agent coding OpenAI (npm)",
+    install: "codex",
+    run: "codex",
+  },
 ];
+
+export const INSTALL_STAGES = ["download-alpine", "extract", "deps", "download-agent", "verify", "done"] as const;
+export function stageLabel(stage: string, t: Translate): string {
+  switch (stage) {
+    case "download-alpine": return t("Downloading Linux environment");
+    case "extract": return t("Extracting");
+    case "deps": return t("Installing dependencies");
+    case "download-agent": return t("Downloading agent");
+    case "verify": return t("Verifying");
+    case "done": return t("Installed");
+    case "error": return t("Install failed");
+    default: return t("Installing");
+  }
+}
 
 export interface CustomAgentPlan {
   name: string;
@@ -46,6 +74,9 @@ export interface RuntimeState {
   agents: string[];
   status: string;
   busy: boolean;
+  stage?: string;
+  percent?: number | null;
+  detail?: string;
 }
 
 export function runtimeCardHtml(o: RuntimeState, tHtml: Translate = (s) => s): string {
@@ -76,5 +107,11 @@ export function runtimeCardHtml(o: RuntimeState, tHtml: Translate = (s) => s): s
         <button class="sx-btn" data-act="runtime-custom-add" ${o.busy ? "disabled" : ""}>${tHtml("Install")}</button>
       </div>
     </div>
+    ${o.busy || o.stage === "error" || o.stage === "done" ? `<div class="sx-dev" role="status" aria-live="polite">
+      <div class="sx-note-t">${escapeHtml(stageLabel(o.stage ?? "", tHtml))}${o.percent != null && o.busy ? ` · ${o.percent}%` : ""}</div>
+      ${o.detail ? `<p class="sx-muted">${escapeHtml(o.detail)}</p>` : ""}
+      ${o.busy ? `<div class="sx-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${o.percent != null ? `aria-valuenow="${o.percent}"` : ""}><i style="width:${o.percent != null ? o.percent : 40}%" class="${o.percent != null ? "" : "indeterminate"}"></i></div>
+      <p class="sx-muted">${INSTALL_STAGES.slice(0, -1).map((st) => `${INSTALL_STAGES.indexOf(st as never) < INSTALL_STAGES.indexOf((o.stage ?? "") as never) ? "✓" : INSTALL_STAGES.indexOf(st as never) === INSTALL_STAGES.indexOf((o.stage ?? "") as never) ? "●" : "○"} ${escapeHtml(stageLabel(st, tHtml))}`).join(" · ")}</p>` : ""}
+    </div>` : ""}
     ${o.status ? `<div class="sx-pre">${escapeHtml(o.status)}</div>` : ""}`;
 }

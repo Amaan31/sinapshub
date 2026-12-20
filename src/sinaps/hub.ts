@@ -57,7 +57,7 @@ import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
 import { relayAddress, relaySetupProblem, validRelayId } from "./relay";
 import { isLegacyMemorySite, memoryServerUrl, recallUrl, setMemoryServerUrl } from "./memoryServer";
-import { customAgentPlan, runtimeCardHtml, type RuntimeState } from "./runtime";
+import { AGENT_CATALOG, customAgentPlan, runtimeCardHtml, type RuntimeState } from "./runtime";
 import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
@@ -3452,6 +3452,38 @@ async function guard(label: string, fn: () => Promise<void>): Promise<void> {
   }
 }
 
+
+// Pasang agent runtime dengan progres tahap nyata (poll status backend),
+// lalu daftarkan sebagai AI external agar muncul di Rumah/Obrolan/Master.
+async function installRuntimeAgent(id: string, spec: string, name: string): Promise<void> {
+  runtimeState = { ...runtimeState, busy: true, status: "", stage: "download-alpine", percent: null, detail: name };
+  render();
+  const poll = window.setInterval(() => {
+    void invoke<{ ready: boolean; agents: string[]; progress?: { stage: string; detail: string; percent: number | null } | null }>("sinaps_runtime_status")
+      .then((st) => {
+        if (st.progress) runtimeState = { ...runtimeState, ready: st.ready, agents: st.agents, stage: st.progress.stage, detail: st.progress.detail, percent: st.progress.percent };
+        render();
+      })
+      .catch(() => undefined);
+  }, 800);
+  try {
+    const log = await invoke<string>("sinaps_runtime_install", { id, spec });
+    const st = await invoke<{ ready: boolean; agents: string[] }>("sinaps_runtime_status");
+    // Agent jangan dipisah dari AI lain: sesudah terpasang ia AI external CLI.
+    await invoke("upsert_external_agent", {
+      id: `runtime-${id}`, kind: "local_cli", name, baseUrl: "", apiKey: "", model: "",
+      command: id, args: [], workdir: null, providerPreset: null,
+      supportsVision: false, enableComputerUse: false, enableMachineTools: false, cliMachineRef: null,
+    }).catch(() => undefined);
+    runtimeState = { ready: st.ready, agents: st.agents, status: log, busy: false, stage: "done", percent: 100, detail: name };
+  } catch (e) {
+    runtimeState = { ...runtimeState, busy: false, stage: "error", percent: null, detail: errText(e), status: errText(e) };
+  } finally {
+    window.clearInterval(poll);
+    render();
+  }
+}
+
 async function onClick(ev: Event): Promise<void> {
   const target = ev.target as HTMLElement;
   const pageBtn = target.closest<HTMLElement>("[data-page]");
@@ -3747,29 +3779,14 @@ async function onClick(ev: Event): Promise<void> {
       });
       return;
     case "runtime-install": {
-      runtimeState = { ...runtimeState, busy: true, status: t("Installing… the app handles the download and setup.") };
-      render();
-      await guard("runtime", async () => {
-        const log = await invoke<string>("sinaps_runtime_install", { id, spec: "" });
-        const st = await invoke<{ ready: boolean; agents: string[] }>("sinaps_runtime_status");
-        runtimeState = { ready: st.ready, agents: st.agents, status: log, busy: false };
-      });
-      runtimeState = { ...runtimeState, busy: false };
-      render();
+      const agent = AGENT_CATALOG.find((a) => a.id === id);
+      await installRuntimeAgent(id, "", agent?.name ?? id);
       return;
     }
     case "runtime-custom-add": {
       const plan = customAgentPlan(val("runtime-custom-name"), val("runtime-custom-spec"));
       if (!plan) { setFlash(t("Fill in a name plus npm:package, pip:package, apk:package, or an https link")); return; }
-      runtimeState = { ...runtimeState, busy: true, status: t("Installing… the app handles the download and setup.") };
-      render();
-      await guard("runtime", async () => {
-        const log = await invoke<string>("sinaps_runtime_install", { id: plan.name, spec: `${plan.kind === "url" ? "" : plan.kind + ":"}${plan.spec}` });
-        const st = await invoke<{ ready: boolean; agents: string[] }>("sinaps_runtime_status");
-        runtimeState = { ready: st.ready, agents: st.agents, status: log, busy: false };
-      });
-      runtimeState = { ...runtimeState, busy: false };
-      render();
+      await installRuntimeAgent(plan.name.toLowerCase().replace(/[^a-z0-9-_]+/g, "-"), `${plan.kind === "url" ? "" : plan.kind + ":"}${plan.spec}`, plan.name);
       return;
     }
     case "runtime-run": {
@@ -5871,10 +5888,14 @@ export function close(): void {
   if (snap) snapshotSink?.(snap);
 }
 
+export function openAgentInstall(): void {
+  openHub("devices");
+}
+
 export function openMemoryServer(): void {
   if (!memoryServerUrl()) {
     openHub("devices");
-    setFlash(t("Add your own memory server URL to enable this optional feature"));
+    setFlash(t("Memory server (optional): add your own server URL"));
     return;
   }
   void openRumah().catch((e) => {

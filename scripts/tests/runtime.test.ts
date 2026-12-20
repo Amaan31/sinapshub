@@ -15,3 +15,21 @@ const syncScript = readFileSync(new URL("../sync-android-resources.mjs", import.
 assert.ok(syncScript.includes('extractNativeLibs="true"'), "proot harus terekstrak ke nativeLibraryDir");
 assert.ok(syncScript.includes("useLegacyPackaging = true"), "DSL harus selaras manifest agar AGP tidak menolak splits");
 console.log("runtime ok");
+
+// Progres pasang: tahap nyata tampil, tombol mati selama pasang, galat jelas.
+const busyHtml = runtimeCardHtml({ ready: false, agents: [], status: "", busy: true, stage: "download-agent", percent: 42, detail: "OpenCode 1.19.6" });
+assert.ok(busyHtml.includes("42%"), "persen unduhan tampil");
+assert.ok(busyHtml.includes("sx-progress"), "bar progres hidup tampil");
+assert.ok(busyHtml.includes("disabled"), "tombol nonaktif selama pasang");
+const errHtml = runtimeCardHtml({ ready: true, agents: [], status: "", busy: false, stage: "error", detail: "RUNTIME_DOWNLOAD: HTTP 503" });
+assert.ok(errHtml.includes("RUNTIME_DOWNLOAD"), "galat tampil jelas");
+const rust = readFileSync(new URL("../../src-tauri/src/sinaps_runtime.rs", import.meta.url), "utf8");
+for (const s of ["download-alpine", "extract", "deps", "download-agent", "verify", "done", "error"]) assert.ok(rust.includes(`"${s}"`), `tahap backend ${s}`);
+assert.ok(rust.includes("progress"), "status backend membawa progres untuk dipoll");
+assert.ok(AGENT_CATALOG.some((a) => a.id === "claude-code"), "Claude Code di katalog");
+assert.ok(AGENT_CATALOG.some((a) => a.id === "codex"), "Codex di katalog");
+const mainSrc = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
+assert.ok(mainSrc.includes('data-quick-agent'), "agent muncul di menu tambah");
+assert.ok(mainSrc.includes("Install on this device first"), "pemberitahuan install dulu");
+const hubSrc = readFileSync(new URL("../../src/sinaps/hub.ts", import.meta.url), "utf8");
+assert.ok(hubSrc.includes("upsert_external_agent"), "agent terpasang jadi AI external (Rumah/Obrolan/Master)");

@@ -94,7 +94,8 @@ function localizeAccountAlias(alias: string | null | undefined): string {
 }
 import "./styles.css";
 import "./sinaps/sinaps-ui.css";
-import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openMemoryServer, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openMemoryServer, openAgentInstall, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import { AGENT_CATALOG } from "./sinaps/runtime";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
@@ -9700,6 +9701,8 @@ function renderMobileQuickMenu(state: ManagerSnapshot): string {
             `<button class="mobile-quick-item" data-quick-add-provider="${escapeHtml(p.id)}" type="button">${renderProviderLogo(p, "mobile-quick-logo")}<span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderName(p)))}</span></button>`
         )
         .join("")}
+      ${AGENT_CATALOG.map((a) => `<button class="mobile-quick-item" data-quick-agent="${escapeHtml(a.id)}" type="button">${ICON_BRAIN}<span>${tHtml("Add {0} agent", escapeHtml(a.name))}<small>${tHtml("Install on this device first")}</small></span></button>`).join("")}
+      <button class="mobile-quick-item" data-quick-agent="custom" type="button">${ICON_USER_PLUS}<span>${tHtml("Add your own agent")}<small>${tHtml("Install on this device first")}</small></span></button>
       <button class="mobile-quick-item" data-quick-action="external" type="button">${ICON_USER_PLUS}<span>${tHtml("API / CLI 成员")}</span></button>
       <button class="mobile-quick-item" data-quick-action="sync" type="button">${ICON_SYNC}<span>${tHtml("多端加密同步")}</span></button>
     </div>
@@ -13006,9 +13009,15 @@ function render(): void {
   const root = document.querySelector<HTMLElement>("#app");
   if (!root || !snapshot) return;
   const splash = document.getElementById("sx-splash");
-  if (splash && !splash.classList.contains("done")) {
-    splash.classList.add("done");
-    window.setTimeout(() => splash.remove(), 240);
+  if (splash && !splash.classList.contains("done") && !splash.dataset.releasing) {
+    // Tangan+otak bergerak 900ms: jangan lepas sekelebat, tapi jangan tahan app.
+    splash.dataset.releasing = "1";
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const wait = reduced ? 0 : Math.max(0, 1000 - performance.now());
+    window.setTimeout(() => {
+      splash.classList.add("done");
+      window.setTimeout(() => splash.remove(), 240);
+    }, wait);
   }
   const sameModal = modal.kind !== "none" && modal.kind === lastRenderedModalKind;
   saveScrollPosition(sameModal);
@@ -13908,6 +13917,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       mobileQuickMenuOpen = false;
       if (!targetPid) return;
       await openAddModalForProvider(targetPid);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-quick-agent]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      mobileQuickMenuOpen = false;
+      const agent = AGENT_CATALOG.find((a) => a.id === btn.dataset.quickAgent);
+      const label = agent?.name ?? t("your own agent");
+      if (window.confirm(t("Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.", label))) {
+        openAgentInstall();
+      }
+      render();
     });
   });
 
