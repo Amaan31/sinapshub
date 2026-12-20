@@ -48,17 +48,48 @@ pub struct AccountEntry {
   /// Keepalive per akun; bawaan nyala, bisa dimatikan di kartu akun.
   #[serde(default = "yes")]
   pub keepalive: bool,
+  /// Jadwal perpanjangan berikutnya (detik Unix).
+  #[serde(default)]
+  pub next_due_s: Option<i64>,
+  /// Metadata kedaluwarsa cookie (detik Unix) bila tersedia; tidak pernah berisi nilai cookie.
+  #[serde(default)]
+  pub short_expires_s: Option<i64>,
+  #[serde(default)]
+  pub main_expires_s: Option<i64>,
+  #[serde(default)]
+  pub extension_expires_s: Option<i64>,
+}
+
+/// Jadwal perpanjangan berikutnya: cookie pendek 48 jam sebelum sisa 36 jam,
+/// utama 30 hari saat sisa <15 hari, perpanjangan 90 hari saat sisa <30 hari;
+/// tanpa metadata interval aman 6 jam sesudah perpanjangan terakhir.
+pub fn next_due_s(e: &AccountEntry, now_s: i64) -> i64 {
+  let mut c: Vec<i64> = Vec::new();
+  if let Some(x) = e.short_expires_s { c.push(x - 36 * 3600); }
+  if let Some(x) = e.main_expires_s { c.push(x - 15 * 86400); }
+  if let Some(x) = e.extension_expires_s { c.push(x - 30 * 86400); }
+  if c.is_empty() {
+    return e.last_keepalive_s.map(|l| l + 6 * 3600).unwrap_or(now_s);
+  }
+  (*c.iter().min().unwrap()).max(now_s)
 }
 
 fn yes() -> bool {
   true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
   #[serde(default)]
   pub accounts: HashMap<String, AccountEntry>,
+  /// Sakelar global penjaga cookie; bawaan nyala.
+  #[serde(default = "yes")]
+  pub guard_enabled: bool,
+}
+
+impl Default for Store {
+  fn default() -> Self { Store { accounts: HashMap::new(), guard_enabled: true } }
 }
 
 pub fn account_ref(provider_id: &str, uuid: &str) -> String {
@@ -85,17 +116,30 @@ impl Store {
       "loggedOut" | "denied" | "noWorkspace" | "error" => e.last_ok = Some(false),
       _ => {}
     }
+    let now_s = st.checked_at_ms / 1000;
     e.last = Some(st);
+    e.next_due_s = Some(next_due_s(e, now_s));
   }
 
   /// Akun yang perlu diperpanjang sekarang (keepalive nyala + aturan `keepalive_needed`).
   pub fn due(&self, keys: &[String], now_s: i64) -> Vec<String> {
+    if !self.guard_enabled {
+      return Vec::new();
+    }
     keys
       .iter()
       .filter(|k| {
         let e = self.accounts.get(*k);
         let on = e.map(|e| e.keepalive).unwrap_or(true);
-        on && policy::keepalive_needed(false, e.and_then(|e| e.last_keepalive_s), None, e.and_then(|e| e.last_ok), now_s)
+        if !on {
+          return false;
+        }
+        match e {
+          Some(e) if e.short_expires_s.is_some() || e.main_expires_s.is_some() || e.extension_expires_s.is_some() => {
+            next_due_s(e, now_s) <= now_s
+          }
+          _ => policy::keepalive_needed(false, e.and_then(|e| e.last_keepalive_s), None, e.and_then(|e| e.last_ok), now_s),
+        }
       })
       .cloned()
       .collect()

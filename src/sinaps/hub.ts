@@ -58,7 +58,7 @@ import { adbErrorText, openAdbControl } from "./adbControl";
 import { relayAddress, relaySetupProblem, validRelayId } from "./relay";
 import { isLegacyMemorySite, memoryServerUrl, recallUrl, setMemoryServerUrl } from "./memoryServer";
 import { AGENT_CATALOG, customAgentPlan, runtimeCardHtml, type RuntimeState } from "./runtime";
-import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
+import { cookieGuardHtml, sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
@@ -1380,7 +1380,7 @@ function avatarHtml(a: AccountRecord): string {
 function pageAccounts(): string {
   const list = accounts();
   if (list.length === 0) return `<div class="sx-empty">${tHtml("No accounts yet. Add accounts in Contacts.")}</div>`;
-  return `<div class="sx-grid">${list
+  return `${cookieGuardHtml(sessionStore.guardEnabled !== false, t)}<div class="sx-grid">${list
     .map((a) => {
       const m = meta(a);
       const key = escapeHtml(k(a));
@@ -5193,6 +5193,15 @@ async function onChange(ev: Event): Promise<void> {
     await setDesktopMode(acc.providerId, acc.uuid, mode).catch((e) => setFlash(errText(e)));
     return;
   }
+  if (el.dataset.cookieGuardGlobal !== undefined) {
+    try {
+      sessionStore = await invoke<SessionStore>("sinaps_session_set_guard", { on: el.checked });
+    } catch (e) {
+      setFlash(errText(e));
+      el.checked = !el.checked;
+    }
+    return;
+  }
   if (el.dataset.sessionKeepalive) {
     const acc = accFromKey(el.dataset.sessionKeepalive);
     try {
@@ -5934,6 +5943,10 @@ export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }
   await listen("sinaps-leases-changed", () => void loadLeases());
   await listen<{ key: string; status: SessionStatus }>("sinaps-session-status", (event) => {
     const { key, status } = event.payload;
+    const prev = sessionStore.accounts[key]?.last?.state;
+    if ((status.state === "loggedOut" || status.state === "denied") && prev !== status.state) {
+      pushNotify({ kind: "session", title: t("Session needs sign-in again"), body: t("A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.") });
+    }
     const e = sessionStore.accounts[key] ?? { keepalive: true };
     sessionStore.accounts[key] = { ...e, last: status };
     void loadSessionStatus().then(() => {

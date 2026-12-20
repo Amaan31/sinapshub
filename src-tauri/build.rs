@@ -185,6 +185,7 @@ const APP_COMMANDS: &[&str] = &[
   "sinaps_session_status",
   "sinaps_session_check",
   "sinaps_session_set_keepalive",
+  "sinaps_session_set_guard",
   "sinaps_adb_stats",
   "sinaps_leases_list",
   "sinaps_leases_acquire",

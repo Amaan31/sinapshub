@@ -2783,4 +2783,10 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Install on this device first": "Harus install dulu di perangkat ini",
   "your own agent": "agent sendiri",
   "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.": "Tambah {0}? Agent ini harus diinstall dulu di perangkat ini sebelum bisa dipakai. App akan mengunduh dan menyiapkannya; sesudah terpasang, ia muncul sebagai AI di Rumah dan Obrolan dan bisa jadi anggota Master dan grup.",
+  "Cookie guard for all accounts (renew sessions automatically)": "Penjaga cookie semua akun (perpanjang sesi otomatis)",
+  "Next renewal": "Perpanjangan berikutnya",
+  "Last failure": "Kegagalan terakhir",
+  "On Android the guard can only renew a session while the account is open in the app; background runs are limited by the system, so it does not run continuously.": "Di Android penjaga hanya bisa memperpanjang sesi saat akun terbuka di app; jalan di latar belakang dibatasi sistem, jadi tidak berjalan terus-menerus.",
+  "Session needs sign-in again": "Sesi perlu login ulang",
+  "A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.": "Sesi akun Muse sudah berakhir. Buka akunnya dan login lagi supaya penjaga cookie bisa menjaganya tetap hidup.",
 };

@@ -1397,6 +1397,13 @@ async fn sinaps_session_set_keepalive(webview: tauri::Webview, provider_id: Stri
   Ok(sinaps_session_check::snapshot())
 }
 
+#[tauri::command]
+async fn sinaps_session_set_guard(webview: tauri::Webview, on: bool) -> Result<sinaps_session_check::Store, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_session_check::with_store(|s| s.guard_enabled = on)?;
+  Ok(sinaps_session_check::snapshot())
+}
+
 /// Loop latar: tiap 30 menit, akun Muse yang keepalive-nya nyala dan sudah waktunya (aturan 6 jam/36 jam)
 /// dicek tanpa membangunkan VM. Akun yang WebView-nya tidak hidup dicatat "notOpen" (dicoba lagi berikutnya).
 async fn sinaps_session_keepalive_loop(app: AppHandle, mgr: Arc<SessionManager>) {
@@ -4343,6 +4350,7 @@ pub fn run() {
       sinaps_session_status,
       sinaps_session_check,
       sinaps_session_set_keepalive,
+      sinaps_session_set_guard,
       sinaps_adb_pair,
       sinaps_ssh_key_status,
       sinaps_ssh_key_create,

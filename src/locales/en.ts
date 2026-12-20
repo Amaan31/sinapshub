@@ -2780,4 +2780,10 @@ export const english = {
   "your own agent": "your own agent",
   "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.": "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.",
   "Verifying": "Verifying",
+  "Cookie guard for all accounts (renew sessions automatically)": "Cookie guard for all accounts (renew sessions automatically)",
+  "Next renewal": "Next renewal",
+  "Last failure": "Last failure",
+  "On Android the guard can only renew a session while the account is open in the app; background runs are limited by the system, so it does not run continuously.": "On Android the guard can only renew a session while the account is open in the app; background runs are limited by the system, so it does not run continuously.",
+  "Session needs sign-in again": "Session needs sign-in again",
+  "A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.": "A Muse account session has ended. Open the account and sign in again so the cookie guard can keep it alive.",
 } as const;

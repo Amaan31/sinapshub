@@ -197,6 +197,7 @@
     "allow-sinaps-session-status",
     "allow-sinaps-session-check",
     "allow-sinaps-session-set-keepalive",
+    "allow-sinaps-session-set-guard",
     "allow-sinaps-adb-stats",
     "allow-sinaps-leases-list",
     "allow-sinaps-leases-acquire",
