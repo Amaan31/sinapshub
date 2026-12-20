@@ -88,3 +88,32 @@ test("tombol tambah satu pintu: Buat Master, Grup baru, Tambah AI/akun", () => {
   assert.doesNotMatch(main, /data-cmp-create-master type="button"/);
   assert.doesNotMatch(main, /data-cmp-new-group/);
 });
+
+test("Obrolan: profil hanya bila dipilih, back tidak loop, satu layar aktif", () => {
+  const aiTab = main.slice(main.indexOf("function renderMobileAiTab"), main.indexOf("function renderMobileCompanionProfile"));
+  assert.doesNotMatch(aiTab, /pickRecentCompanion/, "Obrolan tidak boleh auto-pilih profil saat render");
+  assert.doesNotMatch(aiTab, /companionProfileKey\s*=/, "render tidak boleh mengubah state profil");
+  assert.match(aiTab, /data-cmp-profile/, "Obrolan menampilkan daftar chat personal");
+  assert.match(main, /data-cmp-back[\s\S]{0,200}companionProfileKey = null/);
+});
+
+test("motion reel whys.ux: ease-out, stagger 50ms, press scale .96, durasi 200-300ms, origin menu +", () => {
+  assert.match(css, /--sx-ease-out:cubic-bezier\(0\.22,1,0\.36,1\)/);
+  assert.match(css, /@keyframes sx-rise/);
+  assert.match(css, /animation-delay:calc\(var\(--i,0\)\*50ms\)/);
+  assert.match(css, /:active\{transform:scale\(\.96\)/);
+  assert.match(css, /transform-origin:bottom right/);
+  assert.doesNotMatch(css, /transition:[^;]*linear/);
+  assert.match(main, /--i:/, "item kartu AI membawa indeks stagger");
+});
+
+test("splash logo bergerak: cream, ease-out singkat, lepas saat render pertama", () => {
+  const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
+  assert.match(index, /id="sx-splash"/);
+  assert.match(index, /\/logos\/app-logo\.svg/);
+  assert.match(index, /#F4ECDF/i);
+  assert.match(index, /cubic-bezier\(0\.22,1,0\.36,1\)/);
+  assert.match(index, /280ms/);
+  assert.doesNotMatch(index, /linear|glow|linear-gradient/);
+  assert.match(main, /sx-splash/);
+});

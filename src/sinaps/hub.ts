@@ -56,7 +56,7 @@ import {
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
 import { relayAddress, relaySetupProblem, validRelayId } from "./relay";
-import { isMemoryServerUrl, memoryServerUrl, recallUrl, setMemoryServerUrl } from "./memoryServer";
+import { isLegacyMemorySite, memoryServerUrl, recallUrl, setMemoryServerUrl } from "./memoryServer";
 import { customAgentPlan, runtimeCardHtml, type RuntimeState } from "./runtime";
 import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
@@ -594,13 +594,13 @@ function meta(a: { providerId: string; uuid: string }): AccountMeta {
 }
 
 // Akun situs server memori pengguna (dibuat diam-diam saat dibuka) bukan akun AI: disembunyikan dari Hub.
-function isRumahUrl(url: string): boolean {
-  return isMemoryServerUrl(url, memoryServerUrl());
+function isRumahUrl(c: { name: string; entryUrl: string }): boolean {
+  return isLegacyMemorySite(c.name, c.entryUrl, memoryServerUrl());
 }
 
 function accounts(): AccountRecord[] {
   const all = snap?.accounts ?? [];
-  const hidden = new Set((snap?.customProviders ?? []).filter((c) => isRumahUrl(c.entryUrl)).map((c) => c.id));
+  const hidden = new Set((snap?.customProviders ?? []).filter((c) => isRumahUrl(c)).map((c) => c.id));
   return hidden.size ? all.filter((a) => !hidden.has(a.providerId)) : all;
 }
 

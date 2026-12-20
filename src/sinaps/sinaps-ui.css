@@ -997,3 +997,15 @@ select {
 .cmp-pin{font-size:12px;color:var(--primary);font-weight:600;flex:none}
 .cmp-empty{font-size:13px;color:var(--wx-mob-muted,#7d8fa3);padding:4px 0}
 .cmp-new-thread{border:1px dashed var(--wx-mob-muted,#7d8fa3);background:transparent;color:inherit;border-radius:16px;padding:13px;cursor:pointer;font-weight:600}
+
+/* Motion reel @whys.ux (permintaan Amaan 20-21 Des 2026): ease-out bukan
+   linear, stagger 50ms per item, press scale .96 + spring balik, durasi
+   200-300ms, menu muncul dari origin tombolnya. */
+:root{--sx-ease-out:cubic-bezier(0.22,1,0.36,1);--sx-spring:cubic-bezier(0.34,1.56,0.64,1)}
+@keyframes sx-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes sx-menu-in{from{opacity:0;transform:scale(.92) translateY(8px)}to{opacity:1;transform:none}}
+.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread{animation:sx-rise 260ms var(--sx-ease-out) both;animation-delay:calc(var(--i,0)*50ms)}
+.wx-mobile .mobile-quick-menu{transform-origin:bottom right;animation:sx-menu-in 240ms var(--sx-ease-out) both}
+button,.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.mobile-nav-item{transition:transform 220ms var(--sx-spring)}
+button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread:active,.mobile-nav-item:active{transform:scale(.96);transition-duration:120ms}
+@media (prefers-reduced-motion:reduce){.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.wx-mobile .mobile-quick-menu{animation:none}button,.cmp-row,.cmp-card{transition:none}}

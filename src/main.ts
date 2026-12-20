@@ -64,7 +64,7 @@ async function publicProxyGuard(): Promise<string | null> {
 
 function proxyPoolCandidateAccounts(state: ManagerSnapshot): AccountRecord[] {
   const rumahProviderIds = new Set(
-    (state.customProviders ?? []).filter((c) => isRumahAmaanUrl(c.entryUrl)).map((c) => c.id),
+    (state.customProviders ?? []).filter((c) => isRumahAmaanUrl(c)).map((c) => c.id),
   );
   return state.accounts.filter((a) => !rumahProviderIds.has(a.providerId));
 }
@@ -72,7 +72,7 @@ function proxyPoolCandidateAccounts(state: ManagerSnapshot): AccountRecord[] {
 // Sinaps Hub: tab Rumah memakai "situs kustom" tersembunyi di belakang layar supaya dapat
 // WebView terisolasi. Akun itu bukan akun AI: tidak ikut daftar, hitungan, atau status kuota.
 function rumahProviderIds(state: ManagerSnapshot): Set<string> {
-  return new Set((state.customProviders ?? []).filter((c) => isRumahAmaanUrl(c.entryUrl)).map((c) => c.id));
+  return new Set((state.customProviders ?? []).filter((c) => isRumahAmaanUrl(c)).map((c) => c.id));
 }
 
 function visibleAccounts(state: ManagerSnapshot): AccountRecord[] {
@@ -84,8 +84,8 @@ function isCustomSiteProvider(state: ManagerSnapshot, providerId: string): boole
   return (state.customProviders ?? []).some((c) => c.id === providerId);
 }
 
-function isRumahAmaanUrl(url: string): boolean {
-  return isMemoryServerUrl(url, memoryServerUrl());
+function isRumahAmaanUrl(c: { name: string; entryUrl: string }): boolean {
+  return isLegacyMemorySite(c.name, c.entryUrl, memoryServerUrl());
 }
 
 function localizeAccountAlias(alias: string | null | undefined): string {
@@ -97,7 +97,7 @@ import "./sinaps/sinaps-ui.css";
 import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openMemoryServer, openServerRoomById, serverRoomRows } from "./sinaps/hub";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
-import { isMemoryServerUrl, memoryServerUrl } from "./sinaps/memoryServer";
+import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import type {
   AccountKey,
@@ -9835,8 +9835,8 @@ function renderMobileHomeTab(state: ManagerSnapshot): string {
           <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(m.name)}</span><span class="cmp-role">${tHtml("One chat, many AIs behind it")}</span></span>
         </div>`).join("")}</div>` : `<div class="cmp-empty">${tHtml("No Master yet. Create one to chat with many AIs in one place.")}</div>`}
       ${others.length ? `<div class="cmp-section-head"><span>${tHtml("Other AI")}</span></div>
-      <div class="cmp-list">${others.map((c) => `
-        <div class="cmp-row" data-cmp-profile="${escapeHtml(c.key)}" role="button" tabindex="0">
+      <div class="cmp-list">${others.map((c, idx) => `
+        <div class="cmp-row" style="--i:${idx}" data-cmp-profile="${escapeHtml(c.key)}" role="button" tabindex="0">
           <span class="cmp-row-avatar">${companionAvatarHtml(c, "cmp-avatar")}<i class="cmp-dot ${c.statusState}"></i></span>
           <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(c.name)}</span><span class="cmp-role">${escapeHtml(c.statusLabel)} · ${escapeHtml(c.role)}</span></span>
           ${c.unread ? renderUnreadBadgeHtml(c.unread) : companionFavBtn(c)}
@@ -9844,8 +9844,8 @@ function renderMobileHomeTab(state: ManagerSnapshot): string {
       <div class="cmp-section-head"><span>${tHtml("All AI")}</span></div>
       ${gridItems.length === 0
         ? `<div class="empty-list"><div>${tHtml("No AI matches")}</div><div>${tHtml("Try another search or filter")}</div></div>`
-        : `<div class="cmp-grid">${gridItems.map((c) => `
-          <div class="cmp-card" data-cmp-profile="${escapeHtml(c.key)}" role="button" tabindex="0">
+        : `<div class="cmp-grid">${gridItems.map((c, idx) => `
+          <div class="cmp-card" style="--i:${idx}" data-cmp-profile="${escapeHtml(c.key)}" role="button" tabindex="0">
             <span class="cmp-card-photo-wrap">${companionAvatarHtml(c, "cmp-card-photo")}
               <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
               ${c.unread ? renderUnreadBadgeHtml(c.unread, "wx-unread-badge cmp-badge") : ""}
@@ -9905,16 +9905,29 @@ function renderMobileAiTab(state: ManagerSnapshot): string {
     <div class="mobile-im-scroll"><div class="cmp-scroll">${masterChatHtml()}${renderCompanionGroups(state)}</div></div>`;
   }
   const items = buildCompanions(state);
-  const activeKey = state.activeAccount ? `${state.activeAccount.providerId}:${state.activeAccount.uuid}` : null;
-  const selected = items.find((i) => i.key === companionProfileKey) ?? pickRecentCompanion(items, companionRecentKey, activeKey);
-  if (!selected) {
-    return `${companionHeader(t("Chats"), state)}${groupBtn}<div class="mobile-im-scroll"><div class="cmp-scroll">
-      <div class="empty-list"><div>${tHtml("No AI yet")}</div><div>${tHtml("Pick an AI in Home first")}</div></div>
+  // Profil hanya tampil bila AI dipilih eksplisit. Render tidak boleh
+  // auto-pilih/mengubah state: itu membuat back bolak-balik ke profil yang
+  // sama dan layar terasa bertumpuk (bug video 21 Des 2026).
+  if (companionProfileKey && items.some((i) => i.key === companionProfileKey)) {
+    return renderMobileCompanionProfile(state, groupBtn);
+  }
+  const masterRows = masterCards.map((m, idx) => `
+        <div class="cmp-row" style="--i:${idx}" data-cmp-master="${escapeHtml(m.id)}" role="button" tabindex="0">
+          <span class="cmp-row-avatar"><span class="cmp-avatar cmp-initial" aria-hidden="true">M</span></span>
+          <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(m.name)}</span><span class="cmp-role">${tHtml("One chat, many AIs behind it")}</span></span>
+        </div>`).join("");
+  const personalRows = items.map((c, idx) => `
+        <div class="cmp-row" style="--i:${idx}" data-cmp-profile="${escapeHtml(c.key)}" role="button" tabindex="0">
+          <span class="cmp-row-avatar">${companionAvatarHtml(c, "cmp-avatar")}<i class="cmp-dot ${c.statusState}"></i></span>
+          <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(c.name)}</span><span class="cmp-preview">${escapeHtml(c.preview)}</span></span>
+          ${c.unread ? renderUnreadBadgeHtml(c.unread) : ""}
+        </div>`).join("");
+  return `${companionHeader(t("Chats"), state)}${groupBtn}<div class="mobile-im-scroll"><div class="cmp-scroll">
+      ${masterRows ? `<div class="cmp-section-head"><span>${tHtml("Master")}</span></div><div class="cmp-list">${masterRows}</div>` : ""}
+      ${personalRows ? `<div class="cmp-section-head"><span>${tHtml("Personal chats")}</span></div><div class="cmp-list">${personalRows}</div>`
+        : `<div class="empty-list"><div>${tHtml("No AI yet")}</div><div>${tHtml("Pick an AI in Home first")}</div></div>`}
       ${renderCompanionGroups(state)}
     </div></div>`;
-  }
-  companionProfileKey = selected.key;
-  return renderMobileCompanionProfile(state, groupBtn);
 }
 
 function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): string {
@@ -12992,6 +13005,11 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
 function render(): void {
   const root = document.querySelector<HTMLElement>("#app");
   if (!root || !snapshot) return;
+  const splash = document.getElementById("sx-splash");
+  if (splash && !splash.classList.contains("done")) {
+    splash.classList.add("done");
+    window.setTimeout(() => splash.remove(), 240);
+  }
   const sameModal = modal.kind !== "none" && modal.kind === lastRenderedModalKind;
   saveScrollPosition(sameModal);
 
@@ -13831,7 +13849,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelector("[data-cmp-back]")?.addEventListener("click", () => {
     selectedMasterId = null;
-    mobileTab = "home";
+    companionProfileKey = null;
+    mobileTab = "ai";
     render();
   });
   document.querySelectorAll<HTMLElement>("[data-cmp-thread]").forEach((btn) => {
@@ -23184,6 +23203,11 @@ function bindImChannelEvents(): void {
         mobileGroupToolsOpen = false;
         groupSearchOpen = false;
         mobileGroupListOpen = true;
+        render();
+        return true;
+      }
+      if (selectedMasterId) {
+        selectedMasterId = null;
         render();
         return true;
       }

@@ -47,3 +47,13 @@ export function isMemoryServerUrl(url: string, configured: string | null): boole
 export function recallUrl(base: string, query: string): string {
   return `${base}ingatan/api/recall?q=${encodeURIComponent(query)}&n=8`;
 }
+
+/**
+ * Entri lama "Rumah Amaan" (situs kustom yang dibuat versi lama app) bukan
+ * akun AI/companion. Tetap tersaring walau Server Memori belum dikonfigurasi,
+ * supaya tidak muncul sebagai kartu AI. Data lamanya tidak dihapus.
+ */
+export function isLegacyMemorySite(name: string, url: string, configured: string | null): boolean {
+  if (isMemoryServerUrl(url, configured)) return true;
+  return name.trim().toLowerCase().replace(/\s+/g, " ") === "rumah amaan";
+}
