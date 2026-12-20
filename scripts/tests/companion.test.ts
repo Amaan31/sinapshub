@@ -77,3 +77,14 @@ test("polish unslop Gelombang Z: chrome tenang, ikon garis, tanpa pink dating", 
   assert.match(css, /\.cmp-fav\.on\{color:var\(--primary\)\}/);
   assert.match(css, /\.cmp-scroll\{padding:16px 16px 96px/);
 });
+
+test("tombol tambah satu pintu: Buat Master, Grup baru, Tambah AI/akun", () => {
+  const menu = main.slice(main.indexOf("function renderMobileQuickMenu"), main.indexOf("// ===== Companion discreet"));
+  assert.match(menu, /data-quick-action="create-master"/);
+  assert.match(menu, /Create Master/);
+  assert.match(menu, /data-quick-action="create-group"/);
+  assert.match(menu, /New group/);
+  assert.match(menu, /data-quick-add-provider/);
+  assert.doesNotMatch(main, /data-cmp-create-master type="button"/);
+  assert.doesNotMatch(main, /data-cmp-new-group/);
+});

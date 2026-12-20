@@ -9695,7 +9695,8 @@ function renderMobileQuickMenu(state: ManagerSnapshot): string {
   return `
     <div id="mobile-quick-backdrop" class="mobile-quick-backdrop"></div>
     <div class="mobile-quick-menu" role="menu">
-      <button class="mobile-quick-item" data-quick-action="create-group" type="button">${ICON_GROUP}<span>${tHtml("发起群聊")}</span></button>
+      <button class="mobile-quick-item" data-quick-action="create-master" type="button">${ICON_BRAIN}<span>${tHtml("Create Master")}</span></button>
+      <button class="mobile-quick-item" data-quick-action="create-group" type="button">${ICON_GROUP}<span>${tHtml("New group")}</span></button>
       ${enabledProviders
         .map(
           (p) =>
@@ -9796,6 +9797,19 @@ function companionSearchFilterHtml(): string {
     <div class="cmp-chips">${chip("all", "All")}${chip("favorite", "Favorites")}${chip("online", "Online")}<button class="cmp-chip" data-mobile-tab="contacts" type="button">${tHtml("Manage accounts")}</button></div>`;
 }
 
+function renderCreateMasterForm(items: CompanionView[]): string {
+  if (!creatingMaster) return "";
+  return `<div class="cmp-create-master" data-cmp-create-master-form>
+        <input id="cmp-master-name" class="mobile-search-input" type="text" placeholder="${tHtml("Master name")}" value="${tHtml("Master")}" />
+        <div class="cmp-section-head"><span>${tHtml("Pick members")}</span></div>
+        ${items.filter((c) => c.providerId === "muse" || c.extId).map((c) => `
+          <label class="cmp-row"><input type="checkbox" data-cmp-master-member="${escapeHtml(c.extId ? `ext:${c.extId}` : `muse:${c.uuid}`)}" checked />
+          <span class="cmp-row-avatar">${companionAvatarHtml(c, "cmp-avatar")}</span>
+          <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(c.name)}</span><span class="cmp-role">${escapeHtml(c.role)}</span></span></label>`).join("") || `<div class="cmp-empty">${tHtml("No members yet")}</div>`}
+        <div class="cmp-chips"><button class="cmp-chip active" data-cmp-create-master-submit type="button">${tHtml("Create Master")}</button><button class="cmp-chip" data-cmp-create-master-cancel type="button">${tHtml("Cancel")}</button></div>
+      </div>`;
+}
+
 function renderMobileHomeTab(state: ManagerSnapshot): string {
   const items = buildCompanions(state);
   const activeKey = state.activeAccount ? `${state.activeAccount.providerId}:${state.activeAccount.uuid}` : null;
@@ -9803,7 +9817,7 @@ function renderMobileHomeTab(state: ManagerSnapshot): string {
   const others = items.filter((i) => i.key !== recent?.key);
   const gridItems = filterCompanions(items, mobileContactQuery, companionFilter);
   const body = !recent
-    ? `<div class="empty-list"><div>${tHtml("No AI yet")}</div><div>${tHtml("Tap + to add an AI account")}</div><button class="cmp-chip" data-cmp-create-master type="button">+ ${tHtml("Create Master")}</button></div>`
+    ? `<div class="empty-list"><div>${tHtml("No AI yet")}</div><div>${tHtml("Tap + to add an AI account")}</div>${renderCreateMasterForm(items)}</div>`
     : `
       <div class="cmp-section-head"><span>${tHtml("Recently opened")}</span></div>
       <button class="cmp-home-card" data-cmp-profile="${escapeHtml(recent.key)}" type="button">
@@ -9816,16 +9830,8 @@ function renderMobileHomeTab(state: ManagerSnapshot): string {
           <span class="cmp-home-actions"><span class="cmp-btn-main">${tHtml("Chat")}</span>${recent.unread ? renderUnreadBadgeHtml(recent.unread) : ""}</span>
         </span>
       </button>
-      <div class="cmp-section-head"><span>${tHtml("Master")}</span><button class="mini-link-btn" data-cmp-create-master type="button">+ ${tHtml("Create Master")}</button></div>
-      ${creatingMaster ? `<div class="cmp-create-master" data-cmp-create-master-form>
-        <input id="cmp-master-name" class="mobile-search-input" type="text" placeholder="${tHtml("Master name")}" value="${tHtml("Master")}" />
-        <div class="cmp-section-head"><span>${tHtml("Pick members")}</span></div>
-        ${items.filter((c) => c.providerId === "muse" || c.extId).map((c) => `
-          <label class="cmp-row"><input type="checkbox" data-cmp-master-member="${escapeHtml(c.extId ? `ext:${c.extId}` : `muse:${c.uuid}`)}" checked />
-          <span class="cmp-row-avatar">${companionAvatarHtml(c, "cmp-avatar")}</span>
-          <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(c.name)}</span><span class="cmp-role">${escapeHtml(c.role)}</span></span></label>`).join("") || `<div class="cmp-empty">${tHtml("No members yet")}</div>`}
-        <div class="cmp-chips"><button class="cmp-chip active" data-cmp-create-master-submit type="button">${tHtml("Create Master")}</button><button class="cmp-chip" data-cmp-create-master-cancel type="button">${tHtml("Cancel")}</button></div>
-      </div>` : ""}
+      <div class="cmp-section-head"><span>${tHtml("Master")}</span></div>
+      ${renderCreateMasterForm(items)}
       ${masterCards.length ? `<div class="cmp-list">${masterCards.map((m) => `
         <div class="cmp-row" data-cmp-master="${escapeHtml(m.id)}" role="button" tabindex="0">
           <span class="cmp-row-avatar"><span class="cmp-avatar cmp-initial" aria-hidden="true">M</span></span>
@@ -9886,13 +9892,17 @@ function renderCreateGroupForm(state: ManagerSnapshot): string {
 }
 
 function renderMobileAiTab(state: ManagerSnapshot): string {
-  const groupBtn = `<div class="cmp-chips"><button class="cmp-chip" data-cmp-new-group type="button">+ ${tHtml("New group")}</button></div>${renderCreateGroupForm(state)}`;
+  const groupBtn = renderCreateGroupForm(state);
   const master = masterCards.find((m) => m.id === selectedMasterId);
   if (master) {
     return `
     <div class="mobile-im-header wx-mob-header cmp-header">
       <button class="ghost-icon-btn" data-cmp-back type="button" aria-label="${tHtml("返回")}">←</button>
       <div class="mobile-im-title">${escapeHtml(master.name)}</div>
+      <div class="mobile-im-header-actions">
+        <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
+      </div>
+      ${renderMobileQuickMenu(state)}
     </div>
     ${groupBtn}
     <div class="mobile-im-scroll"><div class="cmp-scroll">${masterChatHtml()}${renderCompanionGroups(state)}</div></div>`;
@@ -13775,9 +13785,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       render();
     });
   });
-  document.querySelectorAll<HTMLElement>("[data-cmp-create-master]").forEach((btn) => {
-    btn.addEventListener("click", () => { creatingMaster = true; render(); document.getElementById("cmp-master-name")?.focus(); });
-  });
   document.querySelector("[data-cmp-create-master-cancel]")?.addEventListener("click", () => { creatingMaster = false; render(); });
   document.querySelector("[data-cmp-create-master-submit]")?.addEventListener("click", async () => {
     const name = (document.getElementById("cmp-master-name") as HTMLInputElement | null)?.value.trim() || t("Master");
@@ -13800,9 +13807,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       void loadMasterChat().then(render);
       render();
     });
-  });
-  document.querySelectorAll<HTMLElement>("[data-cmp-new-group]").forEach((btn) => {
-    btn.addEventListener("click", () => { creatingGroup = true; render(); document.getElementById("cmp-group-name")?.focus(); });
   });
   document.querySelector("[data-cmp-create-group-cancel]")?.addEventListener("click", () => { creatingGroup = false; render(); });
   document.querySelector("[data-cmp-create-group-submit]")?.addEventListener("click", async () => {
@@ -13896,9 +13900,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       ev.stopPropagation();
       const action = btn.dataset.quickAction;
       mobileQuickMenuOpen = false;
-      if (action === "create-group") {
+      if (action === "create-master") {
+        creatingMaster = true;
+        creatingGroup = false;
+        mobileTab = "home";
         render();
-        openNewGroup();
+        document.getElementById("cmp-master-name")?.focus();
+      } else if (action === "create-group") {
+        creatingGroup = true;
+        creatingMaster = false;
+        mobileTab = "ai";
+        render();
+        document.getElementById("cmp-group-name")?.focus();
       } else if (action === "external") {
         await openExternalAgentsModal();
       } else if (action === "sync") {
