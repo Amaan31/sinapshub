@@ -28,11 +28,20 @@ const zhStringsPath = new URL("strings.xml", zhDir);
 writeFileSync(zhStringsPath, replaceLabels(strings, zhAppLabel));
 
 // Agent runtime: proot harus terekstrak ke nativeLibraryDir agar boleh dieksekusi (W^X).
+// extractNativeLibs=true di manifest WAJIB selaras useLegacyPackaging=true di DSL;
+// tanpa itu AGP menolak build splits Tauri (manifest true vs DSL false/uncompressed).
 import { existsSync } from "node:fs";
 const manifestPath = new URL("../src-tauri/gen/android/app/src/main/AndroidManifest.xml", import.meta.url);
 if (existsSync(manifestPath)) {
   const manifest = readFileSync(manifestPath, "utf8");
   if (!manifest.includes("extractNativeLibs")) {
     writeFileSync(manifestPath, manifest.replace("<application", '<application android:extractNativeLibs="true"'));
+  }
+}
+const gradlePath = new URL("../src-tauri/gen/android/app/build.gradle.kts", import.meta.url);
+if (existsSync(gradlePath)) {
+  const gradle = readFileSync(gradlePath, "utf8");
+  if (!gradle.includes("useLegacyPackaging")) {
+    writeFileSync(gradlePath, `${gradle}\nandroid {\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n}\n`);
   }
 }

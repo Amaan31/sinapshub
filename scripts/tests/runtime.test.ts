@@ -10,4 +10,8 @@ assert.equal(customAgentPlan("X", "rm -rf /"), null);
 const html = runtimeCardHtml({ ready: false, agents: [], status: "", busy: false });
 assert.ok(html.includes('data-act="runtime-install"'));
 assert.ok(html.includes('data-act="runtime-custom-add"'));
+import { readFileSync } from "node:fs";
+const syncScript = readFileSync(new URL("../sync-android-resources.mjs", import.meta.url), "utf8");
+assert.ok(syncScript.includes('extractNativeLibs="true"'), "proot harus terekstrak ke nativeLibraryDir");
+assert.ok(syncScript.includes("useLegacyPackaging = true"), "DSL harus selaras manifest agar AGP tidak menolak splits");
 console.log("runtime ok");
