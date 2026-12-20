@@ -70,3 +70,10 @@ test("Gelombang Z: Rumah pilih AI, Obrolan chat, 4 tab, Master kartu AI", () => 
   assert.match(css, /\.cmp-home-card/);
   assert.match(css, /\.cmp-grid/);
 });
+
+test("polish unslop Gelombang Z: chrome tenang, ikon garis, tanpa pink dating", () => {
+  assert.doesNotMatch(css, /#f06ba8/);
+  assert.doesNotMatch(main, /♥|♡|◉|◎/);
+  assert.match(css, /\.cmp-fav\.on\{color:var\(--primary\)\}/);
+  assert.match(css, /\.cmp-scroll\{padding:16px 16px 96px/);
+});

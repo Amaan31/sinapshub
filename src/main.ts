@@ -9769,7 +9769,7 @@ function companionAvatarHtml(c: CompanionView, cls: string): string {
 }
 
 function companionFavBtn(c: CompanionView): string {
-  return `<button class="cmp-fav ${c.favorite ? "on" : ""}" data-cmp-fav="${escapeHtml(c.key)}" type="button" aria-pressed="${c.favorite}" title="${tHtml("Favorite")}" aria-label="${tHtml("Favorite")}">${c.favorite ? "♥" : "♡"}</button>`;
+  return `<button class="cmp-fav ${c.favorite ? "on" : ""}" data-cmp-fav="${escapeHtml(c.key)}" type="button" aria-pressed="${c.favorite}" title="${tHtml("Favorite")}" aria-label="${tHtml("Favorite")}"><svg width="18" height="18" viewBox="0 0 24 24" fill="${c.favorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 16.9l-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button>`;
 }
 
 function companionHeader(title: string, state: ManagerSnapshot): string {
@@ -9777,7 +9777,7 @@ function companionHeader(title: string, state: ManagerSnapshot): string {
     <div class="mobile-im-header wx-mob-header cmp-header">
       <div class="mobile-im-title">${escapeHtml(title)}</div>
       <div class="mobile-im-header-actions">
-        <button class="ghost-icon-btn cmp-privacy ${companionPrivacy ? "on" : ""}" data-cmp-privacy type="button" aria-pressed="${companionPrivacy}" title="${tHtml("Privacy mode")}" aria-label="${tHtml("Privacy mode")}">${companionPrivacy ? "◉" : "◎"}</button>
+        <button class="ghost-icon-btn cmp-privacy ${companionPrivacy ? "on" : ""}" data-cmp-privacy type="button" aria-pressed="${companionPrivacy}" title="${tHtml("Privacy mode")}" aria-label="${tHtml("Privacy mode")}">${companionPrivacy ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.2A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 3.9M6.6 6.9C3.9 8.7 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1"/></svg>` : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>`}</button>
         <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
       </div>
       ${renderMobileQuickMenu(state)}
@@ -9941,7 +9941,7 @@ function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): st
       <button class="ghost-icon-btn" data-cmp-back type="button" aria-label="${tHtml("返回")}">←</button>
       <div class="mobile-im-title">${escapeHtml(c.name)}</div>
       <div class="mobile-im-header-actions">
-        <button class="ghost-icon-btn cmp-privacy ${companionPrivacy ? "on" : ""}" data-cmp-privacy type="button" aria-pressed="${companionPrivacy}" title="${tHtml("Privacy mode")}" aria-label="${tHtml("Privacy mode")}">${companionPrivacy ? "◉" : "◎"}</button>
+        <button class="ghost-icon-btn cmp-privacy ${companionPrivacy ? "on" : ""}" data-cmp-privacy type="button" aria-pressed="${companionPrivacy}" title="${tHtml("Privacy mode")}" aria-label="${tHtml("Privacy mode")}">${companionPrivacy ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.2A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 3.9M6.6 6.9C3.9 8.7 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.4 4.1-1"/></svg>` : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>`}</button>
       </div>
     </div>
     ${groupBtn}
