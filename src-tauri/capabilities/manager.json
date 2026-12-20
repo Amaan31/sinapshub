@@ -249,6 +249,9 @@
     "allow-sinaps-master-set-mode",
     "allow-sinaps-master-clear",
     "allow-sinaps-approval-pin-required",
-    "allow-sinaps-approval-pin-confirm"
+    "allow-sinaps-approval-pin-confirm",
+    "allow-sinaps-runtime-status",
+    "allow-sinaps-runtime-install",
+    "allow-sinaps-runtime-run"
   ]
 }

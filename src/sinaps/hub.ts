@@ -57,6 +57,7 @@ import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
 import { relayAddress, relaySetupProblem, validRelayId } from "./relay";
 import { isMemoryServerUrl, memoryServerUrl, recallUrl, setMemoryServerUrl } from "./memoryServer";
+import { customAgentPlan, runtimeCardHtml, type RuntimeState } from "./runtime";
 import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
@@ -575,6 +576,8 @@ let wakeStatus = "";
 let resourceText = "";
 let deviceStatus: Record<string, string> = {};
 let termuxStatus: TermuxStatus | null = null;
+let runtimeState: RuntimeState = { ready: false, agents: [], status: "", busy: false };
+let runtimeLoaded = false;
 let localMcp: LocalMcpStatus | null = null;
 const handledApprovals = new Set<string>();
 let switchGuardUntil = 0;
@@ -2610,6 +2613,12 @@ const CLOUD_SERVICES: Array<{ id: string; name: string; hint: string }> = [
 ];
 
 function pageDevices(): string {
+  if (!runtimeLoaded) {
+    runtimeLoaded = true;
+    void invoke<{ ready: boolean; agents: string[] }>("sinaps_runtime_status")
+      .then((st) => { runtimeState = { ...runtimeState, ready: st.ready, agents: st.agents }; render(); })
+      .catch(() => undefined);
+  }
   const hosts = snap?.remoteHosts ?? [];
   const cloud = CLOUD_SERVICES.map((c) => {
     const has = vaultUnlocked() && Boolean(vaultGet(`cloud.${c.id}`));
@@ -2640,6 +2649,7 @@ function pageDevices(): string {
         status: deviceStatus["local"] ?? "",
       })
     )}
+    ${card(t("Agents on this device"), runtimeCardHtml(runtimeState, tHtml))}
     ${card(
       t("Computers linked by sync"),
       `<p class="sx-muted">${tHtml("Computers signed in to the same cloud sync appear here. Remote control is switched on per computer in Settings > Computer use.")}</p>
@@ -3736,6 +3746,50 @@ async function onClick(ev: Event): Promise<void> {
         mcpPairing = null;
       });
       return;
+    case "runtime-install": {
+      runtimeState = { ...runtimeState, busy: true, status: t("Installing… the app handles the download and setup.") };
+      render();
+      await guard("runtime", async () => {
+        const log = await invoke<string>("sinaps_runtime_install", { id, spec: "" });
+        const st = await invoke<{ ready: boolean; agents: string[] }>("sinaps_runtime_status");
+        runtimeState = { ready: st.ready, agents: st.agents, status: log, busy: false };
+      });
+      runtimeState = { ...runtimeState, busy: false };
+      render();
+      return;
+    }
+    case "runtime-custom-add": {
+      const plan = customAgentPlan(val("runtime-custom-name"), val("runtime-custom-spec"));
+      if (!plan) { setFlash(t("Fill in a name plus npm:package, pip:package, apk:package, or an https link")); return; }
+      runtimeState = { ...runtimeState, busy: true, status: t("Installing… the app handles the download and setup.") };
+      render();
+      await guard("runtime", async () => {
+        const log = await invoke<string>("sinaps_runtime_install", { id: plan.name, spec: `${plan.kind === "url" ? "" : plan.kind + ":"}${plan.spec}` });
+        const st = await invoke<{ ready: boolean; agents: string[] }>("sinaps_runtime_status");
+        runtimeState = { ready: st.ready, agents: st.agents, status: log, busy: false };
+      });
+      runtimeState = { ...runtimeState, busy: false };
+      render();
+      return;
+    }
+    case "runtime-run": {
+      const prompt = window.prompt(t("What should the agent do?"))?.trim();
+      if (!prompt) return;
+      runtimeState = { ...runtimeState, busy: true, status: t("Agent is working…") };
+      render();
+      await guard("runtime", async () => {
+        const out = await invoke<string>("sinaps_runtime_run", { id, prompt });
+        runtimeState = { ...runtimeState, status: out, busy: false };
+      });
+      runtimeState = { ...runtimeState, busy: false };
+      render();
+      return;
+    }
+    case "memory-server-guide": {
+      deviceStatus["memory-guide"] = t("Deploy your own memory server: 1) Create a free Cloudflare account. 2) Deploy the memory server template from the Sinaps Hub repository (server folder) to your own Cloudflare. 3) Paste its https URL in the empty field here and save your AI key in the vault. Your data stays in your account; there is no Sinaps Hub login server.");
+      render();
+      return;
+    }
     case "memory-server-save": {
       const saved = setMemoryServerUrl(val("memory-server-url"));
       setFlash(saved ? t("Memory server saved") : t("Enter a valid https URL"));
@@ -5552,7 +5606,7 @@ function rumahCard(): string {
     t("Memory server (optional)"),
     `<p>${memoryServerUrl() ? `<span class="sx-tag ok">${escapeHtml(memoryServerUrl() ?? "")}</span>` : `<span class="sx-tag">${tHtml("Not set up yet")}</span>`}</p>
      <p class="sx-muted">${tHtml("Optional: connect your own memory/library server. Nothing is built in; fill in your own server URL to use it. Agents can search it with your AI key (saved in the vault) and send results to the account you pick.")}</p>
-     <div class="sx-row"><input id="memory-server-url" class="sx-input" placeholder="https://memory.example.com/" value="${escapeHtml(memoryServerUrl() ?? "")}"/><button class="sx-btn" data-act="memory-server-save">${tHtml("Save")}</button>${memoryServerUrl() ? `<button class="sx-btn sx-danger" data-act="memory-server-remove">${tHtml("Remove")}</button><button class="sx-btn" data-act="open-rumah">${tHtml("Open memory server")}</button>` : ""}</div>
+     <div class="sx-row"><input id="memory-server-url" class="sx-input" placeholder="https://memory.example.com/" value="${escapeHtml(memoryServerUrl() ?? "")}"/><button class="sx-btn" data-act="memory-server-save">${tHtml("Save")}</button><button class="sx-btn" data-act="memory-server-guide">${tHtml("Deploy guide")}</button>${memoryServerUrl() ? `<button class="sx-btn sx-danger" data-act="memory-server-remove">${tHtml("Remove")}</button><button class="sx-btn" data-act="open-rumah">${tHtml("Open memory server")}</button>` : ""}</div>
      ${vaultUnlocked()
        ? `<div class="sx-row"><button class="sx-btn" data-act="rumah-key">${ready ? tHtml("Change key") : tHtml("Add key")}</button></div>`
        : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}
@@ -5561,6 +5615,7 @@ function rumahCard(): string {
           <select id="rumah-acc" class="sx-input">${opts}</select>
           <button class="sx-btn sx-primary" data-act="rumah-ask" ${busy === "rumah-ask" ? "disabled" : ""}>${tHtml("Search and send")}</button></div>`
        : ""}
+     ${deviceStatus["memory-guide"] ? `<div class="sx-pre">${escapeHtml(deviceStatus["memory-guide"])}</div>` : ""}
      ${rumahResult ? `<div class="sx-pre">${escapeHtml(rumahResult)}</div>` : ""}`,
   );
 }

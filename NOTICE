@@ -79,3 +79,15 @@ of the user's own Android device live inside "Kendalikan".
 
 Licensed under the Apache License, Version 2.0. The full license text is in
 src-tauri/resources/scrcpy/LICENSE. Source: https://github.com/Genymobile/scrcpy
+
+------------------------------------------------------------------------------
+proot (agent runtime di perangkat, jniLibs libproot.so/libproot-loader.so)
+------------------------------------------------------------------------------
+
+proot 5.1.107.105 (paket Termux aarch64, hash terpin di scripts/fetch-proot.mjs),
+beserta libtalloc 2.6.0 dan libandroid-shmem 0.7. proot berlisensi GPL-2.0.
+Kewajiban publish: sediakan source proot yang sesuai (https://github.com/proot-me/proot
+dan paket Termux https://github.com/termux/termux-packages) beserta teks lisensi
+GPL-2.0 kepada penerima APK, dan jangan menambahkan batasan di atas hak GPL
+atas binary proot itu. Alpine Linux dan OpenCode diunduh saat pertama dipakai
+dari sumber resminya masing-masing.

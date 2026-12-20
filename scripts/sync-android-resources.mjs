@@ -26,3 +26,13 @@ const zhDir = new URL("values-zh/", destination);
 mkdirSync(zhDir, { recursive: true });
 const zhStringsPath = new URL("strings.xml", zhDir);
 writeFileSync(zhStringsPath, replaceLabels(strings, zhAppLabel));
+
+// Agent runtime: proot harus terekstrak ke nativeLibraryDir agar boleh dieksekusi (W^X).
+import { existsSync } from "node:fs";
+const manifestPath = new URL("../src-tauri/gen/android/app/src/main/AndroidManifest.xml", import.meta.url);
+if (existsSync(manifestPath)) {
+  const manifest = readFileSync(manifestPath, "utf8");
+  if (!manifest.includes("extractNativeLibs")) {
+    writeFileSync(manifestPath, manifest.replace("<application", '<application android:extractNativeLibs="true"'));
+  }
+}

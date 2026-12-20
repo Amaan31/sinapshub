@@ -29,6 +29,7 @@ mod sinaps_session_check;
 mod sinaps_agent;
 mod sinaps_leases;
 mod sinaps_local;
+mod sinaps_runtime;
 mod sinaps_mcp_http;
 mod sinaps_mcp_machines;
 mod sinaps_muse_policy;
@@ -1798,6 +1799,26 @@ fn sinaps_local_shell_resize(webview: tauri::Webview, session_id: String, cols: 
 fn sinaps_local_shell_close(webview: tauri::Webview, session_id: String) -> Result<(), String> {
   sinaps_adb_manager_only(&webview)?;
   sinaps_local::shell_close(&session_id)
+}
+
+
+/// Agent runtime di perangkat ini (Alpine lewat proot). Manager saja.
+#[tauri::command]
+fn sinaps_runtime_status(webview: tauri::Webview) -> Result<sinaps_runtime::RuntimeStatus, String> {
+  sinaps_adb_manager_only(&webview)?;
+  Ok(sinaps_runtime::status(sinaps_ssh::data_dir()?))
+}
+
+#[tauri::command]
+async fn sinaps_runtime_install(webview: tauri::Webview, id: String, spec: String) -> Result<String, String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_runtime::install_agent(sinaps_ssh::data_dir()?, &id, &spec).await
+}
+
+#[tauri::command]
+async fn sinaps_runtime_run(webview: tauri::Webview, id: String, prompt: String) -> Result<String, String> {
+  sinaps_adb_manager_only(&webview)?;
+  sinaps_runtime::run_agent(sinaps_ssh::data_dir()?, &id, &prompt).await
 }
 
 /// Tombol "Uji koneksi": perintah tetap `echo` + `uname`, bukan perintah bebas dari WebView.
@@ -4333,6 +4354,9 @@ pub fn run() {
       sinaps_local_shell_write,
       sinaps_local_shell_resize,
       sinaps_local_shell_close,
+      sinaps_runtime_status,
+      sinaps_runtime_install,
+      sinaps_runtime_run,
       sinaps_ssh_open_shell,
       sinaps_ssh_write,
       sinaps_ssh_resize,
