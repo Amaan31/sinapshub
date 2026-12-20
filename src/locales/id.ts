@@ -2737,5 +2737,9 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Master name": "Nama Master",
   "One chat, many AIs behind it": "Satu chat, banyak AI di belakangnya",
   "No Master yet. Create one to chat with many AIs in one place.": "Belum ada Master. Buat satu untuk chat dengan banyak AI di satu tempat.",
+  "Pick members": "Pilih anggota",
+  "Pick at least one member": "Pilih minimal satu anggota",
+  "Group name": "Nama grup",
+  "No members yet": "Belum ada anggota",
   "Manage accounts": "Kelola akun",
 };

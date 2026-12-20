@@ -55,6 +55,11 @@ test("Gelombang Z: Rumah pilih AI, Obrolan chat, 4 tab, Master kartu AI", () => 
   assert.match(main, /Create Master/);
   assert.match(main, /data-cmp-master/);
   assert.match(main, /New group/);
+  assert.match(main, /data-cmp-create-master-form/);
+  assert.match(main, /Pick members/);
+  assert.doesNotMatch(main, /window\.prompt\(t\("Master name"\)/);
+  assert.match(main, /data-cmp-create-group-form/);
+  assert.doesNotMatch(main, /data-cmp-new-group[^>]*openNewGroup/);
   assert.match(main, /Recently opened/);
   assert.match(main, /sinaps\.companion\.recent/);
   assert.match(main, /renderCompanionGroups/);

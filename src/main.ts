@@ -98,7 +98,7 @@ function localizeAccountAlias(alias: string | null | undefined): string {
 }
 import "./styles.css";
 import "./sinaps/sinaps-ui.css";
-import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
@@ -2567,6 +2567,8 @@ let companionRecentKey: string | null = (() => { try { return localStorage.getIt
 type MasterCard = { id: string; name: string };
 let masterCards: MasterCard[] = (() => { try { return JSON.parse(localStorage.getItem("sinaps.master.cards") || "[]"); } catch { return []; } })();
 let selectedMasterId: string | null = null;
+let creatingMaster = false;
+let creatingGroup = false;
 let mobileQuickMenuOpen = false;
 let mobileContactQuery = "";
 let mobileMessagesQuery = "";
@@ -9815,6 +9817,15 @@ function renderMobileHomeTab(state: ManagerSnapshot): string {
         </span>
       </button>
       <div class="cmp-section-head"><span>${tHtml("Master")}</span><button class="mini-link-btn" data-cmp-create-master type="button">+ ${tHtml("Create Master")}</button></div>
+      ${creatingMaster ? `<div class="cmp-create-master" data-cmp-create-master-form>
+        <input id="cmp-master-name" class="mobile-search-input" type="text" placeholder="${tHtml("Master name")}" value="${tHtml("Master")}" />
+        <div class="cmp-section-head"><span>${tHtml("Pick members")}</span></div>
+        ${items.filter((c) => c.providerId === "muse" || c.extId).map((c) => `
+          <label class="cmp-row"><input type="checkbox" data-cmp-master-member="${escapeHtml(c.extId ? `ext:${c.extId}` : `muse:${c.uuid}`)}" checked />
+          <span class="cmp-row-avatar">${companionAvatarHtml(c, "cmp-avatar")}</span>
+          <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(c.name)}</span><span class="cmp-role">${escapeHtml(c.role)}</span></span></label>`).join("") || `<div class="cmp-empty">${tHtml("No members yet")}</div>`}
+        <div class="cmp-chips"><button class="cmp-chip active" data-cmp-create-master-submit type="button">${tHtml("Create Master")}</button><button class="cmp-chip" data-cmp-create-master-cancel type="button">${tHtml("Cancel")}</button></div>
+      </div>` : ""}
       ${masterCards.length ? `<div class="cmp-list">${masterCards.map((m) => `
         <div class="cmp-row" data-cmp-master="${escapeHtml(m.id)}" role="button" tabindex="0">
           <span class="cmp-row-avatar"><span class="cmp-avatar cmp-initial" aria-hidden="true">M</span></span>
@@ -9860,8 +9871,22 @@ function renderCompanionGroups(state: ManagerSnapshot): string {
   return `<div class="cmp-section-head"><span>${tHtml("Groups and rooms")}</span></div><div class="cmp-groups">${groupRows}${roomRows}</div>`;
 }
 
+function renderCreateGroupForm(state: ManagerSnapshot): string {
+  if (!creatingGroup) return "";
+  const items = buildCompanions(state);
+  return `<div class="cmp-create-master" data-cmp-create-group-form>
+    <input id="cmp-group-name" class="mobile-search-input" type="text" placeholder="${tHtml("Group name")}" />
+    <div class="cmp-section-head"><span>${tHtml("Pick members")}</span></div>
+    ${items.map((c) => `
+      <label class="cmp-row"><input type="checkbox" data-cmp-group-member="${escapeHtml(c.providerId)}:${escapeHtml(c.uuid)}" />
+      <span class="cmp-row-avatar">${companionAvatarHtml(c, "cmp-avatar")}</span>
+      <span class="cmp-row-meta"><span class="cmp-row-name">${escapeHtml(c.name)}</span><span class="cmp-role">${escapeHtml(c.role)}</span></span></label>`).join("") || `<div class="cmp-empty">${tHtml("No members yet")}</div>`}
+    <div class="cmp-chips"><button class="cmp-chip active" data-cmp-create-group-submit type="button">${tHtml("Create group")}</button><button class="cmp-chip" data-cmp-create-group-cancel type="button">${tHtml("Cancel")}</button></div>
+  </div>`;
+}
+
 function renderMobileAiTab(state: ManagerSnapshot): string {
-  const groupBtn = `<div class="cmp-chips"><button class="cmp-chip" data-cmp-new-group type="button">+ ${tHtml("New group")}</button></div>`;
+  const groupBtn = `<div class="cmp-chips"><button class="cmp-chip" data-cmp-new-group type="button">+ ${tHtml("New group")}</button></div>${renderCreateGroupForm(state)}`;
   const master = masterCards.find((m) => m.id === selectedMasterId);
   if (master) {
     return `
@@ -13751,17 +13776,22 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
   document.querySelectorAll<HTMLElement>("[data-cmp-create-master]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const name = window.prompt(t("Master name"), t("Master"))?.trim();
-      if (!name) return;
-      const card = { id: `master-${Date.now()}`, name };
-      masterCards = [...masterCards, card];
-      try { localStorage.setItem("sinaps.master.cards", JSON.stringify(masterCards)); } catch {}
-      selectedMasterId = card.id;
-      mobileTab = "ai";
-      void loadMasterChat().then(render);
-      render();
-    });
+    btn.addEventListener("click", () => { creatingMaster = true; render(); document.getElementById("cmp-master-name")?.focus(); });
+  });
+  document.querySelector("[data-cmp-create-master-cancel]")?.addEventListener("click", () => { creatingMaster = false; render(); });
+  document.querySelector("[data-cmp-create-master-submit]")?.addEventListener("click", async () => {
+    const name = (document.getElementById("cmp-master-name") as HTMLInputElement | null)?.value.trim() || t("Master");
+    const boxes = [...document.querySelectorAll<HTMLInputElement>("[data-cmp-master-member]")];
+    const selected = boxes.filter((b) => b.checked).map((b) => b.dataset.cmpMasterMember!);
+    if (selected.length === 0) { window.alert(t("Pick at least one member")); return; }
+    const card = { id: `master-${Date.now()}`, name };
+    masterCards = [...masterCards, card];
+    try { localStorage.setItem("sinaps.master.cards", JSON.stringify(masterCards)); } catch {}
+    creatingMaster = false;
+    selectedMasterId = card.id;
+    mobileTab = "ai";
+    await setMasterMembers(selected, boxes.map((b) => b.dataset.cmpMasterMember!));
+    render();
   });
   document.querySelectorAll<HTMLElement>("[data-cmp-master]").forEach((el) => {
     el.addEventListener("click", () => {
@@ -13772,7 +13802,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
   document.querySelectorAll<HTMLElement>("[data-cmp-new-group]").forEach((btn) => {
-    btn.addEventListener("click", () => openNewGroup());
+    btn.addEventListener("click", () => { creatingGroup = true; render(); document.getElementById("cmp-group-name")?.focus(); });
+  });
+  document.querySelector("[data-cmp-create-group-cancel]")?.addEventListener("click", () => { creatingGroup = false; render(); });
+  document.querySelector("[data-cmp-create-group-submit]")?.addEventListener("click", async () => {
+    const name = (document.getElementById("cmp-group-name") as HTMLInputElement | null)?.value.trim() ?? "";
+    const members = [...document.querySelectorAll<HTMLInputElement>("[data-cmp-group-member]")]
+      .filter((b) => b.checked)
+      .map((b) => { const [providerId, uuid] = b.dataset.cmpGroupMember!.split(/:(.+)/); return { providerId, uuid }; });
+    if (!name || members.length === 0) { window.alert(t("Give the group a name and pick at least one member.")); return; }
+    const before = new Set((snapshot?.groupChats ?? []).map((g) => g.id));
+    viewMode = "groups";
+    const ok = await callCommand("create_group_chat", { name, members });
+    if (!ok) return;
+    creatingGroup = false;
+    const created = (snapshot?.groupChats ?? []).find((g) => !before.has(g.id));
+    if (created && snapshot) snapshot.activeGroupId = created.id;
+    mobileGroupListOpen = false;
+    render();
   });
   document.querySelectorAll<HTMLElement>("[data-act^='master-']").forEach((btn) => {
     btn.addEventListener("click", async () => { await onMasterChatAction(btn.dataset.act!, btn); render(); });

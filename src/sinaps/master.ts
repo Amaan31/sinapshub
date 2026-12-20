@@ -110,7 +110,7 @@ function masterStage(v: MasterView): string {
   const lockedQuery = v.mode.type === "locked" ? v.mode.query : null;
   const agent = pickSelectedAgent(v.members, selectedAgentId, lockedQuery);
   if (!agent) {
-    return `<div class="sx-master-stage is-empty"><p class="sx-muted">${tHtml("No members yet: sign in to a Muse account or add an AI via API / CLI agent.")}</p></div>`;
+    return `<div class="sx-master-stage is-empty"><p class="sx-muted">${tHtml("No members yet")}</p></div>`;
   }
   const enabled = v.members.filter((m) => m.enabled);
   const many = enabled.length > 1;
@@ -235,8 +235,7 @@ export function masterPage(): string {
       <button class="sx-btn" data-act="master-members">${showMembers ? tHtml("Hide members") : tHtml("Members")} (${v.members.filter((m) => m.enabled).length})</button>
       <button class="sx-btn sx-danger" data-act="master-clear">${tHtml("Clear chat")}</button>
     </div>
-    <p class="sx-muted">${tHtml("One chat, many AIs behind it. If one runs out of quota, is rate limited, busy, errors, times out, is signed out or answers empty, the next one in the list continues with the same history. Switch with /pakai deepseek, /model claude, /auto, or \"pakai gemini ya\".")}</p>
-    ${showMembers ? `<div class="sx-master-members">${members || `<p class="sx-muted">${tHtml("No members yet: sign in to a Muse account or add an AI via API / CLI agent.")}</p>`}<p class="sx-muted">${tHtml("AI web pages (ChatGPT/Gemini/Claude websites) are not Master members yet.")}</p></div>` : ""}
+    ${showMembers ? `<div class="sx-master-members">${members || `<p class="sx-muted">${tHtml("No members yet")}</p>`}<p class="sx-muted">${tHtml("AI web pages (ChatGPT/Gemini/Claude websites) are not Master members yet.")}</p></div>` : ""}
     <div class="sx-master-log" id="master-log">${msgs || `<div class="sx-empty">${tHtml("Start chatting")}</div>`}
       ${busy ? `<div class="sx-master-msg is-ai"><div class="sx-muted">${tHtml("Answering…")}</div><div class="sx-pre" id="master-partial">${escapeHtml(partial)}</div></div>` : ""}
     </div>
@@ -338,4 +337,10 @@ export async function onMasterChange(el: HTMLElement): Promise<boolean> {
     return true;
   }
   return false;
+}
+
+/** Pilihan anggota dari alur Buat Master: yang dipilih aktif, sisanya nonaktif. */
+export async function setMasterMembersSelection(selected: string[], all: string[]): Promise<void> {
+  const disabled = all.filter((id) => !selected.includes(id));
+  view = await invoke<MasterView>("sinaps_master_set_members", { order: selected, disabled });
 }

@@ -2734,5 +2734,9 @@ export const english = {
   "Master name": "Master name",
   "One chat, many AIs behind it": "One chat, many AIs behind it",
   "No Master yet. Create one to chat with many AIs in one place.": "No Master yet. Create one to chat with many AIs in one place.",
+  "Pick members": "Pick members",
+  "Pick at least one member": "Pick at least one member",
+  "Group name": "Group name",
+  "No members yet": "No members yet",
   "Manage accounts": "Manage accounts",
 } as const;

@@ -61,7 +61,7 @@ import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
 import { initMcpmApprovals, loadMcpmStatus, mcpmCardBody, onMcpmAction } from "./mcpMachines";
 import { initMuseApi, loadMuseApiStatus, museApiCardBody, onMuseApiAction } from "./museApi";
-import { bindMasterStage, initMaster, loadMaster, masterPage, onMasterAction, onMasterChange } from "./master";
+import { bindMasterStage, initMaster, loadMaster, masterPage, onMasterAction, onMasterChange, setMasterMembersSelection } from "./master";
 import { confirmApprovalPin, ensureAdbUnlocked, promptPin, type AdbKeyStatus } from "./pinGate";
 import {
   RuangServerClient,
@@ -5728,6 +5728,7 @@ export function bindMasterChat(root: ParentNode): void { bindMasterStage(root); 
 export async function onMasterChatAction(act: string, btn: HTMLElement): Promise<void> { await onMasterAction(act, btn); }
 export async function onMasterChatChange(el: HTMLElement): Promise<boolean> { return onMasterChange(el); }
 export async function loadMasterChat(): Promise<void> { await loadMaster(); }
+export async function setMasterMembers(selected: string[], all: string[]): Promise<void> { await setMasterMembersSelection(selected, all); }
 
 export function openNewGroup(): void {
   officeTab = "rooms";
