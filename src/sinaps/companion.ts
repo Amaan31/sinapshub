@@ -1,6 +1,6 @@
 // Sinaps Hub companion discreet (permintaan Amaan 20 Des 2026).
 // Logika murni tampilan companion: struktur chat per aplikasi asal, filter
-// AI Saya, Mode Privasi, dan pilihan companion utama Beranda.
+// AI Saya, Mode Privasi, dan kartu AI baru dibuka di Rumah.
 
 export type CompanionFilter = "all" | "favorite" | "online";
 export type ChatStructure = "main-side" | "history";
@@ -45,16 +45,15 @@ export function companionAvatarMode(
   return avatarUrl && !privacyMode ? "photo" : "initial";
 }
 
-/** Kartu utama Beranda: akun aktif, lalu favorit online, favorit, online, pertama. */
-export function pickPrimaryCompanion<T extends CompanionItem>(
+/** Kartu Rumah: AI yang baru/terakhir dibuka, lalu akun aktif, lalu pertama. Bukan AI utama. */
+export function pickRecentCompanion<T extends CompanionItem>(
   items: T[],
+  recentKey: string | null,
   activeKey: string | null
 ): T | undefined {
   return (
+    items.find((i) => i.key === recentKey) ??
     items.find((i) => i.key === activeKey) ??
-    items.find((i) => i.favorite && i.online) ??
-    items.find((i) => i.favorite) ??
-    items.find((i) => i.online) ??
     items[0]
   );
 }

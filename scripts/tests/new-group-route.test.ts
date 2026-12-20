@@ -73,9 +73,9 @@ test("tambah perangkat: nama saja ditolak dengan pesan di form; relay/ADB saja b
   assert.match(hub, /Relay or ADB alone is enough; the HTTP address is not required then\./);
 });
 
-test("ruang server tampil di daftar Pesan utama dan ketuk membuka topiknya", () => {
+test("ruang server tampil di daftar Obrolan dan ketuk membuka topiknya", () => {
   const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
-  // Desktop + mobile sama-sama memasukkan baris ruang server ke daftar grup.
+  // Desktop dan Obrolan (Gelombang Z) memasukkan baris ruang server.
   assert.equal(main.match(/serverRoomRows\(\(\) => render\(\)\)/g)?.length, 2);
   assert.match(main, /data-open-server-room-id/);
   assert.match(main, /openServerRoomById\(roomId\)/);

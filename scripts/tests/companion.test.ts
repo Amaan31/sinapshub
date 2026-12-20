@@ -7,7 +7,7 @@ import {
   chatStructureFor,
   companionAvatarMode,
   filterCompanions,
-  pickPrimaryCompanion,
+  pickRecentCompanion,
 } from "../../src/sinaps/companion.ts";
 
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
@@ -39,16 +39,25 @@ test("Mode Privasi mengganti foto jadi inisial, tanpa foto tetap inisial", () =>
   assert.equal(companionAvatarMode(undefined, false), "initial");
 });
 
-test("companion utama: akun aktif menang, lalu favorit online", () => {
-  assert.equal(pickPrimaryCompanion(items, "api:3")?.key, "api:3");
-  assert.equal(pickPrimaryCompanion(items, null)?.key, "muse:1");
-  assert.equal(pickPrimaryCompanion([], null), undefined);
+test("kartu Rumah: AI yang baru dibuka menang, bukan AI utama", () => {
+  assert.equal(pickRecentCompanion(items, "chatgpt:2", "api:3")?.key, "chatgpt:2");
+  assert.equal(pickRecentCompanion(items, null, "api:3")?.key, "api:3");
+  assert.equal(pickRecentCompanion(items, "hilang", null)?.key, "muse:1");
+  assert.equal(pickRecentCompanion([], null, null), undefined);
 });
 
-test("navigasi bawah Beranda/AI Saya/Chat/Kantor/Profil dan layar companion terpasang", () => {
-  for (const label of ["Home", "My AI", "Chat", "Office", "Profile"]) {
+test("Gelombang Z: Rumah pilih AI, Obrolan chat, 4 tab, Master kartu AI", () => {
+  for (const label of ["Home", "Chats", "Office", "Profile"]) {
     assert.match(main, new RegExp(`tHtml\\("${label}"\\)`), label);
   }
+  assert.doesNotMatch(main, /data-mobile-tab="messages"/);
+  assert.doesNotMatch(main, /data-sinaps-open="master"/);
+  assert.match(main, /Create Master/);
+  assert.match(main, /data-cmp-master/);
+  assert.match(main, /New group/);
+  assert.match(main, /Recently opened/);
+  assert.match(main, /sinaps\.companion\.recent/);
+  assert.match(main, /renderCompanionGroups/);
   assert.match(main, /data-sinaps-open="office"/);
   assert.match(main, /renderMobileHomeTab/);
   assert.match(main, /renderMobileAiTab/);

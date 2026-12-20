@@ -5722,6 +5722,13 @@ export function openHub(target: Page = "home"): void {
  * memilih AI anggota lalu membuat ruang server (bila server sudah masuk) atau grup lokal
  * secara jujur (bila belum), dan langsung membukanya. Grup lokal lama tidak diubah.
  */
+/** Chat Master di tab Obrolan (Gelombang Z): kartu Master di Rumah membuka ini. */
+export function masterChatHtml(): string { return masterPage(); }
+export function bindMasterChat(root: ParentNode): void { bindMasterStage(root); }
+export async function onMasterChatAction(act: string, btn: HTMLElement): Promise<void> { await onMasterAction(act, btn); }
+export async function onMasterChatChange(el: HTMLElement): Promise<boolean> { return onMasterChange(el); }
+export async function loadMasterChat(): Promise<void> { await loadMaster(); }
+
 export function openNewGroup(): void {
   officeTab = "rooms";
   ruang.open = null;
