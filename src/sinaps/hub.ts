@@ -56,6 +56,7 @@ import {
 import "./sinaps.css";
 import { adbErrorText, openAdbControl } from "./adbControl";
 import { relayAddress, relaySetupProblem, validRelayId } from "./relay";
+import { isMemoryServerUrl, memoryServerUrl, recallUrl, setMemoryServerUrl } from "./memoryServer";
 import { sessionCardHtml, sessionKey, type SessionStatus, type SessionStore } from "./sessionStatus";
 import { openSshTerminal, sshErrorText } from "./sshTerminal";
 import { TERMUX_SSH_ADDR, TERMUX_SSH_USER, localDeviceHtml, localMachineCardHtml, localMachineName, termuxGuideText, type TermuxStatus } from "./localMachine";
@@ -261,7 +262,7 @@ interface Decision {
 
 type MachineKind = "mi9se" | "laptop" | "other" | "instabox" | "e2b" | "daytona" | "codespaces" | "kaggle" | "colab" | "freestyle" | "server" | "local";
 const MACHINE_KINDS: Array<{ id: MachineKind; label: string }> = [
-  { id: "mi9se", label: "Mi 9 SE" },
+  { id: "mi9se", label: "Phone server" },
   { id: "laptop", label: "Laptop" },
   { id: "instabox", label: "InstaBox" },
   { id: "e2b", label: "E2B" },
@@ -589,13 +590,9 @@ function meta(a: { providerId: string; uuid: string }): AccountMeta {
   return metas[key];
 }
 
-// Akun situs Rumah Amaan (dibuat diam-diam oleh tab Rumah) bukan akun AI: disembunyikan dari Hub.
+// Akun situs server memori pengguna (dibuat diam-diam saat dibuka) bukan akun AI: disembunyikan dari Hub.
 function isRumahUrl(url: string): boolean {
-  try {
-    return new URL(url).hostname === "rumah-amaan.youngsfarhan.workers.dev";
-  } catch {
-    return false;
-  }
+  return isMemoryServerUrl(url, memoryServerUrl());
 }
 
 function accounts(): AccountRecord[] {
@@ -1357,7 +1354,7 @@ function pageHome(): string {
       `<div class="sx-row">
         <button class="sx-btn" data-act="wake-all">${tHtml("Wake all")}</button>
         <button class="sx-btn" data-page="broadcast">${tHtml("Broadcast")}</button>
-        <button class="sx-btn" data-act="open-rumah">${tHtml("Open Rumah Amaan")}</button>
+        <button class="sx-btn" data-act="open-rumah">${tHtml("Open memory server")}</button>
         <button class="sx-btn" data-act="quota-sync">${tHtml("Refresh quotas")}</button>
       </div>${wakeStatus ? `<p class="sx-muted">${escapeHtml(wakeStatus)}</p>` : ""}`
     )}
@@ -2655,7 +2652,7 @@ function pageDevices(): string {
     )}
     ${card(
       t("My devices on Tailscale"),
-      `<p class="sx-muted">${tHtml("Save the Tailscale address of the Mi 9 SE or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.")}</p>
+      `<p class="sx-muted">${tHtml("Save the Tailscale address of the phone server or a laptop (100.x.y.z:port or name.ts.net). The check works only when this phone is connected to Tailscale.")}</p>
        <p class="sx-muted">${tHtml("Machines saved here form the machine pool for accounts (Accounts > Work machines). For a cloud sandbox, pick its type and write the machine name or ID as the address; its key stays in the vault below.")}</p>
        <p class="sx-muted">${tHtml("All accounts and AIs share these machines. While an AI or the terminal works on a machine it is locked for others, who queue or pick a free machine. The lock is released when the task ends, or automatically when no heartbeat arrives within the time below.")}</p>
        <div class="sx-row">
@@ -2666,10 +2663,10 @@ function pageDevices(): string {
        <p class="sx-muted">${tHtml("Fill in a name plus at least one path: HTTP address, ADB, relay ID, or SSH. Relay or ADB alone is enough; the HTTP address is not required then.")}</p>
        ${devAddError ? `<div class="sx-status warn" role="alert">${escapeHtml(devAddError)}</div>` : ""}
        <div class="sx-row">
-         <input id="dev-name" class="sx-input" maxlength="40" value="${escapeHtml(devDraft.name ?? "")}" placeholder="${tHtml("Name, e.g. Mi 9 SE")}"/>
+         <input id="dev-name" class="sx-input" maxlength="40" value="${escapeHtml(devDraft.name ?? "")}" placeholder="${tHtml("Name, e.g. Phone server")}"/>
          <input id="dev-addr" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.address ?? "")}" placeholder="http://100.x.y.z:8080"/>
          <input id="dev-adb" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.adb ?? "")}" placeholder="${tHtml("ADB address (optional), e.g. 100.x.y.z:5555")}"/>
-         <input id="dev-relay" class="sx-input" maxlength="32" value="${escapeHtml(devDraft.relay ?? "")}" placeholder="${tHtml("Relay machine ID (optional), e.g. mi9se")}"/>
+         <input id="dev-relay" class="sx-input" maxlength="32" value="${escapeHtml(devDraft.relay ?? "")}" placeholder="${tHtml("Relay machine ID (optional), e.g. my-server")}"/>
          <input id="dev-ssh" class="sx-input" maxlength="120" value="${escapeHtml(devDraft.ssh ?? "")}" placeholder="${tHtml("SSH address (optional), e.g. 100.x.y.z:22")}"/>
          <input id="dev-ssh-user" class="sx-input" maxlength="32" value="${escapeHtml(devDraft.sshUser ?? "")}" placeholder="${tHtml("SSH user, e.g. ubuntu")}"/>
          <select id="dev-kind" class="sx-select">${MACHINE_KINDS.filter((x) => x.id !== "local").map((x) => `<option value="${x.id}" ${devDraft.kind === x.id ? "selected" : ""}>${tHtml(x.label)}</option>`).join("")}</select>
@@ -3293,8 +3290,9 @@ async function broadcast(text: string, targets: AccountKey[], useMemory: boolean
 }
 
 async function openRumah(): Promise<void> {
-  const url = "https://rumah-amaan.youngsfarhan.workers.dev/";
-  await openSite("Rumah Amaan", url, "");
+  const url = memoryServerUrl();
+  if (!url) throw new Error(t("Memory server is not set up yet"));
+  await openSite(t("Memory server"), url, "");
 }
 
 async function openSite(name: string, url: string, hosts: string): Promise<void> {
@@ -3738,13 +3736,24 @@ async function onClick(ev: Event): Promise<void> {
         mcpPairing = null;
       });
       return;
+    case "memory-server-save": {
+      const saved = setMemoryServerUrl(val("memory-server-url"));
+      setFlash(saved ? t("Memory server saved") : t("Enter a valid https URL"));
+      render();
+      return;
+    }
+    case "memory-server-remove":
+      setMemoryServerUrl("");
+      setFlash(t("Memory server removed"));
+      render();
+      return;
     case "rumah-key": {
       if (!vaultUnlocked()) {
         page = "security";
         setFlash(t("Unlock the vault first"));
         return;
       }
-      const value = window.prompt(t("Paste your Rumah Amaan AI key"))?.trim();
+      const value = window.prompt(t("Paste your memory server AI key"))?.trim();
       if (value === undefined) return;
       await guard("vault", () => vaultSet("rumah.key", value || null));
       return;
@@ -4595,13 +4604,13 @@ async function onClick(ev: Event): Promise<void> {
       const sshUser = val("dev-ssh-user").trim();
       devDraft = { name: val("dev-name"), address, adb, relay, ssh, sshUser, kind: val("dev-kind") };
       if (!address && !adb && !relay && !ssh) {
-        devAddError = t("Not saved yet: fill in at least one path besides the name — HTTP address, ADB address, relay ID (e.g. mi9se), or SSH address. Relay or ADB alone is enough.");
+        devAddError = t("Not saved yet: fill in at least one path besides the name — HTTP address, ADB address, relay ID (e.g. my-server), or SSH address. Relay or ADB alone is enough.");
         render();
         document.getElementById("dev-relay")?.focus();
         return;
       }
       if (relay && !validRelayId(relay)) {
-        devAddError = t("The relay machine ID is not valid. Use lowercase letters, numbers or dash, starting with a letter or number (max 32), e.g. mi9se.");
+        devAddError = t("The relay machine ID is not valid. Use lowercase letters, numbers or dash, starting with a letter or number (max 32), e.g. my-server.");
         render();
         return;
       }
@@ -4644,11 +4653,11 @@ async function onClick(ev: Event): Promise<void> {
     case "dev-relay": {
       const d = devices.find((x) => x.id === id);
       if (!d) return;
-      const value = window.prompt(t("Relay machine ID (lowercase letters, numbers or dash, e.g. mi9se). Leave empty to remove."), d.relay ?? "");
+      const value = window.prompt(t("Relay machine ID (lowercase letters, numbers or dash, e.g. my-server). Leave empty to remove."), d.relay ?? "");
       if (value === null) return;
       const relay = value.trim();
       if (relay && !validRelayId(relay)) {
-        setFlash(t("The relay machine ID is not valid. Use lowercase letters, numbers or dash, starting with a letter or number (max 32), e.g. mi9se."));
+        setFlash(t("The relay machine ID is not valid. Use lowercase letters, numbers or dash, starting with a letter or number (max 32), e.g. my-server."));
         return;
       }
       if (relay !== (d.relay ?? "")) d.adbConfirmed = false;
@@ -5524,14 +5533,13 @@ function mcpPairingHtml(): string {
       : `<div class="sx-row"><button class="sx-btn" data-act="mcp-pair-start">${tHtml("Create pairing code")}</button></div>`}`;
 }
 
-// ======================= Agen baca Rumah Amaan =======================
-// Memakai API Ingatan Rumah Amaan (GET /ingatan/api/recall) dengan kunci AI yang disimpan di brankas
-// sebagai "rumah.key". Tanpa kunci: "Belum diatur". Hasil hanya dikirim ke akun yang dipilih pengguna.
-const RUMAH_RECALL_URL = "https://rumah-amaan.youngsfarhan.workers.dev/ingatan/api/recall";
+// ======================= Server memori opsional =======================
+// Server Ingatan/Pustaka milik pengguna sendiri, dikonfigurasi lewat kartu ini.
+// Tanpa URL yang dipasang pengguna, fitur ini mati dan tidak ada server bawaan.
 let rumahResult = "";
 
 function rumahConfigured(): boolean {
-  return vaultUnlocked() && Boolean(vaultGet("rumah.key"));
+  return Boolean(memoryServerUrl()) && vaultUnlocked() && Boolean(vaultGet("rumah.key"));
 }
 
 function rumahCard(): string {
@@ -5541,9 +5549,10 @@ function rumahCard(): string {
     .join("");
   const ready = rumahConfigured();
   return card(
-    t("Agents read Rumah Amaan"),
-    `<p>${ready ? `<span class="sx-tag ok">${tHtml("Key saved")}</span>` : `<span class="sx-tag">${tHtml("Not set up yet")}</span>`}</p>
-     <p class="sx-muted">${tHtml("Searches Rumah Amaan's Ingatan with your AI key (saved in the vault as rumah.key) and sends the result to the account you pick.")}</p>
+    t("Memory server (optional)"),
+    `<p>${memoryServerUrl() ? `<span class="sx-tag ok">${escapeHtml(memoryServerUrl() ?? "")}</span>` : `<span class="sx-tag">${tHtml("Not set up yet")}</span>`}</p>
+     <p class="sx-muted">${tHtml("Optional: connect your own memory/library server. Nothing is built in; fill in your own server URL to use it. Agents can search it with your AI key (saved in the vault) and send results to the account you pick.")}</p>
+     <div class="sx-row"><input id="memory-server-url" class="sx-input" placeholder="https://memory.example.com/" value="${escapeHtml(memoryServerUrl() ?? "")}"/><button class="sx-btn" data-act="memory-server-save">${tHtml("Save")}</button>${memoryServerUrl() ? `<button class="sx-btn sx-danger" data-act="memory-server-remove">${tHtml("Remove")}</button><button class="sx-btn" data-act="open-rumah">${tHtml("Open memory server")}</button>` : ""}</div>
      ${vaultUnlocked()
        ? `<div class="sx-row"><button class="sx-btn" data-act="rumah-key">${ready ? tHtml("Change key") : tHtml("Add key")}</button></div>`
        : `<p class="sx-muted">${tHtml("Unlock the vault in Security to use saved keys.")}</p>`}
@@ -5561,14 +5570,16 @@ async function rumahAsk(q: string, accKey: string): Promise<void> {
   const acc = findAcc(accKey);
   if (!key) throw new Error(t("Not set up yet"));
   if (!acc) throw new Error(t("Choose an account"));
-  const url = `${RUMAH_RECALL_URL}?q=${encodeURIComponent(q)}&n=8`;
+  const base = memoryServerUrl();
+  if (!base) throw new Error(t("Memory server is not set up yet"));
+  const url = recallUrl(base, q);
   const res = await invoke<{ status: number; body: string }>("sinaps_http_request", {
     request: { method: "GET", url, headers: { Authorization: `Bearer ${key}` } },
   });
   if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 200)}`);
   const body = res.body.slice(0, 6000);
   rumahResult = body;
-  await sendTo(acc, `${t("Notes from Rumah Amaan for")} "${q}":\n${body}`);
+  await sendTo(acc, `${t("Notes from memory server for")} "${q}":\n${body}`);
   setFlash(t("Sent to {0}", accLabel(acc)));
 }
 
@@ -5805,9 +5816,14 @@ export function close(): void {
   if (snap) snapshotSink?.(snap);
 }
 
-export function openRumahAmaan(): void {
+export function openMemoryServer(): void {
+  if (!memoryServerUrl()) {
+    openHub("devices");
+    setFlash(t("Add your own memory server URL to enable this optional feature"));
+    return;
+  }
   void openRumah().catch((e) => {
-    openHub("home");
+    openHub("devices");
     setFlash(errText(e));
   });
 }

@@ -1,7 +1,7 @@
 // Sinaps Hub: alat tambahan untuk tab Hub (Perangkat & monitor sumber daya).
 // - sinaps_http_request: panggilan HTTPS ke daftar host yang diizinkan saja (API mesin cloud
 //   milik pengguna sendiri: InstaBox, Freestyle, E2B, Daytona, GitHub Codespaces, Kaggle,
-//   Rumah Amaan, API gambar OpenAI/xAI untuk avatar AI). Key dikirim dari brankas terenkripsi di HP, tidak disimpan di sini.
+//   server memori pengguna lewat suffix workers.dev/supabase.co, API gambar OpenAI/xAI untuk avatar AI). Key dikirim dari brankas terenkripsi di HP, tidak disimpan di sini.
 // - sinaps_resource_usage: RAM/CPU proses app (Linux/Android lewat /proc). Per akun tidak bisa
 //   diukur terpisah karena semua WebView berbagi proses renderer; UI menampilkan total app +
 //   akun mana yang sedang hangat.
@@ -18,7 +18,6 @@ const ALLOWED_HOSTS: &[&str] = &[
   "app.daytona.io",
   "api.github.com",
   "www.kaggle.com",
-  "rumah-amaan.youngsfarhan.workers.dev",
   // Avatar bikinan AI (key API gambar milik pengguna sendiri)
   "api.openai.com",
   "api.x.ai",
@@ -206,7 +205,7 @@ mod tests {
   #[test]
   fn tailnet_only_get() {
     assert!(tailnet_get_allowed("http://100.101.2.3:8080/", "GET"));
-    assert!(tailnet_get_allowed("https://mi9se.tail1234.ts.net/", "get"));
+    assert!(tailnet_get_allowed("https://server.tail1234.ts.net/", "get"));
     assert!(!tailnet_get_allowed("http://100.101.2.3:8080/", "POST"));
     assert!(!tailnet_get_allowed("http://100.200.2.3/", "GET"));
     assert!(!tailnet_get_allowed("http://192.168.1.2/", "GET"));

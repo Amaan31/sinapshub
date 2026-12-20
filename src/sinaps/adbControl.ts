@@ -103,7 +103,7 @@ export function adbErrorText(e: unknown, address = ""): string {
   const withDetail = (text: string): string => (relayDetail ? `${text} (${relayDetail})` : text);
   switch (relayErrorKind(raw)) {
     case "offline":
-      return withDetail(t("The relay agent is offline. The Mi 9 SE or its container may be off, or the relay agent is not running yet. Start it there, then press Reconnect."));
+      return withDetail(t("The relay agent is offline. The device or its container may be off, or the relay agent is not running yet. Start it there, then press Reconnect."));
     case "unauthorized":
       return withDetail(t("The relay rejected the device token. Check that the Cloudflare device token saved in the vault matches the Worker (Office > Server & safeguards)."));
     case "busy":
@@ -542,7 +542,7 @@ async function acquireLease(s: NonNullable<typeof session>): Promise<boolean> {
   const req = {
     machineRef: s.machineRef,
     machineLabel: s.name,
-    holder: { kind: "control", id: s.holderId, label: t("Amaan (Control)") },
+    holder: { kind: "control", id: s.holderId, label: t("You (Control)") },
     task: t("Control screen"),
     wait: false,
   };

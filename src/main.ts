@@ -85,11 +85,7 @@ function isCustomSiteProvider(state: ManagerSnapshot, providerId: string): boole
 }
 
 function isRumahAmaanUrl(url: string): boolean {
-  try {
-    return new URL(url).hostname === "rumah-amaan.youngsfarhan.workers.dev";
-  } catch {
-    return false;
-  }
+  return isMemoryServerUrl(url, memoryServerUrl());
 }
 
 function localizeAccountAlias(alias: string | null | undefined): string {
@@ -98,9 +94,10 @@ function localizeAccountAlias(alias: string | null | undefined): string {
 }
 import "./styles.css";
 import "./sinaps/sinaps-ui.css";
-import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openRumahAmaan, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openMemoryServer, openServerRoomById, serverRoomRows } from "./sinaps/hub";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
+import { isMemoryServerUrl, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import type {
   AccountKey,
@@ -3657,7 +3654,7 @@ async function openCommunityModal(force = false): Promise<void> {
 }
 
 function renderAppLogoSvg(className: string): string {
-  // Logo pilihan Amaan (20 Des 2026): S dua tangan menggapai otak amber.
+  // Logo Sinaps Hub: S dua tangan menggapai otak amber.
   return `<img class="${className}" src="/logos/app-logo.svg" alt="Sinaps Hub" />`;
 }
 
@@ -3780,7 +3777,7 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
           <span class="wx-rail-icon">${ICON_SINAPS_HUB}<span class="wx-badge-dot" data-sinaps-badge hidden></span></span>
           <span class="wx-rail-label">${tHtml("Hub")}</span>
         </button>
-        <button class="wx-rail-btn" data-sinaps-open="rumah" title="${tHtml("Rumah Amaan")}" type="button">
+        <button class="wx-rail-btn" data-sinaps-open="rumah" title="${tHtml("Memory server")}" type="button">
           <span class="wx-rail-icon">${ICON_SINAPS_HOME}</span>
           <span class="wx-rail-label">${tHtml("Home")}</span>
         </button>
@@ -8498,7 +8495,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const busyPool = saving || testing || subFetching || freeFetching;
     const editing = Boolean(ppModal.poolId);
     const countryDraft = (ppModal.countryDraft ?? "").toUpperCase();
-    // Sinaps Hub: Rumah Amaan bukan akun AI, jadi tidak ditawarkan untuk ditautkan ke pool proxy.
+    // Sinaps Hub: server memori bukan akun AI, jadi tidak ditawarkan untuk ditautkan ke pool proxy.
     const poolAccounts = proxyPoolCandidateAccounts(state);
     const providerMap = new Map(state.providers.map((p) => [p.id, localizeProviderShortName(p)]));
     const isDesktop = !isMobilePlatform(platform);
@@ -10214,7 +10211,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
           </button>
           <button class="me-cell" data-sinaps-open="rumah" type="button">
             <span class="me-cell-icon">${ICON_SINAPS_HOME}</span>
-            <span class="me-cell-main"><span class="me-cell-label">${tHtml("Rumah Amaan")}</span><span class="me-cell-sub">${tHtml("Ingatan and Pustaka")}</span></span>
+            <span class="me-cell-main"><span class="me-cell-label">${tHtml("Memory server (optional)")}</span><span class="me-cell-sub">${memoryServerUrl() ? escapeHtml(memoryServerUrl() ?? "") : tHtml("Not set up yet — add your own server")}</span></span>
             <span class="me-cell-arrow">›</span>
           </button>
         </div>
@@ -21983,7 +21980,7 @@ async function bootstrap(): Promise<void> {
     const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-sinaps-open]");
     if (!el) return;
     ev.preventDefault();
-    if (el.dataset.sinapsOpen === "rumah") openRumahAmaan();
+    if (el.dataset.sinapsOpen === "rumah") openMemoryServer();
     else if (el.dataset.sinapsOpen === "office") openHub("office");
     else if (el.dataset.sinapsOpen === "master") openHub("master");
     else openHub();

@@ -1310,9 +1310,9 @@ mod tests {
 
   #[test]
   fn address_normalization() {
-    assert_eq!(normalize_address("100.88.202.60:5555").unwrap(), "100.88.202.60:5555");
-    assert_eq!(normalize_address(" 100.88.202.60 ").unwrap(), "100.88.202.60:5555");
-    assert_eq!(normalize_address("adb://mi9se.tail1234.ts.net:5037").unwrap(), "mi9se.tail1234.ts.net:5037");
+    assert_eq!(normalize_address("100.64.0.5:5555").unwrap(), "100.64.0.5:5555");
+    assert_eq!(normalize_address(" 100.64.0.5 ").unwrap(), "100.64.0.5:5555");
+    assert_eq!(normalize_address("adb://server.tail1234.ts.net:5037").unwrap(), "server.tail1234.ts.net:5037");
     assert_eq!(normalize_address("[fd7a:115c::1]:5555").unwrap(), "[fd7a:115c::1]:5555");
     assert_eq!(normalize_address("[fd7a:115c::1]").unwrap(), "[fd7a:115c::1]:5555");
     assert_eq!(normalize_address("relay:mi9se").unwrap(), "relay:mi9se");

@@ -156,7 +156,7 @@ async function acquireLease(): Promise<boolean> {
   const req = {
     machineRef: c.machineRef,
     machineLabel: c.name,
-    holder: { kind: "terminal", id: c.holderId, label: t("Amaan (terminal)") },
+    holder: { kind: "terminal", id: c.holderId, label: t("You (terminal)") },
     task: c.local ? t("Local terminal") : t("Terminal SSH"),
     wait: false,
   };

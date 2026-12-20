@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { isRelayAddress, relayAddress, relayErrorKind, relaySetupProblem, validRelayId } from "../../src/sinaps/relay.ts";
 
 test("id mesin relay sah/tidak sah (sama dengan validasi Rust)", () => {
-  assert.equal(validRelayId("mi9se"), true);
+  assert.equal(validRelayId("my-server"), true);
   assert.equal(validRelayId("mi-9se"), true);
   assert.equal(validRelayId("mi-9.se_1"), false);
   assert.equal(validRelayId(""), false);
@@ -16,10 +16,10 @@ test("id mesin relay sah/tidak sah (sama dengan validasi Rust)", () => {
 });
 
 test("alamat relay:<id>", () => {
-  assert.equal(relayAddress("mi9se"), "relay:mi9se");
+  assert.equal(relayAddress("my-server"), "relay:mi9se");
   assert.equal(isRelayAddress("relay:mi9se"), true);
   assert.equal(isRelayAddress("relay:"), false);
-  assert.equal(isRelayAddress("100.88.202.60:5555"), false);
+  assert.equal(isRelayAddress("100.64.0.5:5555"), false);
 });
 
 test("kode galat relay dari Rust terpetakan, termasuk yang terbungkus ADB_IO", () => {

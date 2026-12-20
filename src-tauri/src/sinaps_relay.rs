@@ -597,9 +597,9 @@ mod tests {
 
   #[test]
   fn machine_ids() {
-    assert_eq!(machine_id_of("relay:mi9se"), Some("mi9se"));
+    assert_eq!(machine_id_of("relay:mi9se"), Some("my-server"));
     assert_eq!(machine_id_of("relay:mi-9se"), Some("mi-9se"));
-    for bad in ["relay:", "relay:a b", "relay:a/b", "relay:a:b", "relay:Mi9se", "relay:mi_9se", "relay:mi.9se", "relay:-mi9se", "100.88.202.60:5555", "relay"] {
+    for bad in ["relay:", "relay:a b", "relay:a/b", "relay:a:b", "relay:Mi9se", "relay:mi_9se", "relay:mi.9se", "relay:-mi9se", "100.64.0.5:5555", "relay"] {
       assert_eq!(machine_id_of(bad), None, "{bad}");
     }
     assert!(valid_machine_id(&"x".repeat(32)));
@@ -609,19 +609,19 @@ mod tests {
   #[test]
   fn ws_urls() {
     assert_eq!(
-      ws_url("https://sinaps-kantor-mirror.amaan.workers.dev", "mi9se").unwrap(),
-      "wss://sinaps-kantor-mirror.amaan.workers.dev/v1/relay/ws?machine=mi9se&role=app"
+      ws_url("https://sinaps-kantor-mirror.example.workers.dev", "my-server").unwrap(),
+      "wss://sinaps-kantor-mirror.example.workers.dev/v1/relay/ws?machine=my-server&role=app"
     );
     assert_eq!(
-      ws_url("https://example.workers.dev/", "mi9se").unwrap(),
-      "wss://example.workers.dev/v1/relay/ws?machine=mi9se&role=app"
+      ws_url("https://example.workers.dev/", "my-server").unwrap(),
+      "wss://example.workers.dev/v1/relay/ws?machine=my-server&role=app"
     );
     assert_eq!(
-      ws_url("http://127.0.0.1:8787", "mi9se").unwrap(),
-      "ws://127.0.0.1:8787/v1/relay/ws?machine=mi9se&role=app"
+      ws_url("http://127.0.0.1:8787", "my-server").unwrap(),
+      "ws://127.0.0.1:8787/v1/relay/ws?machine=my-server&role=app"
     );
     for bad in ["http://example.workers.dev", "ftp://x", "https://", "https://a b", "https://x?y=1", ""] {
-      assert!(ws_url(bad, "mi9se").is_err(), "{bad}");
+      assert!(ws_url(bad, "my-server").is_err(), "{bad}");
     }
   }
 
