@@ -944,3 +944,52 @@ select {
 .wx-mobile .me-cell:nth-child(6) .me-cell-icon { background: #2ec4b6; }
 .wx-mobile .me-cell:nth-child(7) .me-cell-icon { background: #5b8def; }
 .wx-mobile .me-cell:nth-child(8) .me-cell-icon { background: #e17055; }
+
+/* Companion discreet (20 Des 2026): Beranda ringkas, AI Saya grid, profil + thread.
+   Aksen pink hanya untuk aksi utama/favorit; status dot menandai keadaan nyata. */
+.cmp-scroll{padding:14px 14px 96px;display:flex;flex-direction:column;gap:12px}
+.cmp-header{gap:8px}
+.cmp-privacy.on{color:#f06ba8}
+.cmp-home-card{display:flex;gap:14px;width:100%;text-align:left;background:var(--card,#17242f);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:12px;color:inherit;cursor:pointer}
+.cmp-home-photo{width:104px;height:132px;object-fit:cover;border-radius:14px;flex:none;background:#24384a}
+.cmp-home-meta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.cmp-home-name{font-size:22px;font-weight:700;line-height:1.15}
+.cmp-role{font-size:12px;opacity:.72}
+.cmp-preview{font-size:13px;opacity:.85;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cmp-status{display:inline-flex;align-items:center;gap:5px;font-size:11px;opacity:.9}
+.cmp-status i,.cmp-dot{width:8px;height:8px;border-radius:50%;background:#8a9ba8;flex:none}
+.cmp-status.online i,.cmp-dot.online{background:#35c759}
+.cmp-status.low i,.cmp-dot.low{background:#f5a623}
+.cmp-status.limited i,.cmp-dot.limited,.cmp-status.offline i,.cmp-dot.offline{background:#e5484d}
+.cmp-home-actions{display:flex;align-items:center;gap:8px;margin-top:auto}
+.cmp-btn-main{background:#e7548f;color:#fff;border-radius:999px;padding:7px 18px;font-weight:600;font-size:13px}
+.cmp-section-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;margin-top:6px}
+.cmp-list{display:flex;flex-direction:column;gap:8px}
+.cmp-row{display:flex;align-items:center;gap:12px;background:var(--card,#17242f);border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:10px 12px;cursor:pointer;min-height:56px}
+.cmp-row-avatar{position:relative;flex:none}
+.cmp-avatar{width:46px;height:46px;border-radius:50%;object-fit:cover;display:block;background:#24384a}
+.cmp-dot{position:absolute;right:0;bottom:1px;border:2px solid var(--bg,#0f1a24)}
+.cmp-row-meta{display:flex;flex-direction:column;min-width:0;flex:1}
+.cmp-row-name{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmp-initial{display:flex;align-items:center;justify-content:center;font-weight:700;color:#cfe3f2}
+.cmp-fav{background:none;border:0;font-size:19px;color:#8a9ba8;cursor:pointer;padding:8px;flex:none}
+.cmp-fav.on{color:#f06ba8}
+.cmp-chips{display:flex;gap:8px;padding:0 14px 10px}
+.cmp-chip{border:1px solid rgba(255,255,255,.14);background:transparent;color:inherit;border-radius:999px;padding:7px 14px;cursor:pointer}
+.cmp-chip.active{background:#e7548f;border-color:#e7548f;color:#fff;font-weight:650}
+.cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.cmp-card{position:relative;background:var(--card,#17242f);border:1px solid rgba(255,255,255,.07);border-radius:18px;overflow:hidden;cursor:pointer}
+.cmp-card-photo-wrap{position:relative;display:block}
+.cmp-card-photo{width:100%;aspect-ratio:4/5;object-fit:cover;display:block;background:#24384a;font-size:44px}
+.cmp-card-photo-wrap .cmp-status{position:absolute;left:8px;top:8px;background:rgba(10,18,26,.72);border-radius:999px;padding:3px 8px;color:#fff}
+.cmp-badge{position:absolute;right:8px;top:8px}
+.cmp-card-meta{display:flex;flex-direction:column;padding:10px 12px 12px}
+.cmp-card .cmp-fav{position:absolute;right:2px;bottom:2px}
+.cmp-profile-card{display:flex;gap:14px;align-items:center;background:var(--card,#17242f);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:12px}
+.cmp-profile-photo{width:76px;height:96px;object-fit:cover;border-radius:14px;flex:none;background:#24384a;font-size:30px}
+.cmp-thread{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--card,#17242f);border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:12px;color:inherit;cursor:pointer}
+.cmp-thread.pinned{border-color:rgba(231,84,143,.55)}
+.cmp-thread-meta{display:flex;flex-direction:column;min-width:0;flex:1;gap:2px}
+.cmp-pin{font-size:11px;color:#f06ba8;font-weight:700;flex:none}
+.cmp-empty{font-size:13px;opacity:.75;padding:4px 2px}
+.cmp-new-thread{border:1px dashed rgba(255,255,255,.25);background:transparent;color:inherit;border-radius:16px;padding:13px;cursor:pointer;font-weight:650}
