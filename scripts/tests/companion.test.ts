@@ -108,23 +108,18 @@ test("motion reel whys.ux: ease-out, stagger 50ms, press scale .96, durasi 200-3
   assert.match(main, /--i:/, "item kartu AI membawa indeks stagger");
 });
 
-test("splash logo bergerak: cream, ease-out singkat, lepas saat render pertama", () => {
+test("splash logo asli statis: cream, tanpa gambar ulang/animasi, lepas saat siap", () => {
   const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
   assert.match(index, /id="sx-splash"/);
-  assert.match(index, /<svg/, "logo digambar vektor, bukan raster sekelebat");
+  assert.match(index, /<img src="\/logos\/app-logo\.svg"/, "logo asli, bukan gambar ulang vektor");
   assert.match(index, /#F4ECDF/i);
-  assert.match(index, /cubic-bezier\(0\.22,1,0\.36,1\)/);
-  assert.match(index, /900ms/);
+  assert.doesNotMatch(index, /sx-hand-top|sx-hand-bottom|sx-brain|@keyframes/, "tanpa animasi elemen");
   assert.doesNotMatch(index, /linear|glow|linear-gradient/);
   assert.match(main, /sx-splash/);
+  assert.doesNotMatch(main, /1000 - performance\.now/, "splash tidak ditahan minimal");
 });
 
-test("splash tangan+otak bergerak terpisah, banner opsional ringkas", () => {
-  const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
-  assert.match(index, /sx-hand-top/, "tangan atas elemen sendiri");
-  assert.match(index, /sx-hand-bottom/, "tangan bawah elemen sendiri");
-  assert.match(index, /sx-brain/, "otak elemen sendiri");
-  assert.match(index, /900ms|1000ms|1s/, "durasi splash terasa");
+test("banner opsional ringkas", () => {
   assert.doesNotMatch(hub, /to enable this optional feature|Memory server \(optional\): add/, "kalimat lama dibuang");
   assert.match(hub, /Add your own memory server URL to enable this feature \(optional\)/, "banner fitur ini (opsional)");
   const idLocale = readFileSync(new URL("../../src/locales/id.ts", import.meta.url), "utf8");

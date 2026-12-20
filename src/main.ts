@@ -13033,14 +13033,10 @@ function render(): void {
   if (!root || !snapshot) return;
   const splash = document.getElementById("sx-splash");
   if (splash && !splash.classList.contains("done") && !splash.dataset.releasing) {
-    // Tangan+otak bergerak 900ms: jangan lepas sekelebat, tapi jangan tahan app.
+    // Splash logo asli statis: lepas begitu app siap.
     splash.dataset.releasing = "1";
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const wait = reduced ? 0 : Math.max(0, 1000 - performance.now());
-    window.setTimeout(() => {
-      splash.classList.add("done");
-      window.setTimeout(() => splash.remove(), 240);
-    }, wait);
+    splash.classList.add("done");
+    window.setTimeout(() => splash.remove(), 240);
   }
   const sameModal = modal.kind !== "none" && modal.kind === lastRenderedModalKind;
   saveScrollPosition(sameModal);

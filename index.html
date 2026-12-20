@@ -7,34 +7,13 @@
     <title>Sinaps Hub</title>
     <style>
       #sx-splash{position:fixed;inset:0;z-index:999;background:#F4ECDF;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;transition:opacity 220ms cubic-bezier(0.22,1,0.36,1)}
-      #sx-splash svg{width:168px;height:168px}
-      #sx-splash .sx-hand-top{animation:sx-reach-top 900ms cubic-bezier(0.22,1,0.36,1) both}
-      #sx-splash .sx-hand-bottom{animation:sx-reach-bottom 900ms cubic-bezier(0.22,1,0.36,1) both}
-      #sx-splash .sx-brain{transform-origin:100px 100px;animation:sx-brain-in 900ms cubic-bezier(0.22,1,0.36,1) both}
-      #sx-splash span{font:600 20px system-ui,sans-serif;color:#173a4d;animation:sx-splash-name 900ms cubic-bezier(0.22,1,0.36,1) both}
+      #sx-splash img{width:168px;height:168px}
+      #sx-splash span{font:600 20px system-ui,sans-serif;color:#173a4d}
       #sx-splash.done{opacity:0;pointer-events:none}
-      @keyframes sx-reach-top{0%{opacity:0;transform:translate(26px,-26px)}55%{opacity:1}100%{opacity:1;transform:none}}
-      @keyframes sx-reach-bottom{0%{opacity:0;transform:translate(-26px,26px)}55%{opacity:1}100%{opacity:1;transform:none}}
-      @keyframes sx-brain-in{0%,35%{opacity:0;transform:scale(.4)}70%{opacity:1;transform:scale(1.12)}100%{opacity:1;transform:scale(1)}}
-      @keyframes sx-splash-name{0%,45%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:none}}
-      @media (prefers-reduced-motion:reduce){#sx-splash .sx-hand-top,#sx-splash .sx-hand-bottom,#sx-splash .sx-brain,#sx-splash span{animation:none}}
     </style>
   </head>
   <body>
-    <div id="sx-splash" aria-hidden="true"><svg viewBox="0 0 200 200" role="img" aria-label="Sinaps Hub">
-      <g class="sx-hand-top" fill="none" stroke="#0e7c86" stroke-width="13" stroke-linecap="round">
-        <path d="M150 38 C118 30 84 44 80 72 C78 86 86 94 96 96"/>
-        <path d="M96 96 l14 -4 M97 101 l13 3" stroke-width="7"/>
-      </g>
-      <g class="sx-hand-bottom" fill="none" stroke="#173a4d" stroke-width="13" stroke-linecap="round">
-        <path d="M50 162 C82 170 116 156 120 128 C122 114 114 106 104 104"/>
-        <path d="M104 104 l-14 4 M103 99 l-13 -3" stroke-width="7"/>
-      </g>
-      <g class="sx-brain">
-        <circle cx="100" cy="100" r="17" fill="#e8a33d"/>
-        <path d="M92 94 c4 -5 12 -5 15 1 M90 104 c5 4 13 4 18 -1 M100 86 v28" fill="none" stroke="#173a4d" stroke-width="3" stroke-linecap="round"/>
-      </g>
-    </svg><span>Sinaps Hub</span></div>
+    <div id="sx-splash" aria-hidden="true"><img src="/logos/app-logo.svg" alt="" /><span>Sinaps Hub</span></div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
