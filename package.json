@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/check-acl.mjs && tsc && vite build",
+    "build": "node scripts/decode-splash.mjs && node scripts/check-acl.mjs && tsc && vite build",
     "check:acl": "node scripts/check-acl.mjs",
     "preview": "vite preview",
     "tauri": "tauri",

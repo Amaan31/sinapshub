@@ -108,23 +108,18 @@ test("motion reel whys.ux: ease-out, stagger 50ms, press scale .96, durasi 200-3
   assert.match(main, /--i:/, "item kartu AI membawa indeks stagger");
 });
 
-test("splash logo asli bergerak: layer masking gambar asli menyatu jadi logo utuh", () => {
+test("splash video kiriman Amaan: autoplay muted, fallback logo asli", () => {
   const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
   assert.match(index, /id="sx-splash"/);
-  for (const layer of ["splash-atas", "splash-bawah", "splash-otak"]) {
-    assert.match(index, new RegExp(`/logos/${layer}\\.svg`), `layer ${layer} dari masking logo asli`);
-    const svg = readFileSync(new URL(`../../public/logos/${layer}.svg`, import.meta.url), "utf8");
-    assert.match(svg, /data:image\/png;base64,/, "layer raster dari gambar asli, bukan vektor gambar ulang");
-    assert.doesNotMatch(svg, /<path|<circle|<rect/, "tanpa elemen vektor gambar ulang");
-  }
-  assert.match(index, /<img class="sx-splash-utuh" src="\/logos\/app-logo\.svg"/, "frame akhir logo asli utuh");
+  assert.match(index, /<video[^>]*autoplay[^>]*muted[^>]*playsinline[^>]*src="\/logos\/splash\.mp4"/, "video splash autoplay muted playsinline");
+  assert.match(index, /<img class="sx-splash-utuh" src="\/logos\/app-logo\.svg"/, "fallback logo asli statis");
   assert.match(index, /#F4ECDF/i);
-  assert.match(index, /@keyframes sx-atas/);
-  assert.match(index, /@keyframes sx-bawah/);
-  assert.match(index, /@keyframes sx-otak/);
-  assert.match(index, /prefers-reduced-motion/, "reduced-motion statis");
-  assert.doesNotMatch(index, /linear|glow|linear-gradient/);
+  assert.match(index, /prefers-reduced-motion/, "reduced-motion fallback statis");
+  assert.doesNotMatch(index, /splash-atas|splash-bawah|splash-otak/, "animasi layer lama diganti");
+  const b64 = readFileSync(new URL("../../public/logos/splash.mp4.b64", import.meta.url), "utf8");
+  assert.ok(Buffer.from(b64, "base64").length > 10000, "video splash tersimpan");
   assert.match(main, /sx-splash/);
+  assert.match(main, /ended|error/, "lepas saat video selesai atau gagal");
 });
 
 test("banner opsional ringkas", () => {

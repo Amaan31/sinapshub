@@ -13033,14 +13033,25 @@ function render(): void {
   if (!root || !snapshot) return;
   const splash = document.getElementById("sx-splash");
   if (splash && !splash.classList.contains("done") && !splash.dataset.releasing) {
-    // Splash logo asli bergerak (~1 dtk): lepas saat app siap dan animasi selesai.
+    // Splash video kiriman Amaan: lepas saat video selesai dan app siap.
     splash.dataset.releasing = "1";
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const wait = reduced ? 0 : Math.max(0, 1050 - performance.now());
-    window.setTimeout(() => {
+    const release = () => {
       splash.classList.add("done");
       window.setTimeout(() => splash.remove(), 240);
-    }, wait);
+    };
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const video = splash.querySelector("video");
+    if (reduced || !video) {
+      splash.classList.add("fallback");
+      release();
+    } else {
+      let released = false;
+      const finish = () => { if (!released) { released = true; release(); } };
+      video.addEventListener("ended", finish, { once: true });
+      video.addEventListener("error", () => { splash.classList.add("fallback"); finish(); }, { once: true });
+      window.setTimeout(finish, 2600);
+      if (video.ended) finish();
+    }
   }
   const sameModal = modal.kind !== "none" && modal.kind === lastRenderedModalKind;
   saveScrollPosition(sameModal);
