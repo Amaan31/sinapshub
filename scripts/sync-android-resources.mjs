@@ -88,6 +88,20 @@ if (existsSync(gradlePath)) {
   }
 }
 
+// R8 release: MainApplication hasil generate Tauri merujuk
+// com.google.android.play.core.splitcompat.SplitCompatApplication, padahal
+// Play Core tidak ada di classpath dan manifest tidak menamai
+// MainApplication (APK sukses sebelumnya jalan tanpa keduanya, kelas itu
+// ter-shrink). Sejak integrasi Lottie R8 berhenti di missing class itu;
+// aturan -dontwarn persis saran missing_rules.txt R8, dipasang di
+// proguard-rules.pro yang dibaca buildTypes.release template Tauri.
+const proguardPath = new URL("../src-tauri/gen/android/app/proguard-rules.pro", import.meta.url);
+const splitCompatRule = "-dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication";
+const proguard = existsSync(proguardPath) ? readFileSync(proguardPath, "utf8") : "";
+if (!proguard.includes(splitCompatRule)) {
+  writeFileSync(proguardPath, `${proguard}${proguard && !proguard.endsWith("\n") ? "\n" : ""}${splitCompatRule}\n`);
+}
+
 for (const themesRel of ["values/themes.xml", "values-v31/themes.xml"]) {
   const themesPath = new URL(themesRel, destination);
   if (!existsSync(themesPath)) continue;

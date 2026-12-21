@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 const syncScript = readFileSync(new URL("../sync-android-resources.mjs", import.meta.url), "utf8");
 assert.ok(syncScript.includes('extractNativeLibs="true"'), "proot harus terekstrak ke nativeLibraryDir");
 assert.ok(syncScript.includes("useLegacyPackaging = true"), "DSL harus selaras manifest agar AGP tidak menolak splits");
+assert.ok(syncScript.includes("-dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication"), "R8: MainApplication hasil generate merujuk SplitCompatApplication yang tidak ada di classpath dan tidak dipakai manifest; aturan dontwarn harus dipasang script sinkron");
 console.log("runtime ok");
 
 // Progres pasang: tahap nyata tampil, tombol mati selama pasang, galat jelas.
