@@ -7,13 +7,23 @@
     <title>Sinaps Hub</title>
     <style>
       #sx-splash{position:fixed;inset:0;z-index:999;background:#F4ECDF;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;transition:opacity 220ms cubic-bezier(0.22,1,0.36,1)}
-      #sx-splash img{width:168px;height:168px}
+      .sx-splash-logo{position:relative;width:168px;height:168px}
+      .sx-splash-logo img{position:absolute;inset:0;width:168px;height:168px}
+      .sx-splash-atas{animation:sx-atas 1000ms cubic-bezier(0.22,1,0.36,1) both}
+      .sx-splash-bawah{animation:sx-bawah 1000ms cubic-bezier(0.22,1,0.36,1) both}
+      .sx-splash-otak{animation:sx-otak 1000ms cubic-bezier(0.22,1,0.36,1) both;transform-origin:50% 50%}
+      .sx-splash-utuh{opacity:0;animation:sx-utuh 1000ms cubic-bezier(0.22,1,0.36,1) both}
+      @keyframes sx-atas{0%{transform:translate(-16px,-12px) rotate(-5deg);opacity:0}35%{opacity:1}100%{transform:none;opacity:1}}
+      @keyframes sx-bawah{0%{transform:translate(16px,12px) rotate(5deg);opacity:0}35%{opacity:1}100%{transform:none;opacity:1}}
+      @keyframes sx-otak{0%,30%{transform:scale(.55);opacity:0}62%{transform:scale(1.14);opacity:1}82%{transform:scale(.96)}100%{transform:scale(1);opacity:1}}
+      @keyframes sx-utuh{0%,78%{opacity:0}100%{opacity:1}}
+      @media (prefers-reduced-motion: reduce){.sx-splash-logo img{animation:none}.sx-splash-utuh{opacity:1}}
       #sx-splash span{font:600 20px system-ui,sans-serif;color:#173a4d}
       #sx-splash.done{opacity:0;pointer-events:none}
     </style>
   </head>
   <body>
-    <div id="sx-splash" aria-hidden="true"><img src="/logos/app-logo.svg" alt="" /><span>Sinaps Hub</span></div>
+    <div id="sx-splash" aria-hidden="true"><div class="sx-splash-logo"><img class="sx-splash-bawah" src="/logos/splash-bawah.svg" alt="" /><img class="sx-splash-atas" src="/logos/splash-atas.svg" alt="" /><img class="sx-splash-otak" src="/logos/splash-otak.svg" alt="" /><img class="sx-splash-utuh" src="/logos/app-logo.svg" alt="" /></div><span>Sinaps Hub</span></div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

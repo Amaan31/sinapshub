@@ -13033,10 +13033,14 @@ function render(): void {
   if (!root || !snapshot) return;
   const splash = document.getElementById("sx-splash");
   if (splash && !splash.classList.contains("done") && !splash.dataset.releasing) {
-    // Splash logo asli statis: lepas begitu app siap.
+    // Splash logo asli bergerak (~1 dtk): lepas saat app siap dan animasi selesai.
     splash.dataset.releasing = "1";
-    splash.classList.add("done");
-    window.setTimeout(() => splash.remove(), 240);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const wait = reduced ? 0 : Math.max(0, 1050 - performance.now());
+    window.setTimeout(() => {
+      splash.classList.add("done");
+      window.setTimeout(() => splash.remove(), 240);
+    }, wait);
   }
   const sameModal = modal.kind !== "none" && modal.kind === lastRenderedModalKind;
   saveScrollPosition(sameModal);
