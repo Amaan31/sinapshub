@@ -135,6 +135,24 @@ test("splash Lottie Android resmi Amaan, tanpa splash web dobel", () => {
   assert.match(sync, /#F6EDDD/i);
 });
 
+test("tema interior senada pembuka Lottie: terang krem, gelap navy logo", () => {
+  // Koreksi Amaan 22 Des: yang disesuaikan DALAMAN app, intro krem tetap.
+  // Palet logo persis dari sinapshub.json: krem #f6eddd, navy #121934,
+  // teal #105d59, amber #e69941.
+  const light = css.slice(css.indexOf("/* Terang */"), css.indexOf("/* Gelap"));
+  assert.match(light, /--wx-mob-bg: #f6eddd;/, "terang: latar krem pembuka");
+  assert.match(light, /--wx-mob-text: #121934;/, "terang: teks navy logo");
+  assert.match(light, /--wx-mob-accent: #105d59;/, "terang: aksen teal logo");
+  const dark = css.slice(css.indexOf("/* Gelap"), css.indexOf("/* variabel tema app"));
+  assert.match(dark, /--wx-mob-bg: #0c1226;/, "gelap: latar navy pekat turunan logo");
+  assert.match(dark, /--wx-mob-surface: #121934;/, "gelap: permukaan navy logo persis");
+  assert.match(dark, /--wx-mob-text: #f6eddd;/, "gelap: teks krem pembuka");
+  assert.match(dark, /--wx-mob-accent: #e69941;/, "gelap: aksen amber logo");
+  assert.match(dark, /--wx-mob-bubble-user: #105d59;/, "gelap: gelembung keluar teal logo");
+  assert.doesNotMatch(css, /#2aabee|#3390ec|#0b141d|#15212e/i, "biru/charcoal Telegram lama tidak tersisa di palet interior");
+  assert.match(css, /data-theme="dark"\] \.btn\.primary[^}]*color: #121934;/, "tombol amber gelap teks navy, kontras terbaca");
+});
+
 test("banner opsional ringkas", () => {
   assert.doesNotMatch(hub, /to enable this optional feature|Memory server \(optional\): add/, "kalimat lama dibuang");
   assert.match(hub, /Add your own memory server URL to enable this feature \(optional\)/, "banner fitur ini (opsional)");

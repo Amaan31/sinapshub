@@ -1,8 +1,11 @@
 /* ===================================================================
    Sinaps Hub — rombak antarmuka (Gelombang Q: lepas gaya WeChat/QQ;
    Gelombang R, permintaan Amaan 15 Des 2026: "tampilan tele aja deh").
-   Arah visual: rasa Telegram yang familiar — latar charcoal/navy
-   gelap tenang, aksen biru lembut, permukaan datar tanpa glow,
+   Arah visual: rasa Telegram yang familiar — permukaan datar tanpa glow.
+   Palet interior senada pembuka Lottie (koreksi Amaan 22 Des 2026):
+   terang krem #f6eddd + teks navy #121934 + aksen teal #105d59;
+   gelap navy logo #121934 di atas #0c1226 + teks krem + aksen amber
+   #e69941. Intro Lottie sendiri tidak diubah.
    daftar chat baris datar (avatar lingkaran + nama + cuplikan +
    waktu + lencana), gelembung masuk abu gelap / keluar biru gelap,
    composer datar, navigasi bawah sederhana. Hanya rasa tata
@@ -16,7 +19,7 @@
   --sx-radius-s: 10px;
   --sx-radius-m: 14px;
   --sx-radius-l: 12px;
-  --sx-blue: #2aabee;
+  --sx-blue: #105d59;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -24,132 +27,132 @@
 /* Terang */
 .wx-mobile,
 .desktop-shell.wx-desktop {
-  --wx-mob-bg: #ffffff;
-  --wx-mob-bar: #ffffff;
-  --wx-mob-surface: #ffffff;
-  --wx-mob-hover: #f4f4f5;
-  --wx-mob-active: #eef4fa;
-  --wx-mob-divider: #e6e9ec;
-  --wx-mob-search-bg: #f0f2f5;
-  --wx-mob-text: #000000;
-  --wx-mob-sub: #707579;
-  --wx-mob-muted: #8d949b;
-  --wx-mob-accent: #3390ec;
-  --wx-mob-bubble-user: #effdde;
-  --wx-mob-bubble-user-text: #000000;
-  --wx-mob-bubble-ai: #ffffff;
-  --wx-mob-composer-bg: #ffffff;
+  --wx-mob-bg: #f6eddd;
+  --wx-mob-bar: #fbf3e4;
+  --wx-mob-surface: #fffdf8;
+  --wx-mob-hover: #f3e8d2;
+  --wx-mob-active: #efe0c4;
+  --wx-mob-divider: #e7d9be;
+  --wx-mob-search-bg: #f0e4cb;
+  --wx-mob-text: #121934;
+  --wx-mob-sub: #5f5b4c;
+  --wx-mob-muted: #8a8474;
+  --wx-mob-accent: #105d59;
+  --wx-mob-bubble-user: #f3dfb8;
+  --wx-mob-bubble-user-text: #121934;
+  --wx-mob-bubble-ai: #fffdf8;
+  --wx-mob-composer-bg: #fbf3e4;
 
-  --wx-rail-bg: #f4f4f5;
-  --wx-rail-icon: #707579;
-  --wx-rail-hover: rgba(51, 144, 236, 0.08);
-  --wx-rail-hover-text: #000000;
-  --wx-rail-active: #3390ec;
-  --wx-rail-divider: #e6e9ec;
-  --wx-list-bg: #ffffff;
-  --wx-list-hover: #f4f4f5;
-  --wx-list-active: #3390ec;
-  --wx-stage-bg: #dfe7ec;
-  --wx-header-bg: #ffffff;
-  --wx-drawer-bg: #ffffff;
-  --wx-composer-bg: #ffffff;
-  --wx-card-bg: #ffffff;
-  --wx-input-bg: #f0f2f5;
-  --wx-border: #e6e9ec;
-  --wx-bubble-user: #effdde;
-  --wx-bubble-user-text: #000000;
-  --wx-bubble-ai: #ffffff;
-  --wx-accent: #3390ec;
-  --wx-accent-hover: #2b7cd3;
-  --wx-text: #000000;
-  --wx-text-sub: #707579;
-  --wx-text-muted: #8d949b;
+  --wx-rail-bg: #f1e5cd;
+  --wx-rail-icon: #5f5b4c;
+  --wx-rail-hover: rgba(16, 93, 89, 0.08);
+  --wx-rail-hover-text: #121934;
+  --wx-rail-active: #105d59;
+  --wx-rail-divider: #e7d9be;
+  --wx-list-bg: #fffdf8;
+  --wx-list-hover: #f3e8d2;
+  --wx-list-active: #105d59;
+  --wx-stage-bg: #f6eddd;
+  --wx-header-bg: #fbf3e4;
+  --wx-drawer-bg: #fffdf8;
+  --wx-composer-bg: #fbf3e4;
+  --wx-card-bg: #fffdf8;
+  --wx-input-bg: #f0e4cb;
+  --wx-border: #e7d9be;
+  --wx-bubble-user: #f3dfb8;
+  --wx-bubble-user-text: #121934;
+  --wx-bubble-ai: #fffdf8;
+  --wx-accent: #105d59;
+  --wx-accent-hover: #0c4a47;
+  --wx-text: #121934;
+  --wx-text-sub: #5f5b4c;
+  --wx-text-muted: #8a8474;
 }
 
-/* Gelap + Gelap futuristis (bawaan): charcoal/navy tenang ala Telegram */
+/* Gelap + Gelap futuristis (bawaan): navy logo, teks krem, aksen amber */
 :root[data-theme="dark"] .wx-mobile,
 :root[data-theme="dark"] .desktop-shell.wx-desktop {
-  --wx-mob-bg: #0b141d;
-  --wx-mob-bar: #15212e;
-  --wx-mob-surface: #15212e;
-  --wx-mob-hover: #1c2a38;
-  --wx-mob-active: #20303f;
-  --wx-mob-divider: #101921;
-  --wx-mob-search-bg: #242f3d;
-  --wx-mob-text: #ffffff;
-  --wx-mob-sub: #708499;
-  --wx-mob-muted: #7d8fa3;
-  --wx-mob-accent: #2aabee;
-  --wx-mob-bubble-user: #2b5278;
-  --wx-mob-bubble-user-text: #ffffff;
-  --wx-mob-bubble-ai: #182533;
-  --wx-mob-composer-bg: #17212b;
+  --wx-mob-bg: #0c1226;
+  --wx-mob-bar: #121934;
+  --wx-mob-surface: #121934;
+  --wx-mob-hover: #1a2347;
+  --wx-mob-active: #1e2a52;
+  --wx-mob-divider: #0a0f20;
+  --wx-mob-search-bg: #1a2347;
+  --wx-mob-text: #f6eddd;
+  --wx-mob-sub: #b9b4a4;
+  --wx-mob-muted: #8e8a7c;
+  --wx-mob-accent: #e69941;
+  --wx-mob-bubble-user: #105d59;
+  --wx-mob-bubble-user-text: #f6eddd;
+  --wx-mob-bubble-ai: #182242;
+  --wx-mob-composer-bg: #121934;
 
-  --wx-rail-bg: #0b141d;
-  --wx-rail-icon: #708499;
-  --wx-rail-hover: rgba(42, 171, 238, 0.1);
-  --wx-rail-hover-text: #ffffff;
-  --wx-rail-active: #2aabee;
-  --wx-rail-divider: #101921;
-  --wx-list-bg: #15212e;
-  --wx-list-hover: #1c2a38;
-  --wx-list-active: #2b5278;
-  --wx-stage-bg: #0b141d;
-  --wx-header-bg: #15212e;
-  --wx-drawer-bg: #15212e;
-  --wx-composer-bg: #15212e;
-  --wx-card-bg: #15212e;
-  --wx-input-bg: #242f3d;
-  --wx-border: #101921;
-  --wx-bubble-user: #2b5278;
-  --wx-bubble-user-text: #ffffff;
-  --wx-bubble-ai: #182533;
-  --wx-accent: #2aabee;
-  --wx-accent-hover: #4db8f2;
-  --wx-text: #ffffff;
-  --wx-text-sub: #708499;
-  --wx-text-muted: #7d8fa3;
+  --wx-rail-bg: #0c1226;
+  --wx-rail-icon: #b9b4a4;
+  --wx-rail-hover: rgba(230, 153, 65, 0.1);
+  --wx-rail-hover-text: #f6eddd;
+  --wx-rail-active: #e69941;
+  --wx-rail-divider: #0a0f20;
+  --wx-list-bg: #121934;
+  --wx-list-hover: #1a2347;
+  --wx-list-active: #1e2a52;
+  --wx-stage-bg: #0c1226;
+  --wx-header-bg: #121934;
+  --wx-drawer-bg: #121934;
+  --wx-composer-bg: #121934;
+  --wx-card-bg: #121934;
+  --wx-input-bg: #1a2347;
+  --wx-border: #0a0f20;
+  --wx-bubble-user: #105d59;
+  --wx-bubble-user-text: #f6eddd;
+  --wx-bubble-ai: #182242;
+  --wx-accent: #e69941;
+  --wx-accent-hover: #f0b266;
+  --wx-text: #f6eddd;
+  --wx-text-sub: #b9b4a4;
+  --wx-text-muted: #8e8a7c;
 }
 
 /* variabel tema app (Hub/Rumah/desktop ikut palet yang sama) */
 :root {
-  --rail-bg: #f4f4f5;
-  --rail-hover: #ececee;
-  --rail-active: #e3f0fc;
-  --list-bg: #ffffff;
-  --stage-bg: #dfe7ec;
-  --card-hover: #f4f4f5;
-  --card-active: #eef4fa;
-  --card-active-border: #b9d9f8;
-  --border: #e6e9ec;
-  --border-strong: #d3d9de;
-  --text-main: #000000;
-  --text-sub: #707579;
-  --text-muted: #8d949b;
-  --primary: #3390ec;
-  --primary-hover: #2b7cd3;
-  --primary-soft: rgba(51, 144, 236, 0.12);
+  --rail-bg: #f1e5cd;
+  --rail-hover: #eadfc6;
+  --rail-active: #efe0c4;
+  --list-bg: #fffdf8;
+  --stage-bg: #f6eddd;
+  --card-hover: #f3e8d2;
+  --card-active: #efe0c4;
+  --card-active-border: #e69941;
+  --border: #e7d9be;
+  --border-strong: #d8c69e;
+  --text-main: #121934;
+  --text-sub: #5f5b4c;
+  --text-muted: #8a8474;
+  --primary: #105d59;
+  --primary-hover: #0c4a47;
+  --primary-soft: rgba(16, 93, 89, 0.12);
 }
 :root[data-theme="dark"],
 :root[data-skin="future"] {
-  --rail-bg: #0b141d;
-  --rail-hover: #1c2a38;
-  --rail-active: #20303f;
-  --list-bg: #15212e;
-  --stage-bg: #0b141d;
-  --card-hover: #1c2a38;
-  --card-active: #20303f;
-  --card-active-border: #2b5278;
-  --border: #101921;
-  --border-strong: #242f3d;
-  --text-main: #ffffff;
-  --text-sub: #708499;
-  --text-muted: #7d8fa3;
-  --primary: #2aabee;
-  --primary-hover: #4db8f2;
-  --primary-soft: rgba(42, 171, 238, 0.16);
+  --rail-bg: #0c1226;
+  --rail-hover: #1a2347;
+  --rail-active: #1e2a52;
+  --list-bg: #121934;
+  --stage-bg: #0c1226;
+  --card-hover: #1a2347;
+  --card-active: #1e2a52;
+  --card-active-border: #e69941;
+  --border: #0a0f20;
+  --border-strong: #26315c;
+  --text-main: #f6eddd;
+  --text-sub: #b9b4a4;
+  --text-muted: #8e8a7c;
+  --primary: #e69941;
+  --primary-hover: #f0b266;
+  --primary-soft: rgba(230, 153, 65, 0.16);
   --online: #0acb6b;
-  --sinaps-violet: #2aabee;
+  --sinaps-violet: #e69941;
   --sinaps-glow: none;
   --sinaps-glow-soft: none;
 }
@@ -159,8 +162,12 @@
 }
 :root[data-skin="future"] .btn.primary,
 :root[data-skin="future"] .icon-btn.primary {
-  color: #ffffff;
+  color: #121934;
   box-shadow: none;
+}
+:root[data-theme="dark"] .btn.primary,
+:root[data-theme="dark"] .icon-btn.primary {
+  color: #121934;
 }
 :root[data-skin="future"] .account-row.active,
 :root[data-skin="future"] .wx-chat-row.active,
@@ -196,7 +203,7 @@
 
 /* hijau keras warisan WeChat -> aksen Sinaps */
 .wx-group-avatar {
-  background: #2a6ea5;
+  background: #105d59;
 }
 .wx-online-pip,
 .wx-presence-dot.online,
@@ -214,7 +221,7 @@
   color: var(--wx-accent, var(--primary));
 }
 .wx-desktop .chat-user-avatar {
-  background: #2a6ea5;
+  background: #105d59;
   color: #ffffff;
 }
 .dash-kpi-card.ok .dash-kpi-val,
@@ -804,16 +811,16 @@ select {
   color: #ffffff;
 }
 .sx-root .rs-gicon {
-  background: #2a6ea5;
+  background: #105d59;
   color: #ffffff;
 }
 .sx-root .rs-msg.is-mine .rs-bubble {
-  background: var(--wx-bubble-user, #2b5278);
+  background: var(--wx-bubble-user, #105d59);
   border-color: transparent;
   border-radius: 12px 12px 4px 12px;
 }
 :root:not([data-theme="dark"]) .sx-root .rs-msg.is-mine .rs-bubble {
-  background: #effdde;
+  background: #f3dfb8;
 }
 .sx-root .rs-bubble {
   border-radius: 12px 12px 12px 4px;
@@ -935,7 +942,7 @@ select {
 }
 .wx-mobile .me-cell-icon {
   color: #ffffff;
-  background: #2aabee;
+  background: #105d59;
 }
 .wx-mobile .me-cell:nth-child(2) .me-cell-icon { background: #0acb6b; }
 .wx-mobile .me-cell:nth-child(3) .me-cell-icon { background: #f2994a; }
@@ -951,8 +958,8 @@ select {
 .cmp-scroll{padding:16px 16px 96px;display:flex;flex-direction:column;gap:12px}
 .cmp-header{gap:8px}
 .cmp-privacy.on{color:var(--primary)}
-.cmp-home-card{display:flex;gap:14px;width:100%;text-align:left;background:var(--wx-mob-surface,#15212e);border:1px solid var(--wx-mob-divider,#101921);border-radius:16px;padding:12px;color:inherit;cursor:pointer}
-.cmp-home-photo{width:104px;height:132px;object-fit:cover;border-radius:8px;flex:none;background:var(--wx-mob-search-bg,#242f3d)}
+.cmp-home-card{display:flex;gap:14px;width:100%;text-align:left;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#0a0f20);border-radius:16px;padding:12px;color:inherit;cursor:pointer}
+.cmp-home-photo{width:104px;height:132px;object-fit:cover;border-radius:8px;flex:none;background:var(--wx-mob-search-bg,#1a2347)}
 .cmp-home-meta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
 .cmp-home-name{font-size:20px;font-weight:600;line-height:1.15}
 .cmp-role{font-size:12px;color:var(--wx-mob-muted,#7d8fa3)}
@@ -966,32 +973,32 @@ select {
 .cmp-btn-main{background:var(--primary);color:#fff;border-radius:8px;padding:8px 16px;font-weight:600;font-size:13px}
 .cmp-section-head{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-top:8px}
 .cmp-list{display:flex;flex-direction:column;gap:8px}
-.cmp-row{display:flex;align-items:center;gap:12px;background:var(--wx-mob-surface,#15212e);border:1px solid var(--wx-mob-divider,#101921);border-radius:16px;padding:10px 12px;cursor:pointer;min-height:56px}
+.cmp-row{display:flex;align-items:center;gap:12px;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#0a0f20);border-radius:16px;padding:10px 12px;cursor:pointer;min-height:56px}
 .cmp-row-avatar{position:relative;flex:none}
-.cmp-avatar{width:46px;height:46px;border-radius:50%;object-fit:cover;display:block;background:var(--wx-mob-search-bg,#242f3d)}
-.cmp-dot{position:absolute;right:0;bottom:1px;border:2px solid var(--wx-mob-surface,#15212e)}
+.cmp-avatar{width:46px;height:46px;border-radius:50%;object-fit:cover;display:block;background:var(--wx-mob-search-bg,#1a2347)}
+.cmp-dot{position:absolute;right:0;bottom:1px;border:2px solid var(--wx-mob-surface,#121934)}
 .cmp-row-meta{display:flex;flex-direction:column;min-width:0;flex:1}
 .cmp-row-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cmp-initial{display:flex;align-items:center;justify-content:center;font-weight:600;color:var(--wx-mob-text,#fff)}
 .cmp-fav{background:none;border:0;display:inline-flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;color:var(--wx-mob-muted,#7d8fa3);cursor:pointer;padding:8px;flex:none}
 .cmp-fav.on{color:var(--primary)}
 .cmp-chips{display:flex;gap:8px;padding:0 16px 12px;flex-wrap:wrap}
-.cmp-chip{border:1px solid var(--wx-mob-divider,#242f3d);background:transparent;color:inherit;border-radius:8px;padding:8px 12px;cursor:pointer;min-height:36px}
+.cmp-chip{border:1px solid var(--wx-mob-divider,#26315c);background:transparent;color:inherit;border-radius:8px;padding:8px 12px;cursor:pointer;min-height:36px}
 .cmp-chip.active{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
-.cmp-create-master{display:flex;flex-direction:column;gap:8px;background:var(--wx-mob-surface,#15212e);border:1px solid var(--wx-mob-divider,#101921);border-radius:16px;padding:12px;margin:0 16px 12px}
+.cmp-create-master{display:flex;flex-direction:column;gap:8px;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#0a0f20);border-radius:16px;padding:12px;margin:0 16px 12px}
 .cmp-scroll .cmp-create-master{margin:0}
 .cmp-groups{display:flex;flex-direction:column;gap:8px}
 .cmp-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.cmp-card{position:relative;background:var(--wx-mob-surface,#15212e);border:1px solid var(--wx-mob-divider,#101921);border-radius:16px;overflow:hidden;cursor:pointer}
+.cmp-card{position:relative;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#0a0f20);border-radius:16px;overflow:hidden;cursor:pointer}
 .cmp-card-photo-wrap{position:relative;display:block}
-.cmp-card-photo{width:100%;aspect-ratio:4/5;object-fit:cover;display:block;background:var(--wx-mob-search-bg,#242f3d);font-size:44px}
+.cmp-card-photo{width:100%;aspect-ratio:4/5;object-fit:cover;display:block;background:var(--wx-mob-search-bg,#1a2347);font-size:44px}
 .cmp-card-photo-wrap .cmp-status{position:absolute;left:8px;top:8px;background:rgba(10,18,26,.78);border-radius:8px;padding:4px 8px;color:#fff}
 .cmp-badge{position:absolute;right:8px;top:8px}
 .cmp-card-meta{display:flex;flex-direction:column;padding:10px 12px 12px}
 .cmp-card .cmp-fav{position:absolute;right:2px;bottom:2px}
-.cmp-profile-card{display:flex;gap:14px;align-items:center;background:var(--wx-mob-surface,#15212e);border:1px solid var(--wx-mob-divider,#101921);border-radius:16px;padding:12px}
-.cmp-profile-photo{width:76px;height:96px;object-fit:cover;border-radius:8px;flex:none;background:var(--wx-mob-search-bg,#242f3d);font-size:30px}
-.cmp-thread{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--wx-mob-surface,#15212e);border:1px solid var(--wx-mob-divider,#101921);border-radius:16px;padding:12px;color:inherit;cursor:pointer}
+.cmp-profile-card{display:flex;gap:14px;align-items:center;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#0a0f20);border-radius:16px;padding:12px}
+.cmp-profile-photo{width:76px;height:96px;object-fit:cover;border-radius:8px;flex:none;background:var(--wx-mob-search-bg,#1a2347);font-size:30px}
+.cmp-thread{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#0a0f20);border-radius:16px;padding:12px;color:inherit;cursor:pointer}
 .cmp-thread.pinned{border-color:var(--primary)}
 .cmp-thread-meta{display:flex;flex-direction:column;min-width:0;flex:1;gap:2px}
 .cmp-pin{font-size:12px;color:var(--primary);font-weight:600;flex:none}
@@ -1010,13 +1017,13 @@ button,.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.mobile-nav-item{transition
 button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread:active,.mobile-nav-item:active{transform:scale(.96);transition-duration:120ms}
 @media (prefers-reduced-motion:reduce){.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.wx-mobile .mobile-quick-menu{animation:none}button,.cmp-row,.cmp-card{transition:none}}
 .sx-progress{height:8px;border-radius:4px;background:var(--sx-border,#2a3a48);overflow:hidden;margin:8px 0}
-.sx-progress i{display:block;height:100%;background:#2aabee;border-radius:4px;transition:width 280ms cubic-bezier(0.22,1,0.36,1)}
+.sx-progress i{display:block;height:100%;background:#e69941;border-radius:4px;transition:width 280ms cubic-bezier(0.22,1,0.36,1)}
 .sx-progress i.indeterminate{animation:sx-progress-slide 1.1s cubic-bezier(0.22,1,0.36,1) infinite alternate}
 @keyframes sx-progress-slide{from{transform:translateX(-40%)}to{transform:translateX(160%)}}
 @media (prefers-reduced-motion:reduce){.sx-progress i{transition:none;animation:none}}
 
 /* Dua mode tampilan per AI: WebView vs Ekosistem (Amaan 21 Des 2026). */
-.cmp-view-seg{display:flex;gap:4px;padding:4px;border:1px solid var(--wx-mob-divider,#242f3d);border-radius:12px}
+.cmp-view-seg{display:flex;gap:4px;padding:4px;border:1px solid var(--wx-mob-divider,#26315c);border-radius:12px}
 .cmp-view-opt{flex:1;border:0;background:transparent;color:inherit;border-radius:8px;padding:10px 12px;cursor:pointer;min-height:40px;font-weight:600;transition:background 240ms var(--sx-ease-out),transform 220ms var(--sx-spring)}
 .cmp-view-opt.active{background:var(--primary);color:#fff}
 .cmp-view-opt:disabled{opacity:.45;cursor:not-allowed}
