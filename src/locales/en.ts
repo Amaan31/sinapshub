@@ -2776,7 +2776,6 @@ export const english = {
   "Install failed": "Install failed",
   "Installing": "Installing",
   "Add {0} agent": "Add {0} agent",
-  "Install on this device first": "Install on this device first",
   "your own agent": "your own agent",
   "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.": "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.",
   "Verifying": "Verifying",

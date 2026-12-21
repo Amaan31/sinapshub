@@ -2780,7 +2780,6 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "Install failed": "Gagal memasang",
   "Installing": "Memasang",
   "Add {0} agent": "Tambah agent {0}",
-  "Install on this device first": "Harus install dulu di perangkat ini",
   "your own agent": "agent sendiri",
   "Add {0}? This agent must be installed on this device first before it can be used. The app will download and set it up; after installing, it appears as an AI in Home and Chats and can join Master and groups.": "Tambah {0}? Agent ini harus diinstall dulu di perangkat ini sebelum bisa dipakai. App akan mengunduh dan menyiapkannya; sesudah terpasang, ia muncul sebagai AI di Rumah dan Obrolan dan bisa jadi anggota Master dan grup.",
   "Cookie guard for all accounts (renew sessions automatically)": "Penjaga cookie semua akun (perpanjang sesi otomatis)",

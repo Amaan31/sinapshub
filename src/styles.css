@@ -7525,6 +7525,9 @@ body,
 .wx-plus-menu {
   position: absolute;
   top: 48px;
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   right: 10px;
   width: 214px;
   max-width: calc(100% - 20px);

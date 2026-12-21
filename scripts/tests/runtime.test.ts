@@ -30,6 +30,7 @@ assert.ok(AGENT_CATALOG.some((a) => a.id === "claude-code"), "Claude Code di kat
 assert.ok(AGENT_CATALOG.some((a) => a.id === "codex"), "Codex di katalog");
 const mainSrc = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
 assert.ok(mainSrc.includes('data-quick-agent'), "agent muncul di menu tambah");
-assert.ok(mainSrc.includes("Install on this device first"), "pemberitahuan install dulu");
+assert.ok(!mainSrc.includes("Install on this device first"), "keterangan install tidak di item menu (koreksi Amaan 21 Des)");
+assert.ok(mainSrc.includes("must be installed on this device first"), "keterangan install di dialog konfirmasi");
 const hubSrc = readFileSync(new URL("../../src/sinaps/hub.ts", import.meta.url), "utf8");
 assert.ok(hubSrc.includes("upsert_external_agent"), "agent terpasang jadi AI external (Rumah/Obrolan/Master)");

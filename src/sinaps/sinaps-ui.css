@@ -874,7 +874,7 @@ select {
   /* panel melayang di atas tombol +: tinggi terbatas (~separuh layar) dan
      daftar platform panjang digeser di dalam panel, bukan memenuhi layar */
   width: min(80vw, 300px);
-  max-height: min(54dvh, 460px);
+  max-height: min(54dvh, 460px, calc(100dvh - max(env(safe-area-inset-bottom, 0px), var(--sinaps-safe-bottom, 0px)) - 174px));
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;

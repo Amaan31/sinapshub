@@ -132,3 +132,27 @@ test("banner opsional ringkas", () => {
   const idLocale = readFileSync(new URL("../../src/locales/id.ts", import.meta.url), "utf8");
   assert.match(idLocale, /Tambahkan URL server memorimu sendiri untuk mengaktifkan fitur ini \(opsional\)/, "banner id persis koreksi Amaan");
 });
+
+test("menu + 21 Des: panel tidak overflow, Rumah Amaan tersaring, label agent bersih", () => {
+  const menu = main.slice(main.indexOf("function renderMobileQuickMenu"), main.indexOf("// ===== Companion discreet"));
+  const desktopMenu = main.slice(main.indexOf("function renderDesktopQuickMenu"), main.indexOf("function renderDesktopQuickMenu") + 3000);
+  // Bug 2: legacy Rumah Amaan bukan opsi tambah akun di menu + mobile maupun desktop
+  assert.match(menu, /rumahProviderIds\(state\)/, "menu + mobile menyaring legacy Rumah Amaan");
+  assert.match(desktopMenu, /rumahProviderIds\(state\)/, "menu + desktop menyaring legacy Rumah Amaan");
+  // Bug 3 (koreksi Amaan): keterangan harus-install tidak tampil di item menu,
+  // label bersih saja; keterangan muncul di dialog konfirmasi sesudah ketuk.
+  assert.doesNotMatch(menu, /Install on this device first/, "menu tanpa keterangan install");
+  assert.doesNotMatch(menu, /<small>/, "menu tanpa sublabel nempel");
+  assert.match(menu, /Add \{0\} agent/);
+  assert.match(menu, /Add your own agent/);
+  const confirm = main.slice(main.indexOf("[data-quick-agent]"), main.indexOf("[data-quick-agent]") + 900);
+  assert.match(confirm, /must be installed on this device first/, "dialog konfirmasi memuat keterangan install");
+  const idLocale = readFileSync(new URL("../../src/locales/id.ts", import.meta.url), "utf8");
+  assert.match(idLocale, /harus diinstall dulu di perangkat ini/, "konfirmasi id memuat keterangan install");
+  // Bug 1: panel dibatasi tinggi aman dari atas layar + scroll internal,
+  // dan dibuka dari item teratas (scrollTop direset saat dibuka).
+  const panel = css.slice(css.indexOf(".wx-mobile .mobile-quick-menu {", css.indexOf("tombol melayang biru")));
+  assert.match(panel, /max-height:\s*min\([^;]*calc\(100dvh -/, "max-height aman dari atas layar");
+  assert.match(panel, /overflow-y:\s*auto/, "scroll internal panel");
+  assert.match(main, /mobile-quick-menu[\s\S]{0,160}scrollTop = 0/, "menu dibuka dari item teratas");
+});

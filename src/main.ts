@@ -3838,7 +3838,8 @@ function renderDesktopPaneToggleGroup(): string {
 
 function renderDesktopQuickMenu(state: ManagerSnapshot): string {
   if (!desktopQuickMenuOpen) return "";
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const hiddenRumahIds = rumahProviderIds(state);
+  const enabledProviders = state.providers.filter((p) => p.enabled && !hiddenRumahIds.has(p.id));
   return `
     <div id="desktop-quick-backdrop" class="wx-plus-backdrop"></div>
     <div class="wx-plus-menu" role="menu">
@@ -4341,7 +4342,8 @@ function renderDesktopContactsTab(
   query: string
 ): string {
   const q = query.trim().toLowerCase();
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  const hiddenRumahIds = rumahProviderIds(state);
+  const enabledProviders = state.providers.filter((p) => p.enabled && !hiddenRumahIds.has(p.id));
   const canReorder =
     modal.kind === "none" && state.conflicts.length === 0 && !busy;
 
@@ -9693,7 +9695,9 @@ function renderConflictsHtml(state: ManagerSnapshot): string {
 
 function renderMobileQuickMenu(state: ManagerSnapshot): string {
   if (!mobileQuickMenuOpen) return "";
-  const enabledProviders = state.providers.filter((p) => p.enabled);
+  // Legacy Rumah Amaan (Server Memori) bukan akun AI: jangan jadi opsi tambah akun.
+  const hiddenRumahIds = rumahProviderIds(state);
+  const enabledProviders = state.providers.filter((p) => p.enabled && !hiddenRumahIds.has(p.id));
   return `
     <div id="mobile-quick-backdrop" class="mobile-quick-backdrop"></div>
     <div class="mobile-quick-menu" role="menu">
@@ -9705,8 +9709,8 @@ function renderMobileQuickMenu(state: ManagerSnapshot): string {
             `<button class="mobile-quick-item" data-quick-add-provider="${escapeHtml(p.id)}" type="button">${renderProviderLogo(p, "mobile-quick-logo")}<span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderName(p)))}</span></button>`
         )
         .join("")}
-      ${AGENT_CATALOG.map((a) => `<button class="mobile-quick-item" data-quick-agent="${escapeHtml(a.id)}" type="button">${ICON_BRAIN}<span>${tHtml("Add {0} agent", escapeHtml(a.name))}<small>${tHtml("Install on this device first")}</small></span></button>`).join("")}
-      <button class="mobile-quick-item" data-quick-agent="custom" type="button">${ICON_USER_PLUS}<span>${tHtml("Add your own agent")}<small>${tHtml("Install on this device first")}</small></span></button>
+      ${AGENT_CATALOG.map((a) => `<button class="mobile-quick-item" data-quick-agent="${escapeHtml(a.id)}" type="button">${ICON_BRAIN}<span>${tHtml("Add {0} agent", escapeHtml(a.name))}</span></button>`).join("")}
+      <button class="mobile-quick-item" data-quick-agent="custom" type="button">${ICON_USER_PLUS}<span>${tHtml("Add your own agent")}</span></button>
       <button class="mobile-quick-item" data-quick-action="external" type="button">${ICON_USER_PLUS}<span>${tHtml("API / CLI 成员")}</span></button>
       <button class="mobile-quick-item" data-quick-action="sync" type="button">${ICON_SYNC}<span>${tHtml("多端加密同步")}</span></button>
     </div>
@@ -13935,6 +13939,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     ev.stopPropagation();
     mobileQuickMenuOpen = !mobileQuickMenuOpen;
     rerenderPreservingScroll();
+    if (mobileQuickMenuOpen) {
+      const menuEl = document.querySelector<HTMLElement>(".mobile-quick-menu");
+      if (menuEl) requestAnimationFrame(() => { menuEl.scrollTop = 0; });
+    }
   });
 
   document.querySelector("#mobile-quick-backdrop")?.addEventListener("click", () => {
