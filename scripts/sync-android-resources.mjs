@@ -45,3 +45,58 @@ if (existsSync(gradlePath)) {
     writeFileSync(gradlePath, `${gradle}\nandroid {\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n}\n`);
   }
 }
+
+// Splash Lottie Android resmi kiriman Amaan (paket SinapsHub-Android):
+// dependensi lottie 6.6.2, json ke res/raw, SinapsIntro.kt ke package
+// MainActivity, panggil showSinapsIntro() di onCreate bila
+// savedInstanceState == null, windowSplashScreenBackground #F6EDDD.
+const introDir = new URL("../src-tauri/android-intro/", import.meta.url);
+const rawDir = new URL("raw/", destination);
+mkdirSync(rawDir, { recursive: true });
+cpSync(new URL("sinapshub.json", introDir), new URL("sinapshub.json", rawDir));
+
+const javaDir = new URL("../src-tauri/gen/android/app/src/main/java/id/amaan/sinapshub/", import.meta.url);
+if (existsSync(javaDir)) {
+  cpSync(new URL("SinapsIntro.kt", introDir), new URL("SinapsIntro.kt", javaDir));
+  const mainActivityPath = new URL("MainActivity.kt", javaDir);
+  if (existsSync(mainActivityPath)) {
+    let mainActivity = readFileSync(mainActivityPath, "utf8");
+    if (!mainActivity.includes("showSinapsIntro")) {
+      if (/override fun onCreate/.test(mainActivity)) {
+        mainActivity = mainActivity.replace(
+          /(super\.onCreate\([^)]*\)[^\n]*\n)/,
+          "$1    if (savedInstanceState == null) showSinapsIntro()\n",
+        );
+      } else {
+        mainActivity = mainActivity.replace(
+          /\n}\s*$/,
+          "\n  override fun onCreate(savedInstanceState: android.os.Bundle?) {\n    super.onCreate(savedInstanceState)\n    if (savedInstanceState == null) showSinapsIntro()\n  }\n}\n",
+        );
+      }
+      writeFileSync(mainActivityPath, mainActivity);
+    }
+  }
+}
+
+if (existsSync(gradlePath)) {
+  const gradle = readFileSync(gradlePath, "utf8");
+  if (!gradle.includes("com.airbnb.android:lottie")) {
+    writeFileSync(
+      gradlePath,
+      `${gradle}\ndependencies {\n    implementation("com.airbnb.android:lottie:6.6.2")\n}\n`,
+    );
+  }
+}
+
+for (const themesRel of ["values/themes.xml", "values-v31/themes.xml"]) {
+  const themesPath = new URL(themesRel, destination);
+  if (!existsSync(themesPath)) continue;
+  let themes = readFileSync(themesPath, "utf8");
+  if (!themes.includes("windowSplashScreenBackground")) {
+    themes = themes.replace(
+      /(<style[^>]*>)/,
+      '$1\n        <item name="android:windowSplashScreenBackground">#F6EDDD</item>',
+    );
+    writeFileSync(themesPath, themes);
+  }
+}

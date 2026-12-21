@@ -108,18 +108,22 @@ test("motion reel whys.ux: ease-out, stagger 50ms, press scale .96, durasi 200-3
   assert.match(main, /--i:/, "item kartu AI membawa indeks stagger");
 });
 
-test("splash video kiriman Amaan: autoplay muted, fallback logo asli", () => {
+test("splash Lottie Android resmi Amaan, tanpa splash web dobel", () => {
   const index = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
-  assert.match(index, /id="sx-splash"/);
-  assert.match(index, /<video[^>]*autoplay[^>]*muted[^>]*playsinline[^>]*src="\/logos\/splash\.mp4"/, "video splash autoplay muted playsinline");
-  assert.match(index, /<img class="sx-splash-utuh" src="\/logos\/app-logo\.svg"/, "fallback logo asli statis");
-  assert.match(index, /#F4ECDF/i);
-  assert.match(index, /prefers-reduced-motion/, "reduced-motion fallback statis");
-  assert.doesNotMatch(index, /splash-atas|splash-bawah|splash-otak/, "animasi layer lama diganti");
-  const b64 = readFileSync(new URL("../../public/logos/splash.mp4.b64", import.meta.url), "utf8");
-  assert.ok(Buffer.from(b64, "base64").length > 10000, "video splash tersimpan");
-  assert.match(main, /sx-splash/);
-  assert.match(main, /ended|error/, "lepas saat video selesai atau gagal");
+  assert.doesNotMatch(index, /sx-splash|splash\.mp4/, "splash web lama tidak dobel");
+  const intro = readFileSync(new URL("../../src-tauri/android-intro/SinapsIntro.kt", import.meta.url), "utf8");
+  assert.match(intro, /package id\.amaan\.sinapshub/);
+  assert.match(intro, /showSinapsIntro/);
+  assert.match(intro, /R\.raw\.sinapshub/);
+  const lottie = JSON.parse(readFileSync(new URL("../../src-tauri/android-intro/sinapshub.json", import.meta.url), "utf8"));
+  assert.ok(lottie.v && Array.isArray(lottie.layers), "json Lottie resmi");
+  const sync = readFileSync(new URL("../../scripts/sync-android-resources.mjs", import.meta.url), "utf8");
+  assert.match(sync, /com\.airbnb\.android:lottie:6\.6\.2/);
+  assert.match(sync, /res\/raw|raw.*sinapshub\.json/);
+  assert.match(sync, /showSinapsIntro\(\)/);
+  assert.match(sync, /savedInstanceState == null/);
+  assert.match(sync, /windowSplashScreenBackground/);
+  assert.match(sync, /#F6EDDD/i);
 });
 
 test("banner opsional ringkas", () => {
