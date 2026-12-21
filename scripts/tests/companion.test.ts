@@ -115,6 +115,15 @@ test("splash Lottie Android resmi Amaan, tanpa splash web dobel", () => {
   assert.match(intro, /package id\.amaan\.sinapshub/);
   assert.match(intro, /showSinapsIntro/);
   assert.match(intro, /R\.raw\.sinapshub/);
+  // Bug 22 Des: cover di android.R.id.content tertutup WebView Tauri yang
+  // ditambah sesudah onCreate, animasi jalan tapi tidak pernah terlihat
+  // (flash krem sekejap di POCO F6). Cover wajib di decorView paling atas,
+  // dan animasi mulai sesudah cover ter-attach.
+  assert.match(intro, /window\.decorView/, "cover di decorView, bukan content");
+  assert.doesNotMatch(intro, /android\.R\.id\.content/, "cover tidak di content yang ditumpuk WebView");
+  assert.match(intro, /elevation/, "cover elevation tinggi");
+  assert.match(intro, /bringToFront\(\)/, "cover dibawa ke depan");
+  assert.match(intro, /logo\.post \{ logo\.playAnimation\(\) \}/, "animasi mulai sesudah attach");
   const lottie = JSON.parse(readFileSync(new URL("../../src-tauri/android-intro/sinapshub.json", import.meta.url), "utf8"));
   assert.ok(lottie.v && Array.isArray(lottie.layers), "json Lottie resmi");
   const sync = readFileSync(new URL("../../scripts/sync-android-resources.mjs", import.meta.url), "utf8");
