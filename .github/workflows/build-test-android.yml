@@ -2,7 +2,9 @@
 # the same keystore as release.yml so it installs as an update without wiping
 # data. Mirrors the android job in release.yml, but compiles one Rust target
 # instead of four and skips the desktop/iOS jobs. Use "Build installers"
-# (release.yml) for real releases.
+# (release.yml) for real releases. Gradle cache keeps the Kotlin plugin and
+# dependencies between runs so Maven Central rate limits (429) stop killing
+# builds before they start.
 name: Build test Android (arm64)
 
 on:
@@ -45,6 +47,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-arm64-v1
+          restore-keys: |
+            android-gradle-arm64-
       - run: npm ci
       - run: npm run tauri -- android init --ci --skip-targets-install
       - name: Build release APK (arm64 only)
