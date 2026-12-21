@@ -15,6 +15,19 @@ const syncScript = readFileSync(new URL("../sync-android-resources.mjs", import.
 assert.ok(syncScript.includes('extractNativeLibs="true"'), "proot harus terekstrak ke nativeLibraryDir");
 assert.ok(syncScript.includes("useLegacyPackaging = true"), "DSL harus selaras manifest agar AGP tidak menolak splits");
 assert.ok(syncScript.includes("-dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication"), "R8: MainApplication hasil generate merujuk SplitCompatApplication yang tidak ada di classpath dan tidak dipakai manifest; aturan dontwarn harus dipasang script sinkron");
+// R8 kedua (run arm64 50727049577): okio (transitif Lottie) merujuk anotasi
+// compile-time javax.annotation.Nullable yang tidak ada di classpath.
+// Perbaikan menyeluruh: dontwarn semua paket anotasi compile-time dari
+// dependensi nyata app (okio/Lottie/Kotlin/AndroidX), bukan satu kelas per build.
+for (const rule of [
+  "-dontwarn javax.annotation.**",
+  "-dontwarn edu.umd.cs.findbugs.annotations.**",
+  "-dontwarn org.jetbrains.annotations.**",
+  "-dontwarn org.codehaus.mojo.animal_sniffer.**",
+  "-dontwarn com.google.errorprone.annotations.**",
+  "-dontwarn com.uber.nullaway.annotations.**",
+  "-dontwarn org.checkerframework.**",
+]) assert.ok(syncScript.includes(rule), `R8: aturan anotasi compile-time harus dipasang script sinkron: ${rule}`);
 console.log("runtime ok");
 
 // Progres pasang: tahap nyata tampil, tombol mati selama pasang, galat jelas.

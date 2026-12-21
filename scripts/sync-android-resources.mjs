@@ -88,18 +88,37 @@ if (existsSync(gradlePath)) {
   }
 }
 
-// R8 release: MainApplication hasil generate Tauri merujuk
-// com.google.android.play.core.splitcompat.SplitCompatApplication, padahal
-// Play Core tidak ada di classpath dan manifest tidak menamai
-// MainApplication (APK sukses sebelumnya jalan tanpa keduanya, kelas itu
-// ter-shrink). Sejak integrasi Lottie R8 berhenti di missing class itu;
-// aturan -dontwarn persis saran missing_rules.txt R8, dipasang di
-// proguard-rules.pro yang dibaca buildTypes.release template Tauri.
+// R8 release: kelas hilang yang memang tidak dibutuhkan runtime.
+// 1) MainApplication hasil generate Tauri merujuk
+//    com.google.android.play.core.splitcompat.SplitCompatApplication, padahal
+//    Play Core tidak ada di classpath dan manifest tidak menamai
+//    MainApplication (APK sukses sebelumnya jalan tanpa keduanya).
+// 2) Anotasi compile-time dari dependensi nyata app: okio (transitif Lottie,
+//    satu-satunya dependensi Android baru sejak build sukses 898be35)
+//    merujuk javax.annotation.Nullable (JSR305) yang tidak ikut classpath;
+//    paket anotasi sejenis dari tooling compile-time dependensi yang sama
+//    (findbugs pendamping JSR305, JetBrains/Kotlin, animal-sniffer okio,
+//    errorprone+nullaway Lottie, checkerframework AndroidX) ditutup
+//    sekalian supaya tidak pukul-tikus satu kelas per build. Anotasi tidak
+//    dieksekusi runtime, jadi -dontwarn di sini tidak menyembunyikan crash.
+// Aturan dipasang di proguard-rules.pro yang dibaca buildTypes.release
+// template Tauri, idempoten, aturan yang sudah ada dipertahankan.
 const proguardPath = new URL("../src-tauri/gen/android/app/proguard-rules.pro", import.meta.url);
-const splitCompatRule = "-dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication";
-const proguard = existsSync(proguardPath) ? readFileSync(proguardPath, "utf8") : "";
-if (!proguard.includes(splitCompatRule)) {
-  writeFileSync(proguardPath, `${proguard}${proguard && !proguard.endsWith("\n") ? "\n" : ""}${splitCompatRule}\n`);
+const r8DontwarnRules = [
+  "-dontwarn com.google.android.play.core.splitcompat.SplitCompatApplication",
+  "-dontwarn javax.annotation.**",
+  "-dontwarn edu.umd.cs.findbugs.annotations.**",
+  "-dontwarn org.jetbrains.annotations.**",
+  "-dontwarn org.codehaus.mojo.animal_sniffer.**",
+  "-dontwarn com.google.errorprone.annotations.**",
+  "-dontwarn com.uber.nullaway.annotations.**",
+  "-dontwarn org.checkerframework.**",
+];
+let proguard = existsSync(proguardPath) ? readFileSync(proguardPath, "utf8") : "";
+const missingRules = r8DontwarnRules.filter((rule) => !proguard.includes(rule));
+if (missingRules.length) {
+  if (proguard && !proguard.endsWith("\n")) proguard += "\n";
+  writeFileSync(proguardPath, `${proguard}${missingRules.join("\n")}\n`);
 }
 
 for (const themesRel of ["values/themes.xml", "values-v31/themes.xml"]) {
