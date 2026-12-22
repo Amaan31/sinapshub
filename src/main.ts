@@ -101,7 +101,7 @@ import { confirmApprovalPin } from "./sinaps/pinGate";
 import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import { ecosystemFor, parseViewModes, resolveViewMode, serializeViewModes, type AiViewMode } from "./sinaps/viewMode";
-import { parsePresenceModes, resolvePresenceMode, serializePresenceModes, shouldShrinkPresence, type PresenceMode } from "./sinaps/presence";
+import { parsePresenceModes, resolvePresenceMode, resolvePresenceState, serializePresenceModes, PRESENCE_IDLE_MS, type PresenceMode, type PresenceState } from "./sinaps/presence";
 import { AlurPersetujuan, labelTingkat, tindakanDariKartu, tingkatDariRingkasan, TINGKAT } from "./kartu-persetujuan";
 import type { DirectApprovalRequest as KartuApprovalRequest } from "./types";
 
@@ -2605,7 +2605,8 @@ let companionFilter: CompanionFilter = "all";
 // Pilihan terakhir diingat per AI.
 let aiViewModes: Record<string, AiViewMode> = (() => { try { return parseViewModes(localStorage.getItem("sinaps.aiViewMode")); } catch { return {}; } })();
 let companionProfileKey: string | null = null;
-// Mode kehadiran companion per AI: Penuh (Replika) / Ringkas (Muse, bawaan).
+// Kehadiran companion per AI: bawaan Otomatis (panggung Replika buka/idle,
+// header Muse scroll/mengetik), Penuh/Ringkas manual hanya pengunci.
 let presenceModes: Record<string, PresenceMode> = (() => { try { return parsePresenceModes(localStorage.getItem("sinaps.presenceMode")); } catch { return {}; } })();
 let companionRecentKey: string | null = (() => { try { return localStorage.getItem("sinaps.companion.recent"); } catch { return null; } })();
 type MasterCard = { id: string; name: string };
@@ -10027,25 +10028,28 @@ function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): st
     <div class="mobile-im-scroll"><div class="cmp-scroll">
       ${(() => {
         const presence = resolvePresenceMode(c.key, presenceModes);
-        const stage = presence === "penuh"
-          ? `<div class="cmp-presence-stage" data-cmp-presence-stage>
+        const initialState: PresenceState = presence === "ringkas" ? "ringkas" : "penuh";
+        const stage = `<div class="cmp-presence-auto is-${initialState}" data-cmp-presence-auto data-presence-mode="${presence}" data-presence-state="${initialState}">
+            <div class="cmp-presence-stage" data-cmp-presence-stage>
               ${companionAvatarHtml(c, "cmp-presence-photo")}
               <span class="cmp-presence-name">${escapeHtml(c.name)}</span>
               <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
               <span class="cmp-role">${escapeHtml(c.role)}</span>
-            </div>`
-          : `<div class="cmp-presence-ringkas">
+            </div>
+            <div class="cmp-presence-ringkas">
               ${companionAvatarHtml(c, "cmp-presence-avatar")}
               <span class="cmp-presence-pill">${escapeHtml(c.name)}</span>
               <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
-            </div>`;
+            </div>
+          </div>`;
         return `${stage}
       <div class="cmp-section-head"><span>${tHtml("Presence")}</span>${companionFavBtn(c)}</div>
       <div class="cmp-view-seg" role="tablist" aria-label="${tHtml("Presence")}">
+        <button class="cmp-view-opt ${presence === "otomatis" ? "active" : ""}" data-cmp-presence-mode="otomatis" type="button" role="tab" aria-selected="${presence === "otomatis"}">${tHtml("Automatic")}</button>
         <button class="cmp-view-opt ${presence === "penuh" ? "active" : ""}" data-cmp-presence-mode="penuh" type="button" role="tab" aria-selected="${presence === "penuh"}">${tHtml("Full")}</button>
         <button class="cmp-view-opt ${presence === "ringkas" ? "active" : ""}" data-cmp-presence-mode="ringkas" type="button" role="tab" aria-selected="${presence === "ringkas"}">${tHtml("Compact")}</button>
       </div>
-      <p class="cmp-view-desc">${presence === "penuh" ? tHtml("Your companion is present in full, like Replika. Scrolling shrinks the stage.") : tHtml("A round avatar and name label, like Muse. Quiet and discreet.")}</p>`;
+      <p class="cmp-view-desc">${presence === "otomatis" ? tHtml("Full stage when you open or idle, compact header while you scroll or type.") : presence === "penuh" ? tHtml("Your companion is present in full, like Replika. Scrolling shrinks the stage.") : tHtml("A round avatar and name label, like Muse. Quiet and discreet.")}</p>`;
       })()}
       ${(() => {
         const eco = ecosystemFor(c);
@@ -13974,11 +13978,42 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       rerenderPreservingScroll();
     });
   });
-  const presenceStage = document.querySelector<HTMLElement>("[data-cmp-presence-stage]");
-  const presenceScroll = presenceStage?.closest(".mobile-im-scroll");
-  presenceScroll?.addEventListener("scroll", () => {
-    presenceStage?.classList.toggle("cmp-presence-shrunk", shouldShrinkPresence(presenceScroll.scrollTop));
-  }, { passive: true });
+  const presenceAuto = document.querySelector<HTMLElement>("[data-cmp-presence-auto]");
+  const presenceScroll = presenceAuto?.closest<HTMLElement>(".mobile-im-scroll");
+  if (presenceAuto && presenceScroll) {
+    const mode = (presenceAuto.dataset.presenceMode ?? "otomatis") as PresenceMode;
+    let lastActivity = Date.now();
+    let typing = false;
+    let idleTimer = 0;
+    const apply = () => {
+      const prev = (presenceAuto.dataset.presenceState ?? "penuh") as PresenceState;
+      const next = resolvePresenceState(mode, {
+        scrollTop: presenceScroll.scrollTop,
+        typing,
+        idleMs: Date.now() - lastActivity,
+        prev,
+      });
+      presenceAuto.dataset.presenceState = next;
+      presenceAuto.classList.toggle("is-penuh", next === "penuh");
+      presenceAuto.classList.toggle("is-ringkas", next === "ringkas");
+    };
+    const bump = () => {
+      lastActivity = Date.now();
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(apply, PRESENCE_IDLE_MS + 50);
+      apply();
+    };
+    presenceScroll.addEventListener("scroll", bump, { passive: true });
+    presenceScroll.addEventListener("input", (ev) => {
+      typing = Boolean((ev.target as HTMLTextAreaElement | HTMLInputElement)?.value);
+      bump();
+    });
+    presenceScroll.addEventListener("focusin", (ev) => {
+      if ((ev.target as HTMLElement).matches("textarea, input")) { typing = true; bump(); }
+    });
+    presenceScroll.addEventListener("focusout", () => { typing = false; bump(); });
+    bump();
+  }
   document.querySelectorAll<HTMLElement>("[data-cmp-thread]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const c = buildCompanions(state).find((i) => i.key === companionProfileKey);

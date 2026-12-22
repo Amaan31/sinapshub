@@ -233,9 +233,9 @@ test("transisi halus satu bahasa motion (koreksi Amaan 22 Des: peralihan kaku, l
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.sx-main>\*[^}]*animation:none/, "reduced motion mematikan transisi baru");
 });
 
-test("mode kehadiran Penuh/Ringkas per AI, bawaan Ringkas, avatar bergerak nyata", async () => {
+test("mode kehadiran per AI, avatar bergerak nyata", async () => {
   const p = await import("../../src/sinaps/presence.ts");
-  assert.equal(p.resolvePresenceMode("muse:1", {}), "ringkas");
+  assert.equal(p.resolvePresenceMode("muse:1", {}), "otomatis");
   assert.equal(p.resolvePresenceMode("muse:1", { "muse:1": "penuh" }), "penuh");
   assert.deepEqual(p.parsePresenceModes('{"a":"penuh","b":"x"}'), { a: "penuh" });
   assert.equal(p.shouldShrinkPresence(0), false);
@@ -248,4 +248,26 @@ test("mode kehadiran Penuh/Ringkas per AI, bawaan Ringkas, avatar bergerak nyata
   assert.match(hub, /accountAvatarVideoUrl/);
   assert.match(css, /cmp-presence-shrunk/);
   assert.match(css, /prefers-reduced-motion/);
+});
+
+test("kehadiran otomatis: buka/idle panggung, scroll/mengetik header, manual pengunci", async () => {
+  const p = await import("../../src/sinaps/presence.ts");
+  assert.equal(p.resolvePresenceMode("muse:1", {}), "otomatis");
+  assert.deepEqual(p.parsePresenceModes('{"a":"otomatis","b":"penuh","c":"x"}'), { a: "otomatis", b: "penuh" });
+  // Baru buka / idle di atas: panggung Penuh.
+  assert.equal(p.resolvePresenceState("otomatis", { scrollTop: 0, typing: false, idleMs: 0, prev: "penuh" }), "penuh");
+  // Scroll jauh atau mengetik: menyusut header Ringkas.
+  assert.equal(p.resolvePresenceState("otomatis", { scrollTop: 200, typing: false, idleMs: 0, prev: "penuh" }), "ringkas");
+  assert.equal(p.resolvePresenceState("otomatis", { scrollTop: 0, typing: true, idleMs: 0, prev: "penuh" }), "ringkas");
+  // Anti kedip: di zona tengah keadaan sebelumnya dipertahankan.
+  assert.equal(p.resolvePresenceState("otomatis", { scrollTop: 30, typing: false, idleMs: 100, prev: "ringkas" }), "ringkas");
+  assert.equal(p.resolvePresenceState("otomatis", { scrollTop: 30, typing: false, idleMs: 100, prev: "penuh" }), "penuh");
+  // Idle cukup lama dan tidak mengetik: panggung kembali.
+  assert.equal(p.resolvePresenceState("otomatis", { scrollTop: 200, typing: false, idleMs: 5000, prev: "ringkas" }), "penuh");
+  // Manual pengunci menang atas otomatis.
+  assert.equal(p.resolvePresenceState("penuh", { scrollTop: 200, typing: true, idleMs: 0, prev: "ringkas" }), "penuh");
+  assert.equal(p.resolvePresenceState("ringkas", { scrollTop: 0, typing: false, idleMs: 9999, prev: "penuh" }), "ringkas");
+  assert.match(main, /data-cmp-presence-mode="otomatis"/);
+  assert.match(main, /resolvePresenceState/);
+  assert.match(css, /cmp-presence-auto/);
 });

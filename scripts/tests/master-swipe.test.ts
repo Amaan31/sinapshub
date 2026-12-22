@@ -41,3 +41,11 @@ const noModel = modelPanelOptions({ ...members[1], model: "" }, { type: "auto" }
 assert.equal(noModel[1].model, "");
 
 console.log("master-swipe: ok");
+
+// Master bersih: panel model tidak permanen di chat, tap profil lembar profil.
+import { readFileSync } from "node:fs";
+const masterSrc = readFileSync(new URL("../../src/sinaps/master.ts", import.meta.url), "utf8");
+if (!masterSrc.includes("sx-master-sheet")) throw new Error("lembar profil Master hilang");
+if (masterSrc.includes('id="master-mode"')) throw new Error("picker model masih permanen di chat Master");
+if (!masterSrc.includes("Not a group chat")) throw new Error("Master bukan grup tidak dinyatakan");
+console.log("master-bersih: ok");

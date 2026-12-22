@@ -59,7 +59,7 @@ let hooks: MasterHooks | null = null;
 let partial = "";
 let sending = false;
 let showMembers = false;
-let showModelPanel = false;
+let showProfileSheet = false;
 let selectedAgentId: string | null = (() => {
   try { return localStorage.getItem("sinaps.master.agentId"); } catch { return null; }
 })();
@@ -91,22 +91,8 @@ function kindText(k: MemberKind): string {
   return k === "muse_account" ? t("Muse account") : k === "api_agent" ? t("AI via API") : t("CLI agent");
 }
 
-/** Pilihan pemilih model: Otomatis + kata kunci unik per platform/anggota. */
-function pickerOptions(members: Member[]): { value: string; label: string }[] {
-  const out: { value: string; label: string }[] = [];
-  const seen = new Set<string>();
-  for (const m of members.filter((x) => x.enabled)) {
-    if (!seen.has(m.platform)) {
-      seen.add(m.platform);
-      const n = members.filter((x) => x.enabled && x.platform === m.platform).length;
-      out.push({ value: m.platform, label: n > 1 ? `${m.platform} (${n})` : m.platform });
-    }
-  }
-  return out;
-}
-
-
-/** Panggung avatar Master: lingkaran tengah atas, swipe ganti agent, ketuk = panel model kanan. */
+/** Chat Master bersih sama chat pribadi: avatar siapa bertindak + pill + status.
+ * Tap profil membuka lembar profil: swipe agent, deskripsi, Pilih Model. */
 function masterStage(v: MasterView): string {
   const lockedQuery = v.mode.type === "locked" ? v.mode.query : null;
   const agent = pickSelectedAgent(v.members, selectedAgentId, lockedQuery);
@@ -126,38 +112,40 @@ function masterStage(v: MasterView): string {
     ? t("{0} is using the computer", agent.label)
     : t("{0} is next in the rotation", agent.label);
   const opts = modelPanelOptions(agent, v.mode);
-  const panel = showModelPanel
-    ? `<div class="sx-master-model-panel" role="dialog" aria-label="${tHtml("Choose model")}">
+  const sheet = showProfileSheet
+    ? `<div class="sx-master-sheet" role="dialog" aria-label="${tHtml("Master")}">
         <div class="sx-row sx-master-model-head">
-          <b>${tHtml("Choose model")}</b>
+          <b>${tHtml("Master")}</b>
           <button class="sx-icon-btn" data-act="master-model-close" aria-label="${tHtml("Close model panel")}">&#x2715;</button>
         </div>
-        <p class="sx-muted">${tHtml("Model for {0}", escapeHtml(agent.label))}</p>
-        ${opts.map((o) => o.id === "auto"
-          ? `<button class="sx-master-model-opt ${o.selected ? "is-selected" : ""}" data-act="master-model-auto" aria-pressed="${o.selected}">
-              <span><b>${tHtml("Automatic (rotate)")}</b><small>${tHtml("Automatic rotation across active agents")}</small></span>
-              <span class="sx-master-radio" aria-hidden="true"></span>
-            </button>`
-          : `<button class="sx-master-model-opt ${o.selected ? "is-selected" : ""}" data-act="master-model-lock" aria-pressed="${o.selected}">
-              <span><b>${escapeHtml(agent.label)}${o.model ? ` · ${escapeHtml(o.model)}` : ""}</b><small>${o.model ? tHtml("This agent only") : tHtml("No model reported by this agent")}</small></span>
-              <span class="sx-master-radio" aria-hidden="true"></span>
-            </button>`).join("")}
+        <p class="sx-muted">${tHtml("One workspace, agents take turns acting. Not a group chat.")}</p>
+        <div class="sx-master-stage" data-master-stage>
+          <button class="sx-master-arrow" data-act="master-prev" ${many ? "" : "disabled"} aria-label="${tHtml("Previous agent")}">&#8249;</button>
+          <div class="sx-master-avatar-wrap">
+            <span class="sx-master-avatar">${avatarInner}</span>
+            <span class="sx-master-name-pill">${escapeHtml(agent.label)}</span>
+          </div>
+          <button class="sx-master-arrow" data-act="master-next" ${many ? "" : "disabled"} aria-label="${tHtml("Next agent")}">&#8250;</button>
+          <p class="sx-master-status">${escapeHtml(status)} · ${escapeHtml(kindText(agent.kind))} · ${escapeHtml(agent.platform)}${agent.model ? ` · ${escapeHtml(agent.model)}` : ""}</p>
+          <div class="sx-master-dots" aria-hidden="true">${enabled.map((m) => `<span class="${m.id === agent.id ? "is-active" : ""}"></span>`).join("")}</div>
+        </div>
+        <div class="sx-master-model-panel" aria-label="${tHtml("Choose model")}">
+          <b>${tHtml("Choose model")}</b>
+          <p class="sx-muted">${tHtml("Model for {0}", escapeHtml(agent.label))}</p>
+          ${opts.map((o) => o.id === "auto"
+            ? `<button class="sx-master-model-opt ${o.selected ? "is-selected" : ""}" data-act="master-model-auto" aria-pressed="${o.selected}"><span><b>${tHtml("Automatic (rotate)")}</b><small>${tHtml("Automatic rotation across active agents")}</small></span><span class="sx-master-radio" aria-hidden="true"></span></button>`
+            : `<button class="sx-master-model-opt ${o.selected ? "is-selected" : ""}" data-act="master-model-lock" aria-pressed="${o.selected}"><span><b>${escapeHtml(agent.label)}${o.model ? ` · ${escapeHtml(o.model)}` : ""}</b><small>${o.model ? tHtml("This agent only") : tHtml("No model reported by this agent")}</small></span><span class="sx-master-radio" aria-hidden="true"></span></button>`).join("")}
+        </div>
       </div>`
     : "";
-  return `<div class="sx-master-stage" data-master-stage>
-    <button class="sx-master-arrow" data-act="master-prev" ${many ? "" : "disabled"} aria-label="${tHtml("Previous agent")}">&#8249;</button>
-    <div class="sx-master-avatar-wrap">
-      <button class="sx-master-avatar" data-act="master-avatar" aria-haspopup="dialog" aria-expanded="${showModelPanel}" title="${tHtml("Tap the avatar to choose a model")}" aria-label="${escapeHtml(agent.label)} — ${tHtml("Choose model")}">
-        ${avatarInner}
-      </button>
-      <span class="sx-master-name-pill">${escapeHtml(agent.label)}</span>
-      ${av?.moving ? `<span class="sx-master-moving">${tHtml("Moving avatar")}</span>` : ""}
-    </div>
-    <button class="sx-master-arrow" data-act="master-next" ${many ? "" : "disabled"} aria-label="${tHtml("Next agent")}">&#8250;</button>
-    ${panel}
-    <p class="sx-master-status">${escapeHtml(status)} · ${escapeHtml(kindText(agent.kind))} · ${escapeHtml(agent.platform)}${agent.model ? ` · ${escapeHtml(agent.model)}` : ""}</p>
-    <p class="sx-muted sx-master-hint">${many ? tHtml("Swipe the avatar to switch agent") : tHtml("Only one active agent")} · ${tHtml("Tap the avatar to choose a model")}</p>
-    <div class="sx-master-dots" aria-hidden="true">${enabled.map((m) => `<span class="${m.id === agent.id ? "is-active" : ""}"></span>`).join("")}</div>
+  return `<div class="sx-master-stage cmp-presence-ringkas" data-master-stage>
+    <button class="sx-master-avatar" data-act="master-avatar" aria-haspopup="dialog" aria-expanded="${showProfileSheet}" title="${tHtml("Tap the profile to arrange")}" aria-label="${escapeHtml(agent.label)} — ${tHtml("Tap the profile to arrange")}">
+      ${avatarInner}
+    </button>
+    <span class="sx-master-name-pill">${escapeHtml(agent.label)}</span>
+    <p class="sx-master-status">${escapeHtml(status)}</p>
+    <p class="sx-muted sx-master-hint">${tHtml("Tap the profile to arrange")}</p>
+    ${sheet}
   </div>`;
 }
 
@@ -189,7 +177,6 @@ async function switchAgent(dir: 1 | -1): Promise<void> {
   const next = nextIdx >= 0 ? view.members[nextIdx] : undefined;
   if (!next || next.id === current?.id) return;
   saveSelectedAgent(next.id);
-  showModelPanel = false;
   // Ganti agent = agent itu yang memakai komputer: kunci mode ke agent tersebut.
   view = await invoke<MasterView>("sinaps_master_set_mode", { query: next.id });
 }
@@ -199,13 +186,6 @@ export function masterPage(): string {
   if (!v) {
     return `<section class="sx-card">${skeletonListHtml(4)}<div class="sx-row"><button class="sx-btn" data-act="master-refresh">${tHtml("Refresh")}</button></div></section>`;
   }
-  const locked = v.mode.type === "locked" ? v.mode.query : "";
-  const opts = pickerOptions(v.members);
-  const picker = `<select id="master-mode" class="sx-select" aria-label="${tHtml("Model")}">
-      <option value="" ${!locked ? "selected" : ""}>${tHtml("Automatic (rotate)")}</option>
-      ${opts.map((o) => `<option value="${escapeHtml(o.value)}" ${locked === o.value ? "selected" : ""}>${tHtml("Lock")}: ${escapeHtml(o.label)}</option>`).join("")}
-      ${locked && !opts.some((o) => o.value === locked) ? `<option value="${escapeHtml(locked)}" selected>${tHtml("Lock")}: ${escapeHtml(locked)}</option>` : ""}
-    </select>`;
   const msgs = v.history
     .map((m) => {
       const time = new Date(m.atMs).toLocaleTimeString(dateLocale());
@@ -231,8 +211,6 @@ export function masterPage(): string {
   const busy = sending || v.busy;
   return `<section class="sx-card sx-master">${masterStage(v)}
     <div class="sx-row">
-      <h3 class="sx-h">${tHtml("Master")}</h3>
-      ${picker}
       <button class="sx-btn" data-act="master-members">${showMembers ? tHtml("Hide members") : tHtml("Members")} (${v.members.filter((m) => m.enabled).length})</button>
       <button class="sx-btn sx-danger" data-act="master-clear">${tHtml("Clear chat")}</button>
     </div>
@@ -269,14 +247,14 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
       return;
     case "master-avatar":
       if (Date.now() < swipeSuppressClickUntil) return;
-      showModelPanel = !showModelPanel;
+      showProfileSheet = !showProfileSheet;
       return;
     case "master-model-close":
-      showModelPanel = false;
+      showProfileSheet = false;
       return;
     case "master-model-auto":
       view = await invoke<MasterView>("sinaps_master_set_mode", { query: null });
-      showModelPanel = false;
+      showProfileSheet = false;
       return;
     case "master-model-lock": {
       if (!v) return;
@@ -285,7 +263,7 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
       if (!agent) return;
       saveSelectedAgent(agent.id);
       view = await invoke<MasterView>("sinaps_master_set_mode", { query: agent.id });
-      showModelPanel = false;
+      showProfileSheet = false;
       return;
     }
     case "master-up":
