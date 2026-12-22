@@ -1006,15 +1006,16 @@ select {
 .cmp-new-thread{border:1px dashed var(--wx-mob-muted,#7d8fa3);background:transparent;color:inherit;border-radius:16px;padding:13px;cursor:pointer;font-weight:600}
 
 /* Motion reel @whys.ux (permintaan Amaan 20-21 Des 2026): ease-out bukan
-   linear, stagger 50ms per item, press scale .96 + spring balik, durasi
-   200-300ms, menu muncul dari origin tombolnya. */
-:root{--sx-ease-out:cubic-bezier(0.22,1,0.36,1);--sx-spring:cubic-bezier(0.34,1.56,0.64,1)}
-@keyframes sx-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+   linear, stagger 40ms per item, press scale .97 + spring balik, durasi
+   200-320ms, menu muncul dari origin tombolnya. Dihaluskan dikit lagi
+   22 Des 2026 atas koreksi Amaan: kurang smooth dikit. */
+:root{--sx-ease-out:cubic-bezier(0.22,1,0.36,1);--sx-ease-soft:cubic-bezier(0.16,1,0.3,1);--sx-spring:cubic-bezier(0.34,1.56,0.64,1)}
+@keyframes sx-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes sx-menu-in{from{opacity:0;transform:scale(.92) translateY(8px)}to{opacity:1;transform:none}}
-.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread{animation:sx-rise 260ms var(--sx-ease-out) both;animation-delay:calc(var(--i,0)*50ms)}
-.wx-mobile .mobile-quick-menu{transform-origin:bottom right;animation:sx-menu-in 240ms var(--sx-ease-out) both}
-button,.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.mobile-nav-item{transition:transform 220ms var(--sx-spring)}
-button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread:active,.mobile-nav-item:active{transform:scale(.96);transition-duration:120ms}
+.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread{animation:sx-rise 300ms var(--sx-ease-out) both;animation-delay:calc(var(--i,0)*40ms)}
+.wx-mobile .mobile-quick-menu{transform-origin:bottom right;animation:sx-menu-in 260ms var(--sx-ease-soft) both}
+button,.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.mobile-nav-item{transition:transform 260ms var(--sx-spring)}
+button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread:active,.mobile-nav-item:active{transform:scale(.97);transition-duration:140ms}
 @media (prefers-reduced-motion:reduce){.cmp-row,.cmp-card,.cmp-home-card,.cmp-thread,.wx-mobile .mobile-quick-menu{animation:none}button,.cmp-row,.cmp-card{transition:none}}
 .sx-progress{height:8px;border-radius:4px;background:var(--sx-border,#2a3a48);overflow:hidden;margin:8px 0}
 .sx-progress i{display:block;height:100%;background:#e69941;border-radius:4px;transition:width 280ms cubic-bezier(0.22,1,0.36,1)}
@@ -1024,7 +1025,7 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 
 /* Dua mode tampilan per AI: WebView vs Ekosistem (Amaan 21 Des 2026). */
 .cmp-view-seg{display:flex;gap:4px;padding:4px;border:1px solid var(--wx-mob-divider,#26315c);border-radius:12px}
-.cmp-view-opt{flex:1;border:0;background:transparent;color:inherit;border-radius:8px;padding:10px 12px;cursor:pointer;min-height:40px;font-weight:600;transition:background 240ms var(--sx-ease-out),transform 220ms var(--sx-spring)}
+.cmp-view-opt{flex:1;border:0;background:transparent;color:inherit;border-radius:8px;padding:10px 12px;cursor:pointer;min-height:40px;font-weight:600;transition:background 240ms var(--sx-ease-out),transform 260ms var(--sx-spring)}
 .cmp-view-opt.active{background:var(--primary);color:#fff}
 .cmp-view-opt:disabled{opacity:.45;cursor:not-allowed}
 .cmp-view-desc{font-size:13px;line-height:1.5;color:var(--wx-mob-muted,#7d8fa3);margin:8px 0 4px}
@@ -1051,18 +1052,19 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 }
 
 /* Transisi halus satu bahasa motion (koreksi Amaan 22 Des 2026: beberapa
-   peralihan terkesan kaku). Token bersama di atas; halaman 240ms,
-   menu/panel 220ms, chat 260ms, crossfade isi 200ms. Hanya
-   transform/opacity (compositor), mati saat reduced motion. */
-:root{--sx-dur-page:240ms;--sx-dur-panel:220ms}
+   peralihan terkesan kaku, lalu kurang smooth dikit lagi). Token bersama
+   di atas; halaman 300ms, menu/panel 260ms, chat 320ms, crossfade isi
+   260ms, easing landai --sx-ease-soft. Hanya transform/opacity
+   (compositor), mati saat reduced motion. */
+:root{--sx-dur-page:300ms;--sx-dur-panel:260ms}
 @keyframes sx-page-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@keyframes sx-chat-in{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+@keyframes sx-chat-in{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
 @keyframes sx-panel-in{from{opacity:0;transform:scale(.96) translateY(6px)}to{opacity:1;transform:none}}
 @keyframes sx-fade-in{from{opacity:0}to{opacity:1}}
-.sx-main>*{animation:sx-page-in var(--sx-dur-page) var(--sx-ease-out) both}
-.sx-shell-chat{animation:sx-chat-in 260ms var(--sx-ease-out) both}
-.cmp-create-master{transform-origin:top center;animation:sx-panel-in var(--sx-dur-panel) var(--sx-ease-out) both}
-.sx-master-model-panel{transform-origin:top right;animation:sx-panel-in var(--sx-dur-panel) var(--sx-ease-out) both}
-.wx-plus-menu{transform-origin:top right;animation:sx-menu-in var(--sx-dur-panel) var(--sx-ease-out) both}
-.sx-main .cmp-row,.sx-main .cmp-thread{animation:sx-fade-in 200ms var(--sx-ease-out) both,sx-rise 260ms var(--sx-ease-out) both;animation-delay:0ms,calc(var(--i,0)*50ms)}
+.sx-main>*{animation:sx-page-in var(--sx-dur-page) var(--sx-ease-soft) both}
+.sx-shell-chat{animation:sx-chat-in 320ms var(--sx-ease-soft) both}
+.cmp-create-master{transform-origin:top center;animation:sx-panel-in var(--sx-dur-panel) var(--sx-ease-soft) both}
+.sx-master-model-panel{transform-origin:top right;animation:sx-panel-in var(--sx-dur-panel) var(--sx-ease-soft) both}
+.wx-plus-menu{transform-origin:top right;animation:sx-menu-in var(--sx-dur-panel) var(--sx-ease-soft) both}
+.sx-main .cmp-row,.sx-main .cmp-thread{animation:sx-fade-in 260ms var(--sx-ease-out) both,sx-rise 300ms var(--sx-ease-out) both;animation-delay:0ms,calc(var(--i,0)*40ms)}
 @media (prefers-reduced-motion:reduce){.sx-main>*,.sx-shell-chat,.cmp-create-master,.sx-master-model-panel,.wx-plus-menu,.sx-main .cmp-row,.sx-main .cmp-thread{animation:none}}

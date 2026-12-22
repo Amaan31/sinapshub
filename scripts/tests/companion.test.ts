@@ -98,11 +98,11 @@ test("Obrolan: profil hanya bila dipilih, back tidak loop, satu layar aktif", ()
   assert.match(main, /data-cmp-back[\s\S]{0,200}companionProfileKey = null/);
 });
 
-test("motion reel whys.ux: ease-out, stagger 50ms, press scale .96, durasi 200-300ms, origin menu +", () => {
+test("motion reel whys.ux: ease-out, stagger 40ms, press scale .97, durasi 200-320ms, origin menu +", () => {
   assert.match(css, /--sx-ease-out:cubic-bezier\(0\.22,1,0\.36,1\)/);
   assert.match(css, /@keyframes sx-rise/);
-  assert.match(css, /animation-delay:calc\(var\(--i,0\)\*50ms\)/);
-  assert.match(css, /:active\{transform:scale\(\.96\)/);
+  assert.match(css, /animation-delay:calc\(var\(--i,0\)\*40ms\)/);
+  assert.match(css, /:active\{transform:scale\(\.97\)/);
   assert.match(css, /transform-origin:bottom right/);
   assert.doesNotMatch(css, /transition:[^;]*linear/);
   assert.match(main, /--i:/, "item kartu AI membawa indeks stagger");
@@ -202,26 +202,33 @@ test("loading dalaman ala reel @saiful.azizz: cepat tanpa loading, lambat skelet
   assert.match(css, /prefers-reduced-motion[^}]*\.sx-skeleton/s, "shimmer mati saat reduced motion");
 });
 
-test("transisi halus satu bahasa motion (koreksi Amaan 22 Des: peralihan kaku)", () => {
-  // Token motion bersama, durasi halaman 240ms menu/panel 220ms.
+test("transisi halus satu bahasa motion (koreksi Amaan 22 Des: peralihan kaku, lalu kurang smooth dikit lagi)", () => {
+  // Token motion bersama; halaman 300ms, menu/panel 260ms, easing landai.
   assert.match(css, /--sx-ease-out:cubic-bezier\(0\.22,1,0\.36,1\)/, "token ease-out bersama");
-  assert.match(css, /--sx-dur-page:240ms/, "durasi halaman 240ms");
-  assert.match(css, /--sx-dur-panel:220ms/, "durasi menu/panel 220ms");
+  assert.match(css, /--sx-ease-soft:cubic-bezier\(0\.16,1,0\.3,1\)/, "token easing landai");
+  assert.match(css, /--sx-dur-page:300ms/, "durasi halaman 300ms");
+  assert.match(css, /--sx-dur-panel:260ms/, "durasi menu/panel 260ms");
   // Pindah tab: isi halaman masuk fade + geser halus, transform/opacity saja.
   assert.match(css, /@keyframes sx-page-in\{from\{opacity:0;transform:translateY\(8px\)\}/, "keyframes masuk halaman");
-  assert.match(css, /\.sx-main>\*\{animation:sx-page-in var\(--sx-dur-page\) var\(--sx-ease-out\) both\}/, "halaman Hub fade+geser");
-  // Chat layar penuh slide+fade masuk.
-  assert.match(css, /@keyframes sx-chat-in\{from\{opacity:0;transform:translateX\(24px\)\}/, "keyframes masuk chat");
-  assert.match(css, /\.sx-shell-chat\{animation:sx-chat-in 260ms var\(--sx-ease-out\) both\}/, "chat slide+fade 260ms");
+  assert.match(css, /\.sx-main>\*\{animation:sx-page-in var\(--sx-dur-page\) var\(--sx-ease-soft\) both\}/, "halaman Hub fade+geser landai");
+  // Chat layar penuh slide+fade masuk, geser awal lebih kecil.
+  assert.match(css, /@keyframes sx-chat-in\{from\{opacity:0;transform:translateX\(18px\)\}/, "keyframes masuk chat");
+  assert.match(css, /\.sx-shell-chat\{animation:sx-chat-in 320ms var\(--sx-ease-soft\) both\}/, "chat slide+fade 320ms");
   // Form Buat Master/Grup + panel model scale+fade.
   assert.match(css, /@keyframes sx-panel-in\{from\{opacity:0;transform:scale\(\.96\) translateY\(6px\)\}/, "keyframes panel");
-  assert.match(css, /\.cmp-create-master\{[^}]*animation:sx-panel-in var\(--sx-dur-panel\) var\(--sx-ease-out\) both/, "form master/grup scale+fade");
-  assert.match(css, /\.sx-master-model-panel\{[^}]*animation:sx-panel-in var\(--sx-dur-panel\) var\(--sx-ease-out\) both/, "panel model scale+fade");
-  // Menu + desktop sama dengan mobile, origin tombol.
-  assert.match(css, /\.wx-plus-menu\{transform-origin:top right;animation:sx-menu-in var\(--sx-dur-panel\) var\(--sx-ease-out\) both\}/, "menu desktop sx-menu-in");
-  // Skeleton crossfade: isi sesudah skeleton fade masuk.
+  assert.match(css, /\.cmp-create-master\{[^}]*animation:sx-panel-in var\(--sx-dur-panel\) var\(--sx-ease-soft\) both/, "form master/grup scale+fade");
+  assert.match(css, /\.sx-master-model-panel\{[^}]*animation:sx-panel-in var\(--sx-dur-panel\) var\(--sx-ease-soft\) both/, "panel model scale+fade");
+  // Menu + desktop dan mobile sama-sama 260ms easing landai, origin tombol.
+  assert.match(css, /\.wx-plus-menu\{transform-origin:top right;animation:sx-menu-in var\(--sx-dur-panel\) var\(--sx-ease-soft\) both\}/, "menu desktop sx-menu-in");
+  assert.match(css, /\.wx-mobile \.mobile-quick-menu\{transform-origin:bottom right;animation:sx-menu-in 260ms var\(--sx-ease-soft\) both\}/, "menu mobile 260ms landai");
+  // Rise kartu lebih lembut, stagger lebih rapat; press lebih hidup.
+  assert.match(css, /@keyframes sx-rise\{from\{opacity:0;transform:translateY\(8px\)\}/, "rise kartu 8px");
+  assert.match(css, /\.cmp-row,\.cmp-card,\.cmp-home-card,\.cmp-thread\{animation:sx-rise 300ms var\(--sx-ease-out\) both;animation-delay:calc\(var\(--i,0\)\*40ms\)\}/, "rise 300ms stagger 40ms");
+  assert.match(css, /transition:transform 260ms var\(--sx-spring\)/, "press balik spring 260ms");
+  assert.match(css, /:active\{transform:scale\(\.97\);transition-duration:140ms\}/, "press scale .97 turun 140ms");
+  // Skeleton crossfade: isi sesudah skeleton fade masuk lebih panjang.
   assert.match(css, /@keyframes sx-fade-in\{from\{opacity:0\}to\{opacity:1\}\}/, "keyframes fade isi");
-  assert.match(css, /\.sx-main \.cmp-row,\.sx-main \.cmp-thread\{animation:sx-fade-in 200ms var\(--sx-ease-out\) both,sx-rise/, "isi crossfade dari skeleton");
+  assert.match(css, /\.sx-main \.cmp-row,\.sx-main \.cmp-thread\{animation:sx-fade-in 260ms var\(--sx-ease-out\) both,sx-rise 300ms var\(--sx-ease-out\) both;animation-delay:0ms,calc\(var\(--i,0\)\*40ms\)\}/, "isi crossfade 260ms dari skeleton");
   // Semua mati saat reduced motion.
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.sx-main>\*[^}]*animation:none/, "reduced motion mematikan transisi baru");
 });
