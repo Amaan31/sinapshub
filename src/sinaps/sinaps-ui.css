@@ -1049,3 +1049,20 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 @media (prefers-reduced-motion: reduce) {
   .sx-skeleton-avatar::after, .sx-skeleton-line::after { animation: none; }
 }
+
+/* Transisi halus satu bahasa motion (koreksi Amaan 22 Des 2026: beberapa
+   peralihan terkesan kaku). Token bersama di atas; halaman 240ms,
+   menu/panel 220ms, chat 260ms, crossfade isi 200ms. Hanya
+   transform/opacity (compositor), mati saat reduced motion. */
+:root{--sx-dur-page:240ms;--sx-dur-panel:220ms}
+@keyframes sx-page-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes sx-chat-in{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+@keyframes sx-panel-in{from{opacity:0;transform:scale(.96) translateY(6px)}to{opacity:1;transform:none}}
+@keyframes sx-fade-in{from{opacity:0}to{opacity:1}}
+.sx-main>*{animation:sx-page-in var(--sx-dur-page) var(--sx-ease-out) both}
+.sx-shell-chat{animation:sx-chat-in 260ms var(--sx-ease-out) both}
+.cmp-create-master{transform-origin:top center;animation:sx-panel-in var(--sx-dur-panel) var(--sx-ease-out) both}
+.sx-master-model-panel{transform-origin:top right;animation:sx-panel-in var(--sx-dur-panel) var(--sx-ease-out) both}
+.wx-plus-menu{transform-origin:top right;animation:sx-menu-in var(--sx-dur-panel) var(--sx-ease-out) both}
+.sx-main .cmp-row,.sx-main .cmp-thread{animation:sx-fade-in 200ms var(--sx-ease-out) both,sx-rise 260ms var(--sx-ease-out) both;animation-delay:0ms,calc(var(--i,0)*50ms)}
+@media (prefers-reduced-motion:reduce){.sx-main>*,.sx-shell-chat,.cmp-create-master,.sx-master-model-panel,.wx-plus-menu,.sx-main .cmp-row,.sx-main .cmp-thread{animation:none}}
