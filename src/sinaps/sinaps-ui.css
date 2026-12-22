@@ -1028,3 +1028,24 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 .cmp-view-opt.active{background:var(--primary);color:#fff}
 .cmp-view-opt:disabled{opacity:.45;cursor:not-allowed}
 .cmp-view-desc{font-size:13px;line-height:1.5;color:var(--wx-mob-muted,#7d8fa3);margin:8px 0 4px}
+
+/* Skeleton loading dalaman (reel @saiful.azizz, kiriman Amaan 22 Des 2026):
+   bentuk baris daftar asli, warna dari variabel tema interior senada logo. */
+.sx-skeleton { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; }
+.sx-skeleton-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; }
+.sx-skeleton-avatar { flex: 0 0 auto; width: 48px; height: 48px; border-radius: 50%; background: color-mix(in srgb, var(--wx-mob-text) 16%, transparent); }
+.sx-skeleton-lines { flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px; }
+.sx-skeleton-line { display: block; height: 12px; border-radius: 6px; background: color-mix(in srgb, var(--wx-mob-text) 16%, transparent); }
+.sx-skeleton-line-main { width: 45%; }
+.sx-skeleton-line-sub { width: 75%; height: 10px; opacity: 0.65; }
+.sx-skeleton-avatar, .sx-skeleton-line { position: relative; overflow: hidden; }
+.sx-skeleton-avatar::after, .sx-skeleton-line::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 30%, var(--wx-mob-surface) 50%, transparent 70%);
+  opacity: 0.55; transform: translateX(-100%);
+  animation: sx-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes sx-skeleton-shimmer { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .sx-skeleton-avatar::after, .sx-skeleton-line::after { animation: none; }
+}

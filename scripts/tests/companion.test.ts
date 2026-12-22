@@ -183,3 +183,21 @@ test("menu + 21 Des: panel tidak overflow, Rumah Amaan tersaring, label agent be
   assert.match(panel, /overflow-y:\s*auto/, "scroll internal panel");
   assert.match(main, /mobile-quick-menu[\s\S]{0,160}scrollTop = 0/, "menu dibuka dari item teratas");
 });
+
+import { SKELETON_DELAY_MS, shouldShowSkeleton, skeletonListHtml } from "../../src/sinaps/skeleton.ts";
+
+test("loading dalaman ala reel @saiful.azizz: cepat tanpa loading, lambat skeleton", () => {
+  // Reel kiriman Amaan 22 Des: <1 detik tanpa loading, 1-3 detik susunan
+  // ketebak pakai skeleton, isi susah ditebak spinner.
+  assert.ok(SKELETON_DELAY_MS >= 300 && SKELETON_DELAY_MS <= 500, "ambang singkat anti-kedip");
+  assert.equal(shouldShowSkeleton(0), false, "muat cepat: tidak ada loading");
+  assert.equal(shouldShowSkeleton(SKELETON_DELAY_MS - 1), false);
+  assert.equal(shouldShowSkeleton(SKELETON_DELAY_MS), true, "lewat ambang: skeleton");
+  const html = skeletonListHtml(3);
+  assert.equal((html.match(/sx-skeleton-row/g) ?? []).length, 3, "baris skeleton sejumlah diminta");
+  assert.match(html, /aria-busy="true"/, "status loading terbaca teknologi bantu");
+  assert.match(hub, /skeletonListHtml/, "halaman Hub memakai skeleton saat snapshot belum datang");
+  assert.doesNotMatch(hub, /sx-empty">\$\{tHtml\("Loading…"\)\}/, "teks Memuat di layar kosong dibuang");
+  assert.match(css, /\.sx-skeleton-row/, "gaya skeleton senada tema di sinaps-ui.css");
+  assert.match(css, /prefers-reduced-motion[^}]*\.sx-skeleton/s, "shimmer mati saat reduced motion");
+});

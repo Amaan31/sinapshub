@@ -3,6 +3,7 @@
 // Tidak ada data contoh / tombol pajangan: kalau sesuatu butuh server atau key yang belum diatur,
 // UI menulis "belum diatur" dengan jujur.
 import { invoke } from "./invoke-i18n";
+import { SKELETON_DELAY_MS, shouldShowSkeleton, skeletonListHtml } from "./skeleton";
 import { listen } from "@tauri-apps/api/event";
 import { dateLocale, escapeHtml, t, tBackend, tHtml } from "../i18n";
 import type {
@@ -560,6 +561,10 @@ const deviceLog: Record<string, string> = {};
 let sshPublicKey = "";
 
 let snap: ManagerSnapshot | null = null;
+// Skeleton loading (reel @saiful.azizz): tampil hanya bila snapshot belum
+// datang melewati ambang singkat, muat cepat tanpa tampilan loading.
+let snapWaitSince = Date.now();
+let skeletonTimer: ReturnType<typeof setTimeout> | null = null;
 let page: Page = "home";
 let open = false;
 let flash = "";
@@ -1232,7 +1237,15 @@ function render(): void {
 }
 
 function renderPage(): string {
-  if (!snap) return `<div class="sx-empty">${tHtml("Loading…")}</div>`;
+  if (!snap) {
+    if (!shouldShowSkeleton(Date.now() - snapWaitSince)) {
+      if (!skeletonTimer) {
+        skeletonTimer = setTimeout(() => { skeletonTimer = null; if (open && !snap) render(); }, SKELETON_DELAY_MS);
+      }
+      return "";
+    }
+    return skeletonListHtml();
+  }
   switch (page) {
     case "home":
       return pageHome();
@@ -2217,7 +2230,7 @@ function officeRooms(): string {
   const g = ruang.open ? ctx.rooms.find((x) => x.id === ruang.open) : undefined;
   if (ruang.open && !g && !ruang.open.startsWith(SERVER_ROOM_PREFIX)) ruang.open = null;
   if (ruang.open && !g)
-    return `<section class="rs-wrap rs-topic-view"><header class="rs-head"><button class="sx-icon-btn" data-act="rs-back" aria-label="${tHtml("Back")}">&#x2190;</button><span class="rs-head-text"><b>${tHtml("Loading…")}</b></span></header></section>`;
+    return `<section class="rs-wrap rs-topic-view"><header class="rs-head"><button class="sx-icon-btn" data-act="rs-back" aria-label="${tHtml("Back")}">&#x2190;</button><span class="rs-head-text"><b>${tHtml("Loading…")}</b></span></header>${skeletonListHtml(5)}</section>`;
   return g ? renderTopic(ctx, ruang, g, roomSearch[g.id] ?? "") : renderTopicList(ctx, ruang);
 }
 

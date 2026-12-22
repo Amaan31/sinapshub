@@ -7,6 +7,7 @@ import { invoke } from "./invoke-i18n";
 import { listen } from "@tauri-apps/api/event";
 import { dateLocale, escapeHtml, getLanguage, t, tHtml } from "../i18n";
 import { cycleAgentIndex, modelPanelOptions, pickSelectedAgent, swipeDirection } from "./masterSwipe";
+import { skeletonListHtml } from "./skeleton";
 
 type MemberKind = "muse_account" | "api_agent" | "cli_agent";
 
@@ -196,7 +197,7 @@ async function switchAgent(dir: 1 | -1): Promise<void> {
 export function masterPage(): string {
   const v = view;
   if (!v) {
-    return `<section class="sx-card"><p class="sx-muted">${tHtml("Master is loading…")}</p><div class="sx-row"><button class="sx-btn" data-act="master-refresh">${tHtml("Refresh")}</button></div></section>`;
+    return `<section class="sx-card">${skeletonListHtml(4)}<div class="sx-row"><button class="sx-btn" data-act="master-refresh">${tHtml("Refresh")}</button></div></section>`;
   }
   const locked = v.mode.type === "locked" ? v.mode.query : "";
   const opts = pickerOptions(v.members);
