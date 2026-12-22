@@ -5929,6 +5929,11 @@ export function openMemoryServer(): void {
 /** Avatar override untuk resolveAccountAvatarUrl() di main.ts. */
 export { avatarOverrideUrl };
 
+/** URL video avatar bergerak asli akun (mis. Muse), kosong bila tidak ada/override sendiri. */
+export function accountAvatarVideoUrl(providerId: string, uuid: string): string {
+  return avatarVideos[`acc:${providerId}:${uuid}`] ?? "";
+}
+
 let started = false;
 export async function initHub(opts: { onSnapshot: (s: ManagerSnapshot) => void }): Promise<void> {
   if (started) return;

@@ -232,3 +232,20 @@ test("transisi halus satu bahasa motion (koreksi Amaan 22 Des: peralihan kaku, l
   // Semua mati saat reduced motion.
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.sx-main>\*[^}]*animation:none/, "reduced motion mematikan transisi baru");
 });
+
+test("mode kehadiran Penuh/Ringkas per AI, bawaan Ringkas, avatar bergerak nyata", async () => {
+  const p = await import("../../src/sinaps/presence.ts");
+  assert.equal(p.resolvePresenceMode("muse:1", {}), "ringkas");
+  assert.equal(p.resolvePresenceMode("muse:1", { "muse:1": "penuh" }), "penuh");
+  assert.deepEqual(p.parsePresenceModes('{"a":"penuh","b":"x"}'), { a: "penuh" });
+  assert.equal(p.shouldShrinkPresence(0), false);
+  assert.equal(p.shouldShrinkPresence(80), true);
+  assert.match(main, /sinaps\.presenceMode/);
+  assert.match(main, /data-cmp-presence-mode="penuh"/);
+  assert.match(main, /data-cmp-presence-mode="ringkas"/);
+  assert.match(main, /cmp-presence-stage/);
+  assert.match(main, /sinaps-av-img/);
+  assert.match(hub, /accountAvatarVideoUrl/);
+  assert.match(css, /cmp-presence-shrunk/);
+  assert.match(css, /prefers-reduced-motion/);
+});

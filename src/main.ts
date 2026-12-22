@@ -94,13 +94,14 @@ function localizeAccountAlias(alias: string | null | undefined): string {
 }
 import "./styles.css";
 import "./sinaps/sinaps-ui.css";
-import { avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openMemoryServer, openAgentInstall, openServerRoomById, serverRoomRows } from "./sinaps/hub";
+import { accountAvatarVideoUrl, avatarOverrideUrl, handleHubBack, initHub, openHub, openNewGroup, masterChatHtml, bindMasterChat, onMasterChatAction, onMasterChatChange, loadMasterChat, setMasterMembers, openMemoryServer, openAgentInstall, openServerRoomById, serverRoomRows } from "./sinaps/hub";
 import { AGENT_CATALOG } from "./sinaps/runtime";
 import type { ServerRoomListRow } from "./sinaps/ruangServer";
 import { confirmApprovalPin } from "./sinaps/pinGate";
 import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import { ecosystemFor, parseViewModes, resolveViewMode, serializeViewModes, type AiViewMode } from "./sinaps/viewMode";
+import { parsePresenceModes, resolvePresenceMode, serializePresenceModes, shouldShrinkPresence, type PresenceMode } from "./sinaps/presence";
 import type {
   AccountKey,
   AccountRecord,
@@ -2565,6 +2566,8 @@ let companionFilter: CompanionFilter = "all";
 // Pilihan terakhir diingat per AI.
 let aiViewModes: Record<string, AiViewMode> = (() => { try { return parseViewModes(localStorage.getItem("sinaps.aiViewMode")); } catch { return {}; } })();
 let companionProfileKey: string | null = null;
+// Mode kehadiran companion per AI: Penuh (Replika) / Ringkas (Muse, bawaan).
+let presenceModes: Record<string, PresenceMode> = (() => { try { return parsePresenceModes(localStorage.getItem("sinaps.presenceMode")); } catch { return {}; } })();
 let companionRecentKey: string | null = (() => { try { return localStorage.getItem("sinaps.companion.recent"); } catch { return null; } })();
 type MasterCard = { id: string; name: string };
 let masterCards: MasterCard[] = (() => { try { return JSON.parse(localStorage.getItem("sinaps.master.cards") || "[]"); } catch { return []; } })();
@@ -9773,7 +9776,11 @@ function buildCompanions(state: ManagerSnapshot): CompanionView[] {
 
 function companionAvatarHtml(c: CompanionView, cls: string): string {
   if (companionAvatarMode(c.avatarUrl, companionPrivacy) === "photo") {
-    return `<img class="${cls}" src="${escapeHtml(c.avatarUrl!)}" alt="" draggable="false" />`;
+    // Avatar bergerak nyata: video akun asli (data-av-video) atau upload
+    // video/GIF/gerak napas yang dihidupkan hydrateAvatars via sinaps-av-img.
+    const video = c.extId ? "" : accountAvatarVideoUrl(c.providerId, c.uuid);
+    const vidAttr = video ? ` data-av-video="${escapeHtml(video)}"` : "";
+    return `<img class="${cls} sinaps-av-img" src="${escapeHtml(c.avatarUrl!)}" alt="" draggable="false"${vidAttr} />`;
   }
   const initial = Array.from(c.name.trim())[0]?.toUpperCase() || "A";
   return `<span class="${cls} cmp-initial" aria-hidden="true">${escapeHtml(initial)}</span>`;
@@ -9979,15 +9986,28 @@ function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): st
     </div>
     ${groupBtn}
     <div class="mobile-im-scroll"><div class="cmp-scroll">
-      <div class="cmp-profile-card">
-        ${companionAvatarHtml(c, "cmp-profile-photo")}
-        <span class="cmp-home-meta">
-          <span class="cmp-home-name">${escapeHtml(c.name)}</span>
-          <span class="cmp-role">${escapeHtml(c.role)}</span>
-          <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
-        </span>
-        ${companionFavBtn(c)}
+      ${(() => {
+        const presence = resolvePresenceMode(c.key, presenceModes);
+        const stage = presence === "penuh"
+          ? `<div class="cmp-presence-stage" data-cmp-presence-stage>
+              ${companionAvatarHtml(c, "cmp-presence-photo")}
+              <span class="cmp-presence-name">${escapeHtml(c.name)}</span>
+              <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
+              <span class="cmp-role">${escapeHtml(c.role)}</span>
+            </div>`
+          : `<div class="cmp-presence-ringkas">
+              ${companionAvatarHtml(c, "cmp-presence-avatar")}
+              <span class="cmp-presence-pill">${escapeHtml(c.name)}</span>
+              <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
+            </div>`;
+        return `${stage}
+      <div class="cmp-section-head"><span>${tHtml("Presence")}</span>${companionFavBtn(c)}</div>
+      <div class="cmp-view-seg" role="tablist" aria-label="${tHtml("Presence")}">
+        <button class="cmp-view-opt ${presence === "penuh" ? "active" : ""}" data-cmp-presence-mode="penuh" type="button" role="tab" aria-selected="${presence === "penuh"}">${tHtml("Full")}</button>
+        <button class="cmp-view-opt ${presence === "ringkas" ? "active" : ""}" data-cmp-presence-mode="ringkas" type="button" role="tab" aria-selected="${presence === "ringkas"}">${tHtml("Compact")}</button>
       </div>
+      <p class="cmp-view-desc">${presence === "penuh" ? tHtml("Your companion is present in full, like Replika. Scrolling shrinks the stage.") : tHtml("A round avatar and name label, like Muse. Quiet and discreet.")}</p>`;
+      })()}
       ${(() => {
         const eco = ecosystemFor(c);
         const mode = resolveViewMode(c.key, aiViewModes, c);
@@ -13887,6 +13907,20 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       rerenderPreservingScroll();
     });
   });
+  document.querySelectorAll<HTMLElement>("[data-cmp-presence-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!companionProfileKey) return;
+      const mode = btn.dataset.cmpPresenceMode as PresenceMode;
+      presenceModes = { ...presenceModes, [companionProfileKey]: mode };
+      try { localStorage.setItem("sinaps.presenceMode", serializePresenceModes(presenceModes)); } catch {}
+      rerenderPreservingScroll();
+    });
+  });
+  const presenceStage = document.querySelector<HTMLElement>("[data-cmp-presence-stage]");
+  const presenceScroll = presenceStage?.closest(".mobile-im-scroll");
+  presenceScroll?.addEventListener("scroll", () => {
+    presenceStage?.classList.toggle("cmp-presence-shrunk", shouldShrinkPresence(presenceScroll.scrollTop));
+  }, { passive: true });
   document.querySelectorAll<HTMLElement>("[data-cmp-thread]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const c = buildCompanions(state).find((i) => i.key === companionProfileKey);
