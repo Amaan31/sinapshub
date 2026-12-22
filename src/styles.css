@@ -12140,8 +12140,7 @@ body.wx-col-resizing * {
   word-break: break-word;
 }
 
-/* ===================================================================
-   Sinaps Hub — tema "Gelap futuristis" (data-skin="future").
+/* ============================================================   Sinaps Hub — tema "Gelap futuristis" (data-skin="future").
    Ditambahkan oleh Sinaps Hub; dibangun di atas tema gelap bawaan.
    Navy/hitam, aksen cyan + ungu, garis tipis menyala.
    =================================================================== */
@@ -12274,3 +12273,10 @@ body.wx-col-resizing * {
 :root[data-skin="future"] .wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active {
   color: #03121a;
 }
+.approval-tier{font-size:11px;padding:1px 7px;border-radius:999px;margin-left:6px;vertical-align:middle}
+.approval-tier.tier-1{background:#e3f2e3;color:#256b25}
+.approval-tier.tier-2{background:#fdf0d5;color:#8a5a00}
+.approval-tier.tier-3{background:#fbe3e3;color:#9c1f1f}
+.izin-diingat-list{margin-top:8px;border-top:1px solid rgba(0,0,0,.08);padding-top:6px}
+.izin-diingat-title{font-size:11px;opacity:.7;margin-bottom:4px}
+.izin-diingat-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:2px 0}

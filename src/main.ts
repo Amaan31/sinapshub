@@ -102,6 +102,45 @@ import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import { ecosystemFor, parseViewModes, resolveViewMode, serializeViewModes, type AiViewMode } from "./sinaps/viewMode";
 import { parsePresenceModes, resolvePresenceMode, serializePresenceModes, shouldShrinkPresence, type PresenceMode } from "./sinaps/presence";
+import { AlurPersetujuan, labelTingkat, tindakanDariKartu, tingkatDariRingkasan, TINGKAT } from "./kartu-persetujuan";
+import type { DirectApprovalRequest as KartuApprovalRequest } from "./types";
+
+// Tombol "ingat untuk ini": izin sedang diingat lokal per AI/jenis/tujuan,
+// backend tetap menerima keputusan sekali jalan, bukan izin permanen.
+const alurPersetujuan = new AlurPersetujuan({
+  baca: () => { try { return localStorage.getItem("sinaps_izin_diingat_v1"); } catch { return null; } },
+  tulis: (json) => { try { localStorage.setItem("sinaps_izin_diingat_v1", json); } catch { /* abaikan */ } },
+});
+const kartuOtomatisDijawab = new Set<string>();
+function tingkatKartu(ap: KartuApprovalRequest) {
+  // destructive juga menandai tombol tolak; yang dihitung hanya opsi bukan-tolak.
+  return tingkatDariRingkasan(ap.summary, ap.options.some((o) => o.destructive && !/deny|cancel|reject/i.test(o.decision)));
+}
+function keputusanSekaliKartu(ap: KartuApprovalRequest): string {
+  return ap.options.find((o) => !o.destructive && /allow_once|allow|approve|submit/i.test(o.decision))?.decision
+    ?? ap.options.find((o) => !o.destructive)?.decision ?? "";
+}
+function tombolIngatHtml(ai: string, ap: KartuApprovalRequest, attr: string, msgId: string): string {
+  if (tingkatKartu(ap) !== TINGKAT.SEDANG || ap.inputMode) return "";
+  const sekali = keputusanSekaliKartu(ap);
+  if (!sekali) return "";
+  return `<button class="btn mini-test-btn" ${attr}="${escapeHtml(msgId)}" data-ingat-ai="${escapeHtml(ai)}" data-ingat-ringkasan="${escapeHtml(ap.summary)}" data-ingat-keputusan="${escapeHtml(sekali)}" type="button">Ingat untuk ini</button>`;
+}
+function daftarIzinHtml(): string {
+  const daftar = alurPersetujuan.daftarIzin();
+  if (!daftar.length) return "";
+  return `<div class="izin-diingat-list"><div class="izin-diingat-title">Izin diingat</div>${daftar.map((i) =>
+    `<div class="izin-diingat-row"><span>${escapeHtml(i.ai)} · ${escapeHtml(i.jenis)}</span><button class="mini-btn" data-cabut-izin="${escapeHtml(i.kunci)}" type="button">Cabut</button></div>`).join("")}</div>`;
+}
+let cabutIzinTerpasang = false;
+function pasangCabutIzin(): void {
+  if (cabutIzinTerpasang) return; cabutIzinTerpasang = true;
+  document.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-cabut-izin]");
+    if (!btn) return;
+    if (alurPersetujuan.cabut(btn.dataset.cabutIzin ?? "")) rerenderPreservingScroll();
+  });
+}
 import type {
   AccountKey,
   AccountRecord,
@@ -10817,7 +10856,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
               const approvalHtml =
                 msg.status === "waiting_approval" && msg.pendingApproval
                   ? `<div class="direct-approval-card">
-                      <div class="direct-approval-title">${tHtml("需要授权确认")}</div>
+                      <div class="direct-approval-title">${tHtml("需要授权确认")} <span class="approval-tier tier-${tingkatKartu(msg.pendingApproval)}">${labelTingkat(tingkatKartu(msg.pendingApproval))}</span></div>
                       <div class="direct-approval-summary">${escapeHtml(msg.pendingApproval.summary)}</div>
                       <div class="direct-approval-actions">
                         ${msg.pendingApproval.options
@@ -10826,8 +10865,10 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                               `<button class="btn mini-test-btn direct-approve-action-btn ${opt.destructive ? "danger-outline" : "primary"}" data-approve-msg-id="${escapeHtml(msg.id)}" data-approve-decision="${escapeHtml(opt.decision)}" data-approve-approval-id="${escapeHtml(msg.pendingApproval?.approvalId ?? "")}" type="button" ${cueStageBusy ? "disabled" : ""}>${escapeHtml(opt.label)}</button>`
                           )
                           .join("")}
+                        ${tombolIngatHtml(`${cfg.providerId}:${cfg.uuid}`, msg.pendingApproval, "data-approve-remember-msg-id", msg.id)}
                         ${cfg.canSwitchWebView ? `<button class="btn mini-test-btn direct-switch-webview-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("切回网页端处理")}</button>` : ""}
                       </div>
+                      ${daftarIzinHtml()}
                     </div>`
                   : "";
               const errHtml =
@@ -12476,7 +12517,7 @@ function renderGroupMessagesHtml(
                       : "";
                     return `
                       <div class="direct-approval-card">
-                        <div class="direct-approval-title">${inputMode ? tHtml("需要输入信息继续") : tHtml("需要授权确认")}</div>
+                        <div class="direct-approval-title">${inputMode ? tHtml("需要输入信息继续") : tHtml("需要授权确认")} <span class="approval-tier tier-${tingkatKartu(ap)}">${labelTingkat(tingkatKartu(ap))}</span></div>
                         <div class="direct-approval-summary">${escapeHtml(ap.summary)}</div>
                         ${inputHtml}
                         <div class="direct-approval-actions">
@@ -12486,8 +12527,10 @@ function renderGroupMessagesHtml(
                                 `<button class="btn mini-test-btn ${opt.destructive ? "danger-outline" : "primary"}" data-group-approve-msg-id="${escapeHtml(msg.id)}" data-group-approve-decision="${escapeHtml(opt.decision)}" data-group-approve-approval-id="${escapeHtml(ap.approvalId ?? "")}" type="button">${escapeHtml(opt.label)}</button>`
                             )
                             .join("")}
+                          ${tombolIngatHtml(senderKey ? `${senderKey.providerId}:${senderKey.uuid}` : ap.provider, ap, "data-group-approve-remember-msg-id", msg.id)}
                           ${senderKey && !meta?.isExternal ? `<button class="btn mini-test-btn" type="button" ${jumpAttrs}>${tHtml("切回网页端")}</button>` : ""}
                         </div>
+                        ${daftarIzinHtml()}
                       </div>
                     `;
                   })()
@@ -13341,6 +13384,21 @@ function bindGroupMessageRegionEvents(
       if (!msgId || !decision) return;
       if (decision.startsWith("allow") && !(await confirmApprovalPin(btn.dataset.groupApproveApprovalId ?? "", btn.closest(".direct-approval-card")?.querySelector(".direct-approval-summary")?.textContent ?? "", (m) => window.alert(m)))) return;
       void submitGroupApproval(msgId, decision);
+    });
+  });
+  pasangCabutIzin();
+  scopeRoot.querySelectorAll<HTMLButtonElement>("[data-group-approve-remember-msg-id]").forEach((btn) => {
+    const tindakan = tindakanDariKartu(btn.dataset.ingatAi ?? "", btn.dataset.ingatRingkasan ?? "");
+    const otomatis = alurPersetujuan.keputusanOtomatis(tindakan, btn.dataset.ingatKeputusan ?? "");
+    const msgId = btn.dataset.groupApproveRememberMsgId ?? "";
+    if (otomatis && msgId && !kartuOtomatisDijawab.has(msgId)) {
+      kartuOtomatisDijawab.add(msgId);
+      void submitGroupApproval(msgId, otomatis);
+      return;
+    }
+    btn.addEventListener("click", () => {
+      const hasil = alurPersetujuan.pilih(tindakan, "ingat", btn.dataset.ingatKeputusan ?? "");
+      if (hasil.ok && hasil.keputusanBackend && msgId) void submitGroupApproval(msgId, hasil.keputusanBackend);
     });
   });
 
@@ -14713,6 +14771,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (!msgId || !decision) return;
       if (decision.startsWith("allow") && !(await confirmApprovalPin(btn.dataset.groupApproveApprovalId ?? "", btn.closest(".direct-approval-card")?.querySelector(".direct-approval-summary")?.textContent ?? "", (m) => window.alert(m)))) return;
       void submitGroupApproval(msgId, decision);
+    });
+  });
+  pasangCabutIzin();
+  document.querySelectorAll<HTMLButtonElement>("[data-group-approve-remember-msg-id]").forEach((btn) => {
+    const tindakan = tindakanDariKartu(btn.dataset.ingatAi ?? "", btn.dataset.ingatRingkasan ?? "");
+    const otomatis = alurPersetujuan.keputusanOtomatis(tindakan, btn.dataset.ingatKeputusan ?? "");
+    const msgId = btn.dataset.groupApproveRememberMsgId ?? "";
+    if (otomatis && msgId && !kartuOtomatisDijawab.has(msgId)) {
+      kartuOtomatisDijawab.add(msgId);
+      void submitGroupApproval(msgId, otomatis);
+      return;
+    }
+    btn.addEventListener("click", () => {
+      const hasil = alurPersetujuan.pilih(tindakan, "ingat", btn.dataset.ingatKeputusan ?? "");
+      if (hasil.ok && hasil.keputusanBackend && msgId) void submitGroupApproval(msgId, hasil.keputusanBackend);
     });
   });
 
@@ -18336,6 +18409,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             decision,
           });
         });
+      });
+    });
+    pasangCabutIzin();
+    document.querySelectorAll<HTMLButtonElement>("[data-approve-remember-msg-id]").forEach((btn) => {
+      const tindakan = tindakanDariKartu(btn.dataset.ingatAi ?? "", btn.dataset.ingatRingkasan ?? "");
+      const msgId = btn.dataset.approveRememberMsgId ?? "";
+      const kirim = (decision: string) => void runCueStageAction(async () => {
+        snapshot = await invoke<ManagerSnapshot>("resolve_direct_approval", {
+          providerId: activeDirectPid, uuid: activeCueUuid, msgId, decision,
+        });
+      });
+      const otomatis = alurPersetujuan.keputusanOtomatis(tindakan, btn.dataset.ingatKeputusan ?? "");
+      if (otomatis && msgId && !kartuOtomatisDijawab.has(msgId)) {
+        kartuOtomatisDijawab.add(msgId); kirim(otomatis); return;
+      }
+      btn.addEventListener("click", () => {
+        const hasil = alurPersetujuan.pilih(tindakan, "ingat", btn.dataset.ingatKeputusan ?? "");
+        if (hasil.ok && hasil.keputusanBackend && msgId) kirim(hasil.keputusanBackend);
       });
     });
 
