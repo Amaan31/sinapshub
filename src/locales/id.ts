@@ -445,6 +445,7 @@ export const indonesian: { readonly [K in keyof typeof english]: string } = {
   "清空登录缓存": "Hapus data login",
   "创建中...": "Membuat...",
   "创建并打开": "Buat dan buka",
+  "Login dan buka": "Login dan buka",
   "备注名称": "Nama tampilan",
   "自定义时区（留空跟随系统）": "Zona waktu kustom (kosongkan untuk ikut sistem)",
   "IANA 时区（例如 America/New_York、Asia/Tokyo）": "Zona waktu IANA (contoh: America/New_York atau Asia/Tokyo)",

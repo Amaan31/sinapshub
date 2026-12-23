@@ -442,6 +442,7 @@ export const english = {
   "清空登录缓存": "Clear sign-in data",
   "创建中...": "Creating...",
   "创建并打开": "Create and open",
+  "Login dan buka": "Log in and open",
   "备注名称": "Display name",
   "自定义时区（留空跟随系统）": "Custom time zone (blank for system default)",
   "IANA 时区（例如 America/New_York、Asia/Tokyo）": "IANA time zone (e.g. America/New_York or Asia/Tokyo)",

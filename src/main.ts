@@ -101,6 +101,7 @@ import { confirmApprovalPin } from "./sinaps/pinGate";
 import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import { ecosystemFor, parseViewModes, resolveViewMode, serializeViewModes, type AiViewMode } from "./sinaps/viewMode";
+import { loginFirstHtml } from "./sinaps/loginFirst";
 import { parsePresenceModes, resolvePresenceMode, resolvePresenceState, serializePresenceModes, PRESENCE_IDLE_MS, type PresenceMode, type PresenceState } from "./sinaps/presence";
 import { AlurPersetujuan, labelTingkat, tindakanDariKartu, tingkatDariRingkasan, TINGKAT } from "./kartu-persetujuan";
 import type { DirectApprovalRequest as KartuApprovalRequest } from "./types";
@@ -215,6 +216,7 @@ type AccountDraft = {
   timezoneDraft: string;
   cookieDraft?: string;
   cookieImporting?: boolean;
+  cookieOpen?: boolean;
   error?: string;
   saving?: boolean;
   proxyTesting?: boolean;
@@ -7670,8 +7672,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
           ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
+          ${creating ? loginFirstHtml({ providerId: targetProvider.id, providerName: localizeProviderShortName(targetProvider), entryUrl: targetProvider.entryUrl, cookieOpen: Boolean(modal.cookieOpen), cookieDraft: modal.cookieDraft ?? "", saving }) : ""}
+          ${creating ? "" : `
           <div class="cookie-import-section">
-            <label class="modal-desc" for="modal-cookie-import-input">${creating ? t("导入 Cookie（可选，支持从 Chrome 等浏览器登录后粘贴）") : t("导入 Cookie（支持从 Chrome 等浏览器登录后粘贴）")}</label>
+            <label class="modal-desc" for="modal-cookie-import-input">${t("导入 Cookie（支持从 Chrome 等浏览器登录后粘贴）")}</label>
             <textarea id="modal-cookie-import-input" class="modal-textarea compact-cookie-textarea" rows="3" placeholder="${tHtml("粘贴 Cookie 请求头（a=1; b=2）、Netscape cookies.txt 或浏览器导出的 JSON 数组...")}" ${saving ? "disabled" : ""}>${escapeHtml(modal.cookieDraft ?? "")}</textarea>
             ${creating ? `
               <div class="modal-hint">${tHtml("留空则创建后手动登录；粘贴 Cookie 后点击「创建并打开」将直接导入并登录。")}</div>
@@ -7682,11 +7686,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>
             `}
           </div>
+          `}
           ${modal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>` : ""}
           <div class="modal-footer">
             ${!creating && currentAcc ? `<div class="modal-footer-left"><button id="modal-clear-data-btn" class="btn danger-outline" type="button" ${saving ? "disabled" : ""}>${modal.confirmClear ? t("确认清空？") : t("清空登录缓存")}</button><button class="btn danger-outline" data-provider-id="${escapeHtml(currentAcc.providerId)}" data-remove-uuid="${escapeHtml(currentAcc.uuid)}" type="button" ${saving ? "disabled" : ""}>${tHtml("移除账号")}</button></div>` : ""}
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
-            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? (creating ? t("创建中...") : t("保存中...")) : (creating ? t("创建并打开") : t("保存"))}</button>
+            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? (creating ? t("创建中...") : t("保存中...")) : (creating ? (modal.cookieOpen && (modal.cookieDraft ?? "").trim() ? t("创建并打开") : t("Login dan buka")) : t("保存"))}</button>
           </div>
         </div>
       </div>
@@ -20082,6 +20087,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const input = document.querySelector<HTMLInputElement>("#modal-sync-interval-input");
       if (input) input.value = String(modal.silentSyncIntervalMins);
     });
+  });
+
+  document.querySelector("#modal-use-cookies-btn")?.addEventListener("click", () => {
+    if (modal.kind === "add" && !modal.saving) {
+      modal.cookieOpen = !modal.cookieOpen;
+      if (!modal.cookieOpen) modal.cookieDraft = "";
+      render();
+    }
   });
 
   document.querySelector<HTMLTextAreaElement>("#modal-cookie-import-input")?.addEventListener("input", (ev) => {
