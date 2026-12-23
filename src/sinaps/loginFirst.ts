@@ -21,7 +21,7 @@ export interface ProviderLogin {
 }
 
 const GOOGLE_SSO_NOTE =
-  "Login lewat Google kadang ditolak di jendela dalam app. Kalau mentok, pakai tombol Pakai cookies di bawah.";
+  "Login Google dicoba di dalam app. Kalau Google tetap menolak, browser sistem dibuka sebagai fallback, sesinya tidak otomatis pindah, dan sesi app resmi provider juga tidak bisa dipindah ke Sinaps. Jalan masuknya email provider atau tombol Pakai cookies di bawah.";
 const SMS_QR_NOTE = "Provider ini login pakai SMS/QR di halaman resminya, bukan email-password.";
 
 const LOGIN_URLS: Record<string, { url: string; note?: string; method?: ProviderLoginMethod }> = {

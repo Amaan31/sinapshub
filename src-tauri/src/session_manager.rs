@@ -26253,9 +26253,9 @@ impl SessionManager {
         return;
       }
       locked.notice = Some(if opened {
-        "已在系统浏览器打开站点，登录后可在账号设置导入 Cookie"
+        "Situs dibuka di browser sistem. Login di sana tidak otomatis pindah ke Sinaps, impor cookie di Setelan akun sesudahnya."
       } else {
-        "Google OAuth 按政策禁止内嵌 WebView，请使用邮箱、手机号登录，或点击账号设置使用「导入 Cookie」载入系统浏览器登录态"
+        "Google menolak login di jendela dalam app. Masuk pakai email/nomor HP, atau impor cookie dari browser sistem di Setelan akun."
       }.to_string());
       Self::snapshot_from_locked(&locked)
     };

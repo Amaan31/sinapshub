@@ -358,6 +358,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
       },
       allowed_hosts: vec![
         "cue.im".to_string(),
+        "accounts.google.com".to_string(),
         "manus.im".to_string(),
         "api.manus.im".to_string(),
         "manuscdn.com".to_string(),
@@ -429,6 +430,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "openai.com".to_string(),
         "auth.openai.com".to_string(),
         "auth0.openai.com".to_string(),
+        "accounts.google.com".to_string(),
         "codex-cloud-backend.chatgpt.com".to_string(),
         "oaistatic.com".to_string(),
         "oaiusercontent.com".to_string(),

@@ -575,9 +575,18 @@ class AccountWebActivity : AppCompatActivity() {
         )
 
         private fun sanitizeAndroidUserAgent(raw: String): String {
-            return raw
+            // UA Chrome Android wajar: buang penanda WebView ("; wv", Version/x)
+            // yang memicu penolakan login Google (disallowed_useragent).
+            var ua = raw
                 .replace("; wv)", ")")
+                .replace("; wv;", ";")
                 .replace(Regex("""Version/\d+(?:\.\d+)*\s+"""), "")
+                .trim()
+            if (!ua.contains("Chrome/")) {
+                val android = Regex("""Android ([0-9.]+)""").find(ua)?.groupValues?.get(1) ?: "14"
+                ua = "Mozilla/5.0 (Linux; Android $android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            }
+            return ua
         }
 
         private fun parseContentDispositionFilename(header: String?): String? {
@@ -1607,6 +1616,7 @@ class AccountWebActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (!ownsMainView(view, spec)) return
+                    detectGoogleLoginRejection(view, spec, url)
                     SinapsDesktopMode.onPageFinished(view)
                     val runnable = identityProbeRunnable
                     if (runnable != null && mainInputEnabled &&
@@ -1638,7 +1648,7 @@ class AccountWebActivity : AppCompatActivity() {
                     isUserGesture: Boolean,
                     resultMsg: Message?,
                 ): Boolean {
-                    if (!isUserGesture || resultMsg == null || popupWebView != null) {
+                    if (resultMsg == null || popupWebView != null) {
                         return false
                     }
                     if (!ownsMainView(view, spec)) return false
@@ -1897,6 +1907,10 @@ class AccountWebActivity : AppCompatActivity() {
                 view.isFocusable = true
                 view.isFocusableInTouchMode = true
                 popupInputEnabled = true
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (view === popupWebView) detectGoogleLoginRejection(view, spec, url)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -2208,13 +2222,18 @@ class AccountWebActivity : AppCompatActivity() {
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(wv, true)
         }
+        // UA bersih selalu diterapkan, termasuk WebView dari cache.
+        val cleanUa = sanitizeAndroidUserAgent(wv.settings.userAgentString)
+        if (cleanUa != wv.settings.userAgentString) {
+            wv.settings.userAgentString = cleanUa
+        }
         if (applyInitialSettings) {
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
                 setSupportMultipleWindows(supportMultipleWindows)
-                javaScriptCanOpenWindowsAutomatically = false
+                javaScriptCanOpenWindowsAutomatically = true
                 allowFileAccess = false
                 allowContentAccess = false
                 mediaPlaybackRequiresUserGesture = false
@@ -2224,10 +2243,6 @@ class AccountWebActivity : AppCompatActivity() {
                 // Sinaps Hub: browser lebih mulus — pakai cache normal & pre-raster halaman di luar layar.
                 cacheMode = WebSettings.LOAD_DEFAULT
                 offscreenPreRaster = !isPopup
-                val cleanUa = sanitizeAndroidUserAgent(userAgentString)
-                if (cleanUa != userAgentString) {
-                    userAgentString = cleanUa
-                }
             }
             if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
@@ -2314,6 +2329,38 @@ class AccountWebActivity : AppCompatActivity() {
         mediaPermissionLauncher.launch(missingPerms.toTypedArray())
     }
 
+    private var googleRejectionReportedFor: Long = -1L
+
+    /**
+     * Google kadang tetap menolak WebView (disallowed_useragent / "Couldn't
+     * sign you in" / browser may not be secure). Deteksi halaman penolakannya,
+     * lalu fallback jujur: browser sistem dibuka, sesi tidak otomatis balik,
+     * jalan masuknya email provider atau impor cookie. Sekali per sesi.
+     * Sesi app resmi provider terkurung sandbox Android, tidak bisa diambil.
+     */
+    private fun detectGoogleLoginRejection(view: WebView, spec: AndroidAccountSessionSpec, url: String?) {
+        val uri = url?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return
+        if (!AccountSessionCoordinator.isGoogleOAuthHost(uri)) return
+        if (googleRejectionReportedFor == spec.viewInstanceId) return
+        view.evaluateJavascript(
+            "(function(){var t=(document.body&&document.body.innerText)||'';return /disallowed_useragent|Couldn't sign you in|browser or app may not be secure|browser ini mungkin tidak aman/i.test(t)||/disallowed_useragent/.test(location.href);})()",
+        ) { result ->
+            if (result != "true") return@evaluateJavascript
+            if (googleRejectionReportedFor == spec.viewInstanceId) return@evaluateJavascript
+            googleRejectionReportedFor = spec.viewInstanceId
+            AccountSessionCoordinator.emitExternalAuthUnavailable(
+                spec.switchSeq,
+                spec.viewInstanceId,
+                AccountSessionLanguage.text(
+                    "Google menolak login di jendela dalam app. Browser sistem dibuka untuk login, sesinya tidak otomatis pindah ke Sinaps. Masuk pakai email provider di dalam app, atau impor cookie sesudah login di browser.",
+                    "Google rejected sign-in in the in-app window. The system browser was opened; its session does not move into Sinaps automatically. Sign in with the provider email in-app, or import cookies after browser sign-in.",
+                    "Google menolak login di jendela dalam app. Browser sistem dibuka untuk login, sesinya tidak otomatis pindah ke Sinaps. Masuk pakai email provider di dalam app, atau impor cookie sesudah login di browser.",
+                ),
+                url,
+            )
+        }
+    }
+
     private fun decideMainFrameOverride(
         view: WebView,
         spec: AndroidAccountSessionSpec,
@@ -2338,16 +2385,11 @@ class AccountWebActivity : AppCompatActivity() {
             }
             return true
         }
-        if (AccountSessionCoordinator.isGoogleOAuthHost(uri) && !spec.allowedHosts.any { it == "*" }) {
-            if (isPopup) destroyPopupWebView()
-            AccountSessionCoordinator.emitExternalAuthUnavailable(
-                spec.switchSeq,
-                spec.viewInstanceId,
-                AccountSessionLanguage.text("Google OAuth 按政策需使用系统浏览器，请使用邮箱/手机号登录，或在账号设置中通过「导入 Cookie」载入登录态", "Google OAuth requires the system browser. Sign in with email/phone or import cookies in Account Settings.", "Login Google wajib lewat browser sistem. Masuk pakai email/nomor HP, atau impor cookie di Setelan akun."),
-                raw,
-            )
-            return true
-        }
+        // Sinaps Hub (Amaan 23 Des 2026): login Google dicoba di dalam app.
+        // Dulu host Google diblokir di sini lalu dilempar ke browser sistem dan
+        // sesinya tidak balik. Sekarang gerbangnya allowedHosts provider saja;
+        // kalau Google tetap menolak (disallowed_useragent), halaman penolakan
+        // terdeteksi di onPageFinished lalu fallback browser sistem jalan.
         val allowed = AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
         val downloadHint = shouldInterceptUrlAsDownload(uri, checkExtension = request.isRedirect || !allowed)
         val sourceUrl = if (isPopup && popupOverlayRoot.visibility != View.VISIBLE) mainWebView?.url else view.url
