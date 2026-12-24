@@ -10042,10 +10042,6 @@ function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): st
               ${companionAvatarHtml(c, "cmp-presence-photo")}
               <span class="cmp-presence-name">${escapeHtml(c.name)}</span>
             </div>
-            <div class="cmp-presence-ringkas">
-              ${companionAvatarHtml(c, "cmp-presence-avatar")}
-              <span class="cmp-presence-pill">${escapeHtml(c.name)}</span>
-            </div>
           </div>`;
       })()}
       ${(() => {
@@ -10565,13 +10561,12 @@ function renderDesktopControlFloatingBar(): string {
 
 function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
   if (!acc) return false;
-  if (acc.providerId === "cue" || acc.providerId === "xiaodou") return true;
-  if (acc.providerId === "dot") return Boolean(acc.lightweightChat) || isMobilePlatform(snapshot?.platform);
+  // Chat pribadi provider = WebView server provider langsung (Amaan 25 Des).
+  // Panggung native hanya bila user eksplisit memilih Ekosistem di profil.
+  if (aiViewModes[`${acc.providerId}:${acc.uuid}`] !== "ecosystem") return false;
+  if (acc.providerId === "cue" || acc.providerId === "xiaodou" || acc.providerId === "dot") return true;
   if (acc.authState !== "authenticated") return false;
-  if (acc.providerId === "hark" || acc.providerId === "muse") {
-    // Bawaan Ekosistem Sinaps; WebView hanya bila user memilihnya di profil.
-    return aiViewModes[`${acc.providerId}:${acc.uuid}`] !== "webview";
-  }
+  if (acc.providerId === "hark" || acc.providerId === "muse") return true;
   return false;
 }
 
@@ -10787,8 +10782,11 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
   const draftKey = `${cfg.providerId}:${cfg.uuid}`;
   const draftVal = cueDirectDrafts[draftKey] ?? "";
   const attached = directAttachedFiles[draftKey] ?? [];
+  const isStaleBusyMsg = (m: (typeof allMessages)[number]) =>
+    (m.status === "sending" || m.status === "streaming" || m.status === "queued") &&
+    Date.now() - m.createdAtMs > 5 * 60 * 1000;
   const hasBusyMsg = allMessages.some(
-    (m) => m.status === "sending" || m.status === "streaming" || m.status === "queued"
+    (m) => (m.status === "sending" || m.status === "streaming" || m.status === "queued") && !isStaleBusyMsg(m)
   );
 
   const isMobile = isMobilePlatform(state.platform);
@@ -10832,8 +10830,10 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   </div>
                 `;
               }
-              const statusPill =
-                msg.status === "sending"
+              const staleBusy = isStaleBusyMsg(msg);
+              const statusPill = staleBusy
+                  ? `<span class="group-status-pill err">${tHtml("发送失败")}</span>`
+                  : msg.status === "sending"
                   ? `<span class="group-status-pill sending">${tHtml("思考中…")}</span>`
                   : msg.status === "streaming"
                     ? `<span class="group-status-pill streaming">${tHtml("输入中…")}</span>`
@@ -10861,7 +10861,9 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   ? `${displayDirectContent.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayDirectContent, [])}</div>` : ""}${mediaHtml}`
                   : hasNoteActions
                     ? ""
-                    : msg.status === "sending"
+                    : staleBusy
+                      ? `<div class="group-msg-text">Terputus sebelum jawaban masuk. Kirim ulang pesanmu.</div>`
+                      : msg.status === "sending"
                       ? `<div class="sx-typing" role="status" aria-label="Mengetik"><span></span><span></span><span></span></div>`
                       : msg.status === "streaming"
                         ? `<div class="sx-typing" role="status" aria-label="Mengetik"><span></span><span></span><span></span></div>`
@@ -10895,7 +10897,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                     </div>`
                   : "";
               const cancelBtnHtml =
-                msg.status === "sending" || msg.status === "streaming" || msg.status === "queued"
+                (msg.status === "sending" || msg.status === "streaming" || msg.status === "queued") && !staleBusy
                   ? `<button class="mini-link-btn" data-direct-cancel-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("停止")}</button>`
                   : "";
               const copyBtnHtml = msg.content.trim()
@@ -11037,9 +11039,8 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       }
       ${cfg.drawerHtml ?? ""}
       ${cueStageError ? `<div class="update-error-box cue-direct-err" role="alert">${escapeHtml(tBackend(cueStageError))}</div>` : ""}
-      <div class="cmp-presence-auto cmp-figura sx-direct-figura" data-cmp-presence-auto data-presence-mode="otomatis" data-presence-state="penuh">
+      <div class="cmp-presence-auto cmp-figura sx-direct-figura is-penuh" data-cmp-presence-auto data-presence-mode="otomatis" data-presence-state="penuh">
         <div class="cmp-presence-stage" data-cmp-presence-stage>${cfg.avatarHtml}<span class="cmp-presence-name">${escapeHtml(cfg.displayName)}</span></div>
-        <div class="cmp-presence-ringkas">${cfg.avatarHtml}<span class="cmp-presence-pill">${escapeHtml(cfg.displayName)}</span></div>
       </div>
       <div class="group-messages" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${msgsHtml}</div>
       <div class="group-composer cue-direct-composer">
@@ -21316,15 +21317,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (saved && modal === currentModal) {
         await setModal({ kind: "none" });
         if (currentModal.kind === "add" && ["muse", "hark", "dot"].includes(currentModal.providerId)) {
-          // Habis login langsung halaman chat Sinaps, bukan menetap WebView provider.
+          // Habis tambah akun langsung ke server provider (WebView login/chat
+          // ekosistem asli mereka), figura avatar di header Sinaps.
           const fresh = (snapshot?.accounts ?? []).filter((a) => a.providerId === currentModal.providerId).at(-1);
           if (fresh) {
-            await callCommand("set_account_lightweight_chat", { providerId: fresh.providerId, uuid: fresh.uuid, enabled: true }, null);
+            await callCommand("set_account_lightweight_chat", { providerId: fresh.providerId, uuid: fresh.uuid, enabled: false }, null);
             viewMode = "provider";
             await callCommand("switch_account", { providerId: fresh.providerId, uuid: fresh.uuid }, null);
-            if (isMobilePlatform(state.platform)) {
-              await setModal({ kind: "cue-auth", providerId: fresh.providerId, uuid: fresh.uuid });
-            }
           }
         }
       }

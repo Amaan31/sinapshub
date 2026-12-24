@@ -41,10 +41,11 @@ export function ecosystemFor(s: AiViewSubject): EcosystemInfo {
 export function defaultViewMode(s: AiViewSubject): AiViewMode {
   if (!ecosystemFor(s).available) return "webview";
   if (s.extId) return "ecosystem";
-  // Habis login langsung halaman chat Sinaps (vonis HP Amaan 24 Des):
-  // provider berjalur native bawaan Ekosistem, WebView hanya pilihan tersimpan.
-  if (["cue", "xiaodou", "muse", "hark", "dot"].includes(s.providerId)) return "ecosystem";
-  return s.lightweightChat ? "ecosystem" : "webview";
+  // Keputusan Amaan 25 Des: chat pribadi provider langsung ke server
+  // provider-nya (WebView ekosistem asli), figura avatar di header Sinaps.
+  // Chat ringan protokol sendiri ditinggal; Ekosistem hanya pilihan eksplisit
+  // tersimpan. Grup/Master menyesuaikan nanti.
+  return "webview";
 }
 
 export function parseViewModes(raw: string | null | undefined): Record<string, AiViewMode> {

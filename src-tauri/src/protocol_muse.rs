@@ -667,6 +667,7 @@ pub async fn fetch_gateway_creds(
     }
   }
 
+  eprintln!("[muse-diag] lease assigned={}", leased.is_some());
   let Some((vm_id, vm_name, gateway_url)) = leased else {
     let msg = fatal_status
       .map(|s| format!("Muse VM 状态异常 ({s})，回退 WebView"))
@@ -725,6 +726,7 @@ pub async fn fetch_gateway_creds(
     return ProtocolOutcome::FallbackWebView("机密 VM (CVM) 需网页端证明，自动回退 WebView".to_string());
   }
 
+  eprintln!("[muse-diag] hatch_token_present=true notary_present={}", notary_token.is_some());
   ProtocolOutcome::Ok(MuseGatewayCreds {
     vm_id,
     gateway_url,
@@ -3415,15 +3417,59 @@ fn extract_current_turn_history_media_candidates(
 }
 
 
-fn extract_current_turn_history_text(hist_val: &Value, sent_node_id: &str) -> Option<String> {
+fn history_entry_seq(entry: &Value) -> Option<i64> {
+  let payload = entry.get("payload").unwrap_or(entry);
+  [entry, payload].iter().find_map(|c| {
+    ["seq", "message_seq", "sequence"].iter().find_map(|k| {
+      c.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())))
+    })
+  })
+}
+fn history_entries(hist_val: &Value) -> Option<&Vec<Value>> {
   let root = hist_val.get("data").unwrap_or(hist_val);
-  let entries = root.get("chat_events").or_else(|| root.get("messages")).or_else(|| root.get("items")).and_then(|v| v.as_array()).or_else(|| hist_val.as_array())?;
-  let start = entries.iter().rposition(|e| history_entry_role(e)=="user" && history_entry_matches_id(e, sent_node_id)).map(|i| i+1)?;
+  root.get("chat_events").or_else(|| root.get("messages")).or_else(|| root.get("items")).and_then(|v| v.as_array()).or_else(|| hist_val.as_array())
+}
+fn history_max_seq(hist_val: &Value) -> i64 {
+  history_entries(hist_val).map(|es| es.iter().filter_map(history_entry_seq).max().unwrap_or(0)).unwrap_or(0)
+}
+fn history_entry_text(entry: &Value) -> Option<String> {
+  let payload = entry.get("payload").unwrap_or(entry);
+  for c in [entry, payload] {
+    for k in ["display_text", "text", "content"] {
+      match c.get(k) {
+        Some(Value::String(t)) if !t.trim().is_empty() => return Some(t.trim().to_string()),
+        Some(Value::Array(items)) => {
+          let parts: Vec<String> = items.iter().filter_map(|it| {
+            it.as_str().map(str::to_string).or_else(|| it.get("text").or_else(|| it.get("display_text")).and_then(|v| v.as_str()).map(str::to_string))
+          }).filter(|t| !t.trim().is_empty()).collect();
+          if !parts.is_empty() { return Some(parts.join("\n")); }
+        }
+        _ => {}
+      }
+    }
+  }
+  None
+}
+fn extract_current_turn_history_text(hist_val: &Value, sent_node_id: &str) -> Option<String> {
+  extract_history_text_after(hist_val, sent_node_id, 0)
+}
+fn extract_history_text_after(hist_val: &Value, sent_node_id: &str, baseline_seq: i64) -> Option<String> {
+  let entries = history_entries(hist_val)?;
+  let start = entries.iter().rposition(|e| history_entry_role(e)=="user" && history_entry_matches_id(e, sent_node_id)).map(|i| i+1)
+    .or_else(|| if baseline_seq > 0 { Some(0) } else { None })?;
   let mut parts=Vec::new();
   for e in &entries[start..] {
     if history_entry_role(e)!="assistant" { continue; }
+    if baseline_seq > 0 && history_entry_seq(e).is_some_and(|seq| seq <= baseline_seq) { continue; }
+    // push proaktif menunjuk dirinya sendiri, bukan balasan turn ini
     let payload=e.get("payload").unwrap_or(e);
-    if let Some(t)=e.get("display_text").or_else(||payload.get("display_text")).or_else(||payload.get("content")).and_then(|v|v.as_str()).map(str::trim).filter(|t|!t.is_empty()) { parts.push(t.to_string()); }
+    let self_reply = ["reply_to_message_id"].iter().any(|k| {
+      let r=payload.get(k).or_else(||e.get(k)).and_then(|v|v.as_str());
+      let id=payload.get("message_id").or_else(||e.get("message_id")).or_else(||e.get("id")).and_then(|v|v.as_str());
+      r.is_some() && r==id
+    });
+    if self_reply { continue; }
+    if let Some(t)=history_entry_text(e) { parts.push(t); }
   }
   if parts.is_empty() { None } else { Some(parts.join("\n\n")) }
 }
@@ -4323,10 +4369,24 @@ async fn stream_muse_reply(
   chat_stream_id: Option<u64>,
   auto_approve: Option<&MuseInlineAutoApprove<'_>>,
 ) -> ProtocolOutcome<ProtocolReply> {
+  stream_muse_reply_baseline(conn, proxy_url, cookie_header, sent_node_id, progress_tx, ignored_approval_ids, chat_stream_id, auto_approve, 0).await
+}
+async fn stream_muse_reply_baseline(
+  conn: &mut MuseNoiseConn,
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  sent_node_id: String,
+  progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+  mut ignored_approval_ids: HashSet<String>,
+  chat_stream_id: Option<u64>,
+  auto_approve: Option<&MuseInlineAutoApprove<'_>>,
+  baseline_seq: i64,
+) -> ProtocolOutcome<ProtocolReply> {
   let started_at = tokio::time::Instant::now();
   let hard_deadline = started_at + Duration::from_secs(180);
   let mut idle_deadline = started_at + Duration::from_secs(45);
   let mut last_probe_at = Instant::now();
+  let mut last_history_poll_at = Instant::now() - Duration::from_secs(10);
   let mut auto_rounds = 0usize;
   let mut state = MuseStreamState {
     reply_text: String::new(),
@@ -4486,16 +4546,21 @@ async fn stream_muse_reply(
           idle_deadline = (tokio::time::Instant::now() + Duration::from_secs(75)).min(hard_deadline);
         }
 
-        if state.reply_text.trim().is_empty() && !state.sent_node_id.is_empty() && last_probe_at.elapsed() >= Duration::from_millis(3000) {
-          last_probe_at = Instant::now();
-          if let Ok((st, val)) = conn.unary_json(SERVICE_DAEMON, "GET", "/chat/history?limit=15", &[], Duration::from_secs(8)).await {
+        if state.reply_text.trim().is_empty() && last_history_poll_at.elapsed() >= Duration::from_millis(3000) {
+          last_history_poll_at = Instant::now();
+          match conn.unary_json(SERVICE_DAEMON, "GET", "/chat/history?limit=15", &[], Duration::from_secs(8)).await {
+            Ok((st, val)) => {
+              let n = history_entries(&val).map(|e| e.len()).unwrap_or(0);
+              eprintln!("[muse-diag] history_poll status={} entries={} baseline_seq={} max_seq={}", st, n, baseline_seq, history_max_seq(&val));
             if (200..300).contains(&st) {
-              if let Some(txt) = extract_current_turn_history_text(&val, &state.sent_node_id.clone()) {
+              if let Some(txt) = extract_history_text_after(&val, &state.sent_node_id.clone(), baseline_seq) {
                 append_muse_bubble_text(&mut state, None, &txt, &progress_tx);
                 state.saw_message_done = true;
                 state.settle_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(2500));
               }
             }
+            }
+            Err(e) => eprintln!("[muse-diag] history_poll err={}", e),
           }
         }
         let quiet_ready = state.saw_message_done
@@ -4768,6 +4833,13 @@ pub async fn send_and_stream_reply_with_auto_approve(
   }
 
   conn.await_subscribe_ack(Duration::from_secs(2)).await;
+  let hatch_sess_present = cookie_header.contains("hatch_sess=");
+  eprintln!("[muse-diag] subscribe_sent ack_waited=2s hatch_sess_present={}", hatch_sess_present);
+  let baseline_seq = match conn.unary_json(SERVICE_DAEMON, "GET", "/chat/history?limit=15", &[], Duration::from_secs(8)).await {
+    Ok((st, val)) if (200..300).contains(&st) => { let b=history_max_seq(&val); eprintln!("[muse-diag] baseline status={} baseline_seq={}", st, b); b }
+    Ok((st, _)) => { eprintln!("[muse-diag] baseline status={} baseline_seq=0", st); 0 }
+    Err(e) => { eprintln!("[muse-diag] baseline err={} baseline_seq=0", e); 0 }
+  };
   let mut items = if attachments.is_empty() {
     Vec::new()
   } else {
@@ -4784,7 +4856,7 @@ pub async fn send_and_stream_reply_with_auto_approve(
   let chat_body = serde_json::json!({
     "items": items,
     "node_id": node_id,
-    "capabilities": ["delta_stream"]
+    "capabilities": {}
   })
   .to_string();
   let stream_sid = conn.alloc_stream_id();
@@ -4795,7 +4867,8 @@ pub async fn send_and_stream_reply_with_auto_approve(
     return ProtocolOutcome::FallbackWebView(format!("Muse chat.stream 发送失败: {e}"));
   }
 
-  stream_muse_reply(
+  eprintln!("[muse-diag] chat_stream_sent baseline_seq={}", baseline_seq);
+  stream_muse_reply_baseline(
     &mut conn,
     proxy_url,
     cookie_header,
@@ -4804,6 +4877,7 @@ pub async fn send_and_stream_reply_with_auto_approve(
     HashSet::new(),
     Some(stream_sid),
     auto_approve,
+    baseline_seq,
   )
   .await
 }

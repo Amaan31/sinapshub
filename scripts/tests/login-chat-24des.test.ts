@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { defaultViewMode } from "../../src/sinaps/viewMode.ts";
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8");
 const rust = readFileSync(new URL("../../src-tauri/src/protocol_muse.rs", import.meta.url), "utf8");
-test("habis login bawaan Ekosistem chat Sinaps, bukan WebView Muse", () => {
-  assert.equal(defaultViewMode({ providerId: "muse", lightweightChat: false }), "ecosystem");
-  assert.match(main, /Habis login langsung halaman chat Sinaps/);
-  assert.match(main, /aiViewModes\[`\$\{acc\.providerId\}:\$\{acc\.uuid\}`\] !== "webview"/);
+test("chat pribadi langsung server provider WebView, bukan chat ringan", () => {
+  assert.equal(defaultViewMode({ providerId: "muse", lightweightChat: false }), "webview");
+  assert.match(main, /langsung ke server provider/);
+  assert.match(main, /aiViewModes\[`\$\{acc\.providerId\}:\$\{acc\.uuid\}`\] !== "ecosystem"/);
 });
 test("header chat bersih nama saja + figura, tanpa email/quota/mode", () => {
   assert.match(main, /Header bersih nama saja/);

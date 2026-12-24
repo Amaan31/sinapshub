@@ -1141,4 +1141,4 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 .cmp-setup-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sx-direct-figura{flex:0 0 auto}
 .sx-direct-figura .cmp-presence-stage img,.sx-direct-figura .cue-direct-avatar{width:84px;height:84px;border-radius:50%;object-fit:cover}
-.sx-direct-figura .cmp-presence-ringkas img{width:36px;height:36px;border-radius:50%;object-fit:cover}
+.sx-direct-figura.is-ringkas .cmp-presence-stage{transform:scale(.62);opacity:.9;padding:8px 16px}
