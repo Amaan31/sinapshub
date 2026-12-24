@@ -3414,6 +3414,20 @@ fn extract_current_turn_history_media_candidates(
   out
 }
 
+
+fn extract_current_turn_history_text(hist_val: &Value, sent_node_id: &str) -> Option<String> {
+  let root = hist_val.get("data").unwrap_or(hist_val);
+  let entries = root.get("chat_events").or_else(|| root.get("messages")).or_else(|| root.get("items")).and_then(|v| v.as_array()).or_else(|| hist_val.as_array())?;
+  let start = entries.iter().rposition(|e| history_entry_role(e)=="user" && history_entry_matches_id(e, sent_node_id)).map(|i| i+1)?;
+  let mut parts=Vec::new();
+  for e in &entries[start..] {
+    if history_entry_role(e)!="assistant" { continue; }
+    let payload=e.get("payload").unwrap_or(e);
+    if let Some(t)=e.get("display_text").or_else(||payload.get("display_text")).or_else(||payload.get("content")).and_then(|v|v.as_str()).map(str::trim).filter(|t|!t.is_empty()) { parts.push(t.to_string()); }
+  }
+  if parts.is_empty() { None } else { Some(parts.join("\n\n")) }
+}
+
 async fn finalize_muse_reply_media(
   conn: &mut MuseNoiseConn,
   proxy_url: Option<&url::Url>,
@@ -4471,6 +4485,19 @@ async fn stream_muse_reply(
         {
           idle_deadline = (tokio::time::Instant::now() + Duration::from_secs(75)).min(hard_deadline);
         }
+
+        if state.reply_text.trim().is_empty() && !state.sent_node_id.is_empty() && last_probe_at.elapsed() >= Duration::from_millis(3000) {
+          last_probe_at = Instant::now();
+          if let Ok((st, val)) = conn.unary_json(SERVICE_DAEMON, "GET", "/chat/history?limit=15", &[], Duration::from_secs(8)).await {
+            if (200..300).contains(&st) {
+              if let Some(txt) = extract_current_turn_history_text(&val, &state.sent_node_id.clone()) {
+                append_muse_bubble_text(&mut state, None, &txt, &progress_tx);
+                state.saw_message_done = true;
+                state.settle_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(2500));
+              }
+            }
+          }
+        }
         let quiet_ready = state.saw_message_done
           && (!state.reply_text.trim().is_empty() || !state.media.is_empty())
           && ((state.active_subagent_count == 0
@@ -4740,6 +4767,7 @@ pub async fn send_and_stream_reply_with_auto_approve(
     return ProtocolOutcome::FallbackWebView(format!("Muse chat.subscribe 发送失败: {e}"));
   }
 
+  conn.await_subscribe_ack(Duration::from_secs(2)).await;
   let mut items = if attachments.is_empty() {
     Vec::new()
   } else {

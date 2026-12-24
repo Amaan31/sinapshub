@@ -10862,9 +10862,9 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   : hasNoteActions
                     ? ""
                     : msg.status === "sending"
-                      ? `<div class="group-msg-pending" data-pending-since="${msg.createdAtMs}">Menunggu jawaban… <span data-pending-elapsed>0</span>d</div>`
+                      ? `<div class="sx-typing" role="status" aria-label="Mengetik"><span></span><span></span><span></span></div>`
                       : msg.status === "streaming"
-                        ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
+                        ? `<div class="sx-typing" role="status" aria-label="Mengetik"><span></span><span></span><span></span></div>`
                         : "";
               const approvalHtml =
                 msg.status === "waiting_approval" && msg.pendingApproval
@@ -12450,7 +12450,7 @@ function renderGroupMessagesHtml(
                     : msg.status === "sending"
                       ? `<div class="group-msg-pending">${tHtml("已收到问题，正在组织思路…")}</div>`
                       : msg.status === "streaming"
-                        ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
+                        ? `<div class="sx-typing" role="status" aria-label="Mengetik"><span></span><span></span><span></span></div>`
                         : "";
 
             const canSyncReply = Boolean(

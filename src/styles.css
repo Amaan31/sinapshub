@@ -12280,3 +12280,9 @@ body.wx-col-resizing * {
 .izin-diingat-list{margin-top:8px;border-top:1px solid rgba(0,0,0,.08);padding-top:6px}
 .izin-diingat-title{font-size:11px;opacity:.7;margin-bottom:4px}
 .izin-diingat-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:2px 0}
+
+.sx-typing{display:inline-flex;gap:5px;align-items:center;padding:10px 14px;border-radius:18px;background:var(--panel-2,#182242)}
+.sx-typing span{width:8px;height:8px;border-radius:50%;background:currentColor;opacity:.35;animation:sx-typing-bounce 1.2s infinite ease-in-out}
+.sx-typing span:nth-child(2){animation-delay:.15s}.sx-typing span:nth-child(3){animation-delay:.3s}
+@keyframes sx-typing-bounce{0%,60%,100%{transform:translateY(0);opacity:.35}30%{transform:translateY(-5px);opacity:1}}
+@media (prefers-reduced-motion:reduce){.sx-typing span{animation:none}}
