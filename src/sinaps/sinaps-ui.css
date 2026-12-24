@@ -1139,3 +1139,6 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 .cmp-setup-field{display:flex;flex-direction:column;gap:6px;font-weight:600}
 .cmp-setup-field textarea,.cmp-setup-field input{border:1px solid var(--wx-mob-divider,#26384a);border-radius:14px;background:var(--wx-mob-surface,#121934);color:inherit;padding:12px;font:inherit;font-weight:400;resize:vertical}
 .cmp-setup-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sx-direct-figura{flex:0 0 auto}
+.sx-direct-figura .cmp-presence-stage img,.sx-direct-figura .cue-direct-avatar{width:84px;height:84px;border-radius:50%;object-fit:cover}
+.sx-direct-figura .cmp-presence-ringkas img{width:36px;height:36px;border-radius:50%;object-fit:cover}

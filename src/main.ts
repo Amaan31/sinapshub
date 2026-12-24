@@ -10568,7 +10568,11 @@ function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
   if (acc.providerId === "cue" || acc.providerId === "xiaodou") return true;
   if (acc.providerId === "dot") return Boolean(acc.lightweightChat) || isMobilePlatform(snapshot?.platform);
   if (acc.authState !== "authenticated") return false;
-  return (acc.providerId === "hark" || acc.providerId === "muse") && Boolean(acc.lightweightChat);
+  if (acc.providerId === "hark" || acc.providerId === "muse") {
+    // Bawaan Ekosistem Sinaps; WebView hanya bila user memilihnya di profil.
+    return aiViewModes[`${acc.providerId}:${acc.uuid}`] !== "webview";
+  }
+  return false;
 }
 
 type DirectShellConfig = {
@@ -10858,7 +10862,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   : hasNoteActions
                     ? ""
                     : msg.status === "sending"
-                      ? `<div class="group-msg-pending">${tHtml("已建立连接，正在思考…")}</div>`
+                      ? `<div class="group-msg-pending" data-pending-since="${msg.createdAtMs}">Menunggu jawaban… <span data-pending-elapsed>0</span>d</div>`
                       : msg.status === "streaming"
                         ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
                         : "";
@@ -11033,6 +11037,10 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       }
       ${cfg.drawerHtml ?? ""}
       ${cueStageError ? `<div class="update-error-box cue-direct-err" role="alert">${escapeHtml(tBackend(cueStageError))}</div>` : ""}
+      <div class="cmp-presence-auto cmp-figura sx-direct-figura" data-cmp-presence-auto data-presence-mode="otomatis" data-presence-state="penuh">
+        <div class="cmp-presence-stage" data-cmp-presence-stage>${cfg.avatarHtml}<span class="cmp-presence-name">${escapeHtml(cfg.displayName)}</span></div>
+        <div class="cmp-presence-ringkas">${cfg.avatarHtml}<span class="cmp-presence-pill">${escapeHtml(cfg.displayName)}</span></div>
+      </div>
       <div class="group-messages" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${msgsHtml}</div>
       <div class="group-composer cue-direct-composer">
         <input id="direct-file-input" type="file" multiple hidden />
@@ -11183,31 +11191,6 @@ function renderNativeDirectStageCard(
     const headerAvatar = headerAvatarUrl
       ? `<img src="${escapeHtml(headerAvatarUrl)}" alt="" class="cue-direct-avatar" />`
       : `<div class="cue-direct-logo">${renderProviderLogo(provider)}</div>`;
-    const cueQuotaLabel = acc.quotaDetail
-      ? [
-          tBackend(acc.quotaDetail.planLabel),
-          tBackend(acc.quotaDetail.planSubtext || acc.quotaDetail.planValue),
-          acc.quotaDetail.extraValue ? t("额外 {0}", tBackend(acc.quotaDetail.extraValue)) : "",
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : acc.quotaText && acc.quotaText !== "协议已连接"
-        ? tBackend(acc.quotaText)
-        : "";
-    const cueQuotaTitle = acc.quotaDetail?.extraSubtext
-      ? tBackend(acc.quotaDetail.extraSubtext)
-      : cueQuotaLabel;
-    const subHtml = [
-      cookieInfo
-        ? `<span class="cue-sub-pill ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.detailText)}">${escapeHtml(cookieInfo.shortText)}</span>`
-        : "",
-      cueQuotaLabel
-        ? `<span class="cue-sub-pill" title="${escapeHtml(cueQuotaTitle)}">${escapeHtml(cueQuotaLabel)}</span>`
-        : "",
-      effectiveProxy ? `<span>${tHtml("代理：{0}", escapeHtml(effectiveProxy))}</span>` : "",
-    ]
-      .filter(Boolean)
-      .join("");
     const isDesktopBar = !isMobilePlatform(state.platform) && !isModal;
     const desktopDesktopExtraActions = `
       <button id="cue-refresh-status-btn" class="btn" type="button" title="${cueStageBusy ? t("校验中...") : t("刷新额度与连接状态")}" ${cueStageBusy ? "disabled" : ""}>${ICON_REFRESH}</button>
@@ -11226,21 +11209,6 @@ function renderNativeDirectStageCard(
       }
     `;
     const presence = resolveAccountPresence(state, acc);
-    const presenceDotHtml = `<span class="wx-hdr-presence ${presence.state}" title="${escapeHtml(presence.label)}"></span>`;
-    const modeSegHtml = !canSwitchWebView
-      ? `<span class="wx-stage-mode-pill proto" title="${tHtml("{0} 原生协议通道", isCue ? "Cue" : isDot ? "Dot" : t("小豆"))}">${tHtml("⚡ 原生协议")}</span>`
-      : `
-        <div class="wx-mode-seg" role="group" aria-label="${tHtml("对话模式切换")}">
-          <span class="wx-mode-opt active">${tHtml("⚡ 协议")}</span>
-          <button id="direct-switch-webview-btn" class="wx-mode-opt" type="button" title="${tHtml("切换为网页隔离模式")}" ${cueStageBusy ? "disabled" : ""}>${tHtml("网页")}</button>
-        </div>
-      `;
-    const quotaPillHtml =
-      presence.state === "limited"
-        ? `<span class="wx-stage-quota-pill critical">${tHtml("已限额{0}", presence.resetText ? ` · ${escapeHtml(presence.resetText)}` : "")}</span>`
-        : cueQuotaLabel
-          ? `<span class="wx-stage-quota-pill ${presence.state === "low" ? "low" : ""}" title="${escapeHtml(cueQuotaTitle)}">${escapeHtml(cueQuotaLabel)}</span>`
-          : "";
     const limitBannerHtml =
       presence.state === "limited"
         ? `
@@ -11328,13 +11296,14 @@ function renderNativeDirectStageCard(
     return renderDirectChatShell(state, {
       providerId: acc.providerId,
       uuid: acc.uuid,
-      displayName: localizeAccountAlias(acc.alias),
+      // Header bersih nama saja: alias email bukan nama tampilan.
+      displayName: /@/.test(acc.alias) ? localizeProviderShortName(provider) : localizeAccountAlias(acc.alias),
       avatarHtml: headerAvatar,
-      badgeHtml: authBadge,
-      subHtml,
-      presenceDotHtml,
-      modeSegHtml,
-      quotaPillHtml,
+      badgeHtml: "",
+      subHtml: "",
+      presenceDotHtml: "",
+      modeSegHtml: "",
+      quotaPillHtml: "",
       limitBannerHtml,
       cueAgentBarHtml,
       extraHeaderActionsHtml: extraActions,
@@ -11344,16 +11313,14 @@ function renderNativeDirectStageCard(
           : isDot && dotShowManualPaste
             ? `<div class="cue-direct-drawer">${dotPasteSection}</div>`
             : "",
-      emptyTitle: isPureNative
-        ? t("{0} 原生单聊已就绪", localizeProviderShortName(provider))
-        : t("{0} 原生轻量单聊已就绪", localizeProviderShortName(provider)),
+      emptyTitle: /@/.test(acc.alias) ? localizeProviderShortName(provider) : localizeAccountAlias(acc.alias),
       emptyDesc: isCue
         ? t("直接发送消息即可与当前账号一对一对话，支持流式协议回复；也可切到左侧「群聊」多模型协同。")
         : isXiaodou
           ? t("已直连小豆 App 原生协议，支持实时流式单聊与多 Agent 群聊协作；无需打开任何网页。")
           : isDot
             ? t("已通过 OpenAI 官方 OAuth 授权直连 ChatGPT Dot，支持实时流式单聊与多 AI 群聊协同；无需打开网页。")
-            : t("当前已关闭右侧网页视图以节省内存并避免跳转遮挡；涉及授权确认或复杂网页操作时，可随时点击右上角「切回网页端」。"),
+            : "",
       isModal,
       canSwitchWebView,
       logoutBtnHtml: isDesktopBar
@@ -21348,6 +21315,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       if (saved && modal === currentModal) {
         await setModal({ kind: "none" });
+        if (currentModal.kind === "add" && ["muse", "hark", "dot"].includes(currentModal.providerId)) {
+          // Habis login langsung halaman chat Sinaps, bukan menetap WebView provider.
+          const fresh = (snapshot?.accounts ?? []).filter((a) => a.providerId === currentModal.providerId).at(-1);
+          if (fresh) {
+            await callCommand("set_account_lightweight_chat", { providerId: fresh.providerId, uuid: fresh.uuid, enabled: true }, null);
+            viewMode = "provider";
+            await callCommand("switch_account", { providerId: fresh.providerId, uuid: fresh.uuid }, null);
+            if (isMobilePlatform(state.platform)) {
+              await setModal({ kind: "cue-auth", providerId: fresh.providerId, uuid: fresh.uuid });
+            }
+          }
+        }
       }
     } else if (currentModal.kind === "settings") {
       if (currentModal.saving || currentModal.pickingDownloadDirectory) return;
@@ -22734,6 +22713,13 @@ async function bootstrap(): Promise<void> {
   setTimeout(() => {
     void runCheckForUpdates(true);
   }, 3000);
+  window.setInterval(() => {
+    document.querySelectorAll<HTMLElement>("[data-pending-since]").forEach((el) => {
+      const since = Number(el.dataset.pendingSince || 0);
+      const out = el.querySelector("[data-pending-elapsed]");
+      if (since && out) out.textContent = String(Math.max(0, Math.floor((Date.now() - since) / 1000)));
+    });
+  }, 1000);
   window.setInterval(() => {
     void maybeAutoCheckForUpdates();
   }, 30 * 60 * 1000);

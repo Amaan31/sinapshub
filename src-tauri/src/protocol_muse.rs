@@ -4310,8 +4310,8 @@ async fn stream_muse_reply(
   auto_approve: Option<&MuseInlineAutoApprove<'_>>,
 ) -> ProtocolOutcome<ProtocolReply> {
   let started_at = tokio::time::Instant::now();
-  let hard_deadline = started_at + Duration::from_secs(360);
-  let mut idle_deadline = started_at + Duration::from_secs(90);
+  let hard_deadline = started_at + Duration::from_secs(180);
+  let mut idle_deadline = started_at + Duration::from_secs(45);
   let mut last_probe_at = Instant::now();
   let mut auto_rounds = 0usize;
   let mut state = MuseStreamState {

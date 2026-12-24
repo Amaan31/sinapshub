@@ -38,7 +38,7 @@ test("pilihan mode terakhir diingat per AI, bawaan mengikuti keadaan nyata", () 
   // Ekosistem belum tersedia: pilihan tersimpan tidak memaksa mode palsu.
   assert.equal(resolveViewMode("chatgpt:2", stored, { providerId: "chatgpt" }), "webview");
   assert.equal(resolveViewMode("muse:9", {}, { providerId: "muse", lightweightChat: true }), "ecosystem");
-  assert.equal(resolveViewMode("muse:9", {}, { providerId: "muse", lightweightChat: false }), "webview");
+  assert.equal(resolveViewMode("muse:9", {}, { providerId: "muse", lightweightChat: false }), "ecosystem");
   assert.equal(resolveViewMode("api:3", {}, { providerId: "api", extId: "3" }), "ecosystem");
   assert.deepEqual(parseViewModes("rusak"), {});
   assert.equal(serializeViewModes({ "muse:1": "ecosystem" }), '{"muse:1":"ecosystem"}');
