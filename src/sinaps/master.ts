@@ -8,6 +8,8 @@ import { listen } from "@tauri-apps/api/event";
 import { dateLocale, escapeHtml, getLanguage, t, tHtml } from "../i18n";
 import { cycleAgentIndex, modelPanelOptions, pickSelectedAgent, swipeDirection } from "./masterSwipe";
 import { skeletonListHtml } from "./skeleton";
+import { ICON_MIC, ICON_PLUS_FILE, ICON_SEND_ARROW, bindComposerMorph, composerAction, startVoiceNoteNative } from "./composer";
+import { collectAiSetups } from "./aiSetup";
 
 type MemberKind = "muse_account" | "api_agent" | "cli_agent";
 
@@ -64,6 +66,15 @@ let selectedAgentId: string | null = (() => {
   try { return localStorage.getItem("sinaps.master.agentId"); } catch { return null; }
 })();
 let swipeSuppressClickUntil = 0;
+// Master per kartu (Amaan 24 Des): tiap kartu riwayat/anggota terpisah.
+let currentMasterId: string | null = null;
+let masterDraft = "";
+let masterFiles: Array<{ name: string; text: string }> = [];
+let stopVoiceNote: (() => void) | null = null;
+export function setMasterId(id: string | null): void {
+  if (id !== currentMasterId) { currentMasterId = id; view = null; masterDraft = ""; showProfileSheet = false; }
+}
+export function getMasterId(): string | null { return currentMasterId; }
 
 function saveSelectedAgent(id: string): void {
   selectedAgentId = id;
@@ -81,7 +92,7 @@ export async function initMaster(h: MasterHooks): Promise<void> {
 
 export async function loadMaster(): Promise<void> {
   try {
-    view = await invoke<MasterView>("sinaps_master_state");
+    view = await invoke<MasterView>("sinaps_master_state", { masterId: currentMasterId });
   } catch {
     view = null;
   }
@@ -143,14 +154,29 @@ function masterStage(v: MasterView): string {
       ${avatarInner}
     </button>
     <span class="sx-master-name-pill">${escapeHtml(agent.label)}</span>
-    <p class="sx-master-status">${escapeHtml(status)}</p>
-    <p class="sx-muted sx-master-hint">${tHtml("Tap the profile to arrange")}</p>
     ${sheet}
   </div>`;
 }
 
 /** Swipe kiri/kanan pada panggung avatar mengganti agent. Dipanggil hub sesudah render. */
 export function bindMasterStage(root: ParentNode): void {
+  bindComposerMorph(
+    root.querySelector<HTMLTextAreaElement>("#master-input"),
+    root.querySelector<HTMLElement>("#master-vn-btn"),
+    root.querySelector<HTMLElement>("[data-act=\"master-send\"]"),
+    () => masterFiles.length > 0,
+  );
+  const fileInput = root.querySelector<HTMLInputElement>("#master-file-input");
+  if (fileInput && fileInput.dataset.bound !== "1") {
+    fileInput.dataset.bound = "1";
+    fileInput.addEventListener("change", async () => {
+      for (const f of [...(fileInput.files ?? [])].slice(0, 6)) {
+        const text = f.size <= 200_000 ? await f.text().catch(() => "") : "";
+        masterFiles = [...masterFiles, { name: f.name, text }];
+      }
+      hooks?.render();
+    });
+  }
   const stage = root.querySelector<HTMLElement>("[data-master-stage]");
   if (!stage || stage.dataset.bound === "1") return;
   stage.dataset.bound = "1";
@@ -178,13 +204,13 @@ async function switchAgent(dir: 1 | -1): Promise<void> {
   if (!next || next.id === current?.id) return;
   saveSelectedAgent(next.id);
   // Ganti agent = agent itu yang memakai komputer: kunci mode ke agent tersebut.
-  view = await invoke<MasterView>("sinaps_master_set_mode", { query: next.id });
+  view = await invoke<MasterView>("sinaps_master_set_mode", { masterId: currentMasterId, query: next.id });
 }
 
 export function masterPage(): string {
   const v = view;
   if (!v) {
-    return `<section class="sx-card">${skeletonListHtml(4)}<div class="sx-row"><button class="sx-btn" data-act="master-refresh">${tHtml("Refresh")}</button></div></section>`;
+    return `<section class="sx-master-full">${skeletonListHtml(4)}<div class="sx-row"><button class="sx-btn" data-act="master-refresh">${tHtml("Refresh")}</button></div></section>`;
   }
   const msgs = v.history
     .map((m) => {
@@ -209,7 +235,7 @@ export function masterPage(): string {
     )
     .join("");
   const busy = sending || v.busy;
-  return `<section class="sx-card sx-master">${masterStage(v)}
+  return `<section class="sx-master-full">${masterStage(v)}
     <div class="sx-row">
       <button class="sx-btn" data-act="master-members">${showMembers ? tHtml("Hide members") : tHtml("Members")} (${v.members.filter((m) => m.enabled).length})</button>
       <button class="sx-btn sx-danger" data-act="master-clear">${tHtml("Clear chat")}</button>
@@ -218,19 +244,25 @@ export function masterPage(): string {
     <div class="sx-master-log" id="master-log">${msgs || `<div class="sx-empty">${tHtml("Start chatting")}</div>`}
       ${busy ? `<div class="sx-master-msg is-ai"><div class="sx-muted">${tHtml("Answering…")}</div><div class="sx-pre" id="master-partial">${escapeHtml(partial)}</div></div>` : ""}
     </div>
-    <div class="sx-row">
-      <textarea id="master-input" class="sx-textarea" rows="2" maxlength="20000" placeholder="${tHtml("Message to Master")}" ${busy ? "disabled" : ""}></textarea>
-      <button class="sx-btn sx-primary" data-act="master-send" ${busy ? "disabled" : ""}>${tHtml("Send")}</button>
+    ${masterFiles.length ? `<div class="sx-composer-files">${masterFiles.map((f, i) => `<span class="sx-file-chip">${escapeHtml(f.name)}<button type="button" data-act="master-file-remove" data-id="${i}" aria-label="Hapus file">×</button></span>`).join("")}</div>` : ""}
+    <div class="sx-composer">
+      <input id="master-file-input" type="file" multiple hidden />
+      <button id="master-attach-btn" class="sx-composer-btn" type="button" data-act="master-attach" aria-label="Tambah file" title="Tambah file" ${busy ? "disabled" : ""}>${ICON_PLUS_FILE}</button>
+      <textarea id="master-input" class="sx-textarea" rows="1" maxlength="20000" placeholder="${tHtml("Message to Master")}" ${busy ? "disabled" : ""}>${escapeHtml(masterDraft)}</textarea>
+      <button id="master-vn-btn" class="sx-composer-btn sx-vn-btn" type="button" data-act="master-vn" aria-label="VN" title="VN" ${busy ? "disabled" : ""} ${composerAction(masterDraft, masterFiles.length > 0) === "vn" ? "" : "hidden"}>${ICON_MIC}</button>
+      <button class="sx-composer-btn sx-send-btn" data-act="master-send" aria-label="${tHtml("Send")}" title="${tHtml("Send")}" ${busy ? "disabled" : ""} ${composerAction(masterDraft, masterFiles.length > 0) === "send" ? "" : "hidden"}>${ICON_SEND_ARROW}</button>
     </div>
   </section>`;
 }
 
 async function saveMembers(order: string[]): Promise<void> {
   const disabled = [...document.querySelectorAll<HTMLInputElement>("[data-master-member]")].filter((el) => !el.checked).map((el) => el.dataset.masterMember ?? "");
-  view = await invoke<MasterView>("sinaps_master_set_members", { order, disabled });
+  view = await invoke<MasterView>("sinaps_master_set_members", { masterId: currentMasterId, order, disabled });
 }
 
 export async function onMasterAction(act: string, btn: HTMLElement): Promise<void> {
+  const draftEl = document.getElementById("master-input") as HTMLTextAreaElement | null;
+  if (draftEl && act !== "master-send") masterDraft = draftEl.value;
   const v = view;
   switch (act) {
     case "master-refresh":
@@ -253,7 +285,7 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
       showProfileSheet = false;
       return;
     case "master-model-auto":
-      view = await invoke<MasterView>("sinaps_master_set_mode", { query: null });
+      view = await invoke<MasterView>("sinaps_master_set_mode", { masterId: currentMasterId, query: null });
       showProfileSheet = false;
       return;
     case "master-model-lock": {
@@ -262,7 +294,7 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
       const agent = pickSelectedAgent(v.members, selectedAgentId, lockedQuery);
       if (!agent) return;
       saveSelectedAgent(agent.id);
-      view = await invoke<MasterView>("sinaps_master_set_mode", { query: agent.id });
+      view = await invoke<MasterView>("sinaps_master_set_mode", { masterId: currentMasterId, query: agent.id });
       showProfileSheet = false;
       return;
     }
@@ -277,20 +309,43 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
       await saveMembers(order);
       return;
     }
+    case "master-attach":
+      document.getElementById("master-file-input")?.click();
+      return;
+    case "master-file-remove":
+      masterFiles = masterFiles.filter((_, i) => i !== Number(btn.dataset.id));
+      return;
+    case "master-vn": {
+      if (stopVoiceNote) { stopVoiceNote(); stopVoiceNote = null; return; }
+      const stop = startVoiceNoteNative({
+        lang: getLanguage() === "id" ? "id-ID" : "en-US",
+        onText: (text) => { masterDraft = masterDraft ? `${masterDraft} ${text}` : text; hooks?.render(); },
+        onError: () => hooks?.setFlash("VN gagal di perangkat ini, ketik saja."),
+        onEnd: () => { stopVoiceNote = null; },
+      });
+      if (!stop) { hooks?.setFlash("VN belum didukung di perangkat ini, ketik saja."); return; }
+      stopVoiceNote = stop;
+      hooks?.setFlash("Merekam VN… ketuk mic lagi buat berhenti.");
+      return;
+    }
     case "master-clear":
       if (!window.confirm(t("Clear the Master chat history?"))) return;
-      view = await invoke<MasterView>("sinaps_master_clear");
+      view = await invoke<MasterView>("sinaps_master_clear", { masterId: currentMasterId });
       return;
     case "master-send": {
       const input = document.getElementById("master-input") as HTMLTextAreaElement | null;
-      const text = input?.value.trim() ?? "";
+      const base = input?.value.trim() ?? "";
+      const attachBlock = masterFiles.map((f) => `[File: ${f.name}]${f.text ? `\n${f.text.slice(0, 8000)}` : ""}`).join("\n\n");
+      const text = [base, attachBlock].filter(Boolean).join("\n\n");
       if (!text || sending) return;
+      masterDraft = "";
+      masterFiles = [];
       sending = true;
       partial = "";
       if (view) view.history = [...view.history, { role: "user", text, atMs: Date.now() }];
       hooks?.render();
       try {
-        view = await invoke<MasterView>("sinaps_master_send", { text, lang: getLanguage() });
+        view = await invoke<MasterView>("sinaps_master_send", { masterId: currentMasterId, text, lang: getLanguage(), setups: collectAiSetups() });
       } catch (e) {
         const msg = String(e);
         hooks?.setFlash(msg.includes("MASTER_BUSY") ? t("Master is still answering the previous message.") : msg);
@@ -308,7 +363,7 @@ export async function onMasterAction(act: string, btn: HTMLElement): Promise<voi
 export async function onMasterChange(el: HTMLElement): Promise<boolean> {
   if (el.id === "master-mode") {
     const q = (el as HTMLSelectElement).value;
-    view = await invoke<MasterView>("sinaps_master_set_mode", { query: q || null });
+    view = await invoke<MasterView>("sinaps_master_set_mode", { masterId: currentMasterId, query: q || null });
     return true;
   }
   if (el.dataset.masterMember !== undefined && view) {
@@ -321,5 +376,5 @@ export async function onMasterChange(el: HTMLElement): Promise<boolean> {
 /** Pilihan anggota dari alur Buat Master: yang dipilih aktif, sisanya nonaktif. */
 export async function setMasterMembersSelection(selected: string[], all: string[]): Promise<void> {
   const disabled = all.filter((id) => !selected.includes(id));
-  view = await invoke<MasterView>("sinaps_master_set_members", { order: selected, disabled });
+  view = await invoke<MasterView>("sinaps_master_set_members", { masterId: currentMasterId, order: selected, disabled });
 }

@@ -6,7 +6,8 @@ use crate::sinaps_master::{self as master, BoxFuture as MBox, MasterDriver, Mast
 use crate::sinaps_muse_api::{self as api, AccountInfo, BoxFuture, DriverReply, InputImage, MediaOut, MuseDriver, SendJob};
 use crate::sinaps_muse_policy::{JobKind, Route};
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -133,15 +134,33 @@ pub const MASTER_EVENT: &str = "sinaps-master-progress";
 
 static MASTER_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-fn master_lock() -> &'static tokio::sync::Mutex<MasterState> {
-  static S: OnceLock<tokio::sync::Mutex<MasterState>> = OnceLock::new();
+/// Master per kartu (Amaan 24 Des 2026): tiap kartu riwayat/anggota/mode
+/// terpisah. Berkas lama satu MasterState dimigrasi ke kartu pertama yang
+/// dibuka (legacy), tidak hilang dan tidak menimpa kartu lain.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MasterStore {
+  #[serde(default)]
+  pub masters: HashMap<String, MasterState>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub legacy: Option<MasterState>,
+}
+
+fn master_lock() -> &'static tokio::sync::Mutex<MasterStore> {
+  static S: OnceLock<tokio::sync::Mutex<MasterStore>> = OnceLock::new();
   S.get_or_init(|| {
-    let st = MASTER_DIR
-      .get()
-      .and_then(|d| std::fs::read(d.join(MASTER_FILE)).ok())
-      .and_then(|b| serde_json::from_slice::<MasterState>(&b).ok())
-      .unwrap_or_else(|| MasterState { timeout_ms: master::DEFAULT_TIMEOUT_MS, ..Default::default() });
-    tokio::sync::Mutex::new(st)
+    let raw = MASTER_DIR.get().and_then(|d| std::fs::read(d.join(MASTER_FILE)).ok());
+    let store = raw
+      .as_deref()
+      .and_then(|b| serde_json::from_slice::<MasterStore>(b).ok())
+      .filter(|st: &MasterStore| !st.masters.is_empty() || st.legacy.is_some())
+      .or_else(|| {
+        raw.as_deref()
+          .and_then(|b| serde_json::from_slice::<MasterState>(b).ok())
+          .map(|legacy| MasterStore { masters: HashMap::new(), legacy: Some(legacy) })
+      })
+      .unwrap_or_default();
+    tokio::sync::Mutex::new(store)
   })
 }
 
@@ -149,13 +168,27 @@ pub fn master_init(data_dir: &Path) {
   let _ = MASTER_DIR.set(data_dir.to_path_buf());
 }
 
-fn save_master(st: &MasterState) {
-  let Some(d) = MASTER_DIR.get() else { return };
-  let _ = std::fs::create_dir_all(d);
+fn save_master(store: &MasterStore) -> Result<(), String> {
+  let Some(d) = MASTER_DIR.get() else { return Ok(()) };
+  std::fs::create_dir_all(d).map_err(|e| format!("Gagal menyimpan Master: {e}"))?;
   let tmp = d.join(format!("{MASTER_FILE}.tmp"));
-  if std::fs::write(&tmp, serde_json::to_vec(st).unwrap_or_default()).is_ok() {
-    let _ = std::fs::rename(&tmp, d.join(MASTER_FILE));
+  let bytes = serde_json::to_vec(store).map_err(|e| format!("Gagal menyimpan Master: {e}"))?;
+  std::fs::write(&tmp, bytes).map_err(|e| format!("Gagal menyimpan Master: {e}"))?;
+  std::fs::rename(&tmp, d.join(MASTER_FILE)).map_err(|e| format!("Gagal menyimpan Master: {e}"))?;
+  Ok(())
+}
+
+fn master_key(id: Option<&str>) -> String {
+  id.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("default").to_string()
+}
+
+/// Ambil state kartu ini; legacy lama pindah ke kartu pertama yang dibuka.
+fn master_entry<'a>(store: &'a mut MasterStore, key: &str) -> &'a mut MasterState {
+  if !store.masters.contains_key(key) {
+    let st = store.legacy.take().unwrap_or_else(|| MasterState { timeout_ms: master::DEFAULT_TIMEOUT_MS, ..Default::default() });
+    store.masters.insert(key.to_string(), st);
   }
+  store.masters.get_mut(key).expect("master entry")
 }
 
 fn guess_platform(ext: &crate::storage::ExternalAgentRecord) -> String {
@@ -199,6 +232,31 @@ pub struct AppMasterDriver {
   pub app: AppHandle,
   pub mgr: Arc<SessionManager>,
   pub lang_id: bool,
+  pub setups: HashMap<String, AiSetup>,
+}
+
+/// Setup AI per anggota Master (persona/ingatan/model dari profil figura).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AiSetup {
+  #[serde(default)]
+  pub persona: String,
+  #[serde(default)]
+  pub memory: String,
+  #[serde(default)]
+  pub model: String,
+}
+
+/// Blok setup yang diinjeksikan nyata ke prompt Master/API/CLI.
+pub fn setup_prompt(setup: Option<&AiSetup>, lang_id: bool) -> String {
+  let Some(s) = setup else { return String::new() };
+  let mut parts = Vec::new();
+  if !s.persona.trim().is_empty() {
+    parts.push(format!("{}:\n{}", if lang_id { "[Persona AI ini]" } else { "[This AI's persona]" }, s.persona.trim()));
+  }
+  if !s.memory.trim().is_empty() {
+    parts.push(format!("{}:\n{}", if lang_id { "[Ingatan AI ini]" } else { "[This AI's memory]" }, s.memory.trim()));
+  }
+  parts.join("\n\n")
 }
 
 fn system_prompt(lang_id: bool) -> &'static str {
@@ -216,7 +274,9 @@ impl MasterDriver for AppMasterDriver {
       match member.kind {
         MemberKind::MuseAccount => {
           let uuid = member.id.strip_prefix("muse:").unwrap_or(&member.id);
-          let mut all = vec![serde_json::json!({"role":"system","content": system_prompt(self.lang_id)})];
+          let setup = setup_prompt(self.setups.get(&member.id), self.lang_id);
+          let sys = if setup.is_empty() { system_prompt(self.lang_id).to_string() } else { format!("{}\n\n{}", system_prompt(self.lang_id), setup) };
+          let mut all = vec![serde_json::json!({"role":"system","content": sys})];
           all.extend(msgs);
           let flat = api::flatten_messages(&all, &[]);
           let job = SendJob { kind: JobKind::Chat, route: Route::AccountDefault, prompt: flat.text, images: vec![] };
@@ -224,16 +284,25 @@ impl MasterDriver for AppMasterDriver {
         }
         MemberKind::ApiAgent | MemberKind::CliAgent => {
           let id = member.id.strip_prefix("ext:").unwrap_or(&member.id);
-          let ext = self.mgr.sinaps_external_agents().await.into_iter().find(|e| e.id == id).ok_or_else(|| "member no longer exists".to_string())?;
+          let mut ext = self.mgr.sinaps_external_agents().await.into_iter().find(|e| e.id == id).ok_or_else(|| "member no longer exists".to_string())?;
+          // Setup profil figura berlaku nyata: model API diganti, persona+ingatan masuk prompt.
+          let setup = self.setups.get(&member.id);
+          if let Some(s) = setup {
+            if !s.model.trim().is_empty() && ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
+              ext.model = s.model.trim().to_string();
+            }
+          }
+          let setup_block = setup_prompt(setup, self.lang_id);
           // Riwayat dibawa sebagai transkrip di pesan pengguna (preset API & CLI hanya menerima satu giliran).
-          let transcript = transcript_prompt(&msgs, self.lang_id);
+          let base_transcript = transcript_prompt(&msgs, self.lang_id);
+          let transcript = if setup_block.is_empty() { base_transcript } else { format!("{setup_block}\n\n{base_transcript}") };
           let on = |partial: String| {
             if let Some(p) = &progress {
               let _ = p.send(partial);
             }
           };
           match ext.kind {
-            crate::storage::ExternalAgentKind::OpenaiApi => crate::group_transport::execute_openai_api_turn(&ext, system_prompt(self.lang_id), &transcript, on).await,
+            crate::storage::ExternalAgentKind::OpenaiApi => crate::group_transport::execute_openai_api_turn(&ext, &format!("{}{}", system_prompt(self.lang_id), if setup_block.is_empty() { String::new() } else { format!("\\n\\n{setup_block}") }), &transcript, on).await,
             crate::storage::ExternalAgentKind::LocalCli => match crate::sinaps_agent::cli_route(&ext, cfg!(mobile)) {
               crate::sinaps_agent::CliRoute::Machine(machine_ref) => crate::sinaps_agent::execute_cli_on_machine(&ext, &machine_ref, &transcript, on).await,
               crate::sinaps_agent::CliRoute::NeedsMachine => Err(crate::sinaps_agent::needs_machine_text()),
@@ -284,20 +353,32 @@ pub struct MasterView {
   pub busy: bool,
 }
 
-static MASTER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub async fn master_state(mgr: &SessionManager) -> MasterView {
-  let mut st = master_lock().lock().await;
-  let avail = available_members(mgr).await;
-  st.members = master::merge_members(&st.members, avail);
-  MasterView { members: st.members.clone(), mode: st.mode.clone(), history: st.history.clone(), busy: MASTER_BUSY.load(std::sync::atomic::Ordering::SeqCst) }
+fn master_busy() -> &'static Mutex<HashSet<String>> {
+  static S: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+  S.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// Atur urutan + aktif/nonaktif anggota (id dalam urutan baru; yang tidak disebut ditaruh di belakang).
-pub async fn master_set_members(mgr: &SessionManager, order: Vec<String>, disabled: Vec<String>) -> MasterView {
+fn is_busy(key: &str) -> bool {
+  master_busy().lock().map(|b| b.contains(key)).unwrap_or(false)
+}
+
+pub async fn master_state(mgr: &SessionManager, master_id: Option<&str>) -> MasterView {
+  let key = master_key(master_id);
+  let avail = available_members(mgr).await;
+  let mut store = master_lock().lock().await;
+  let st = master_entry(&mut store, &key);
+  st.members = master::merge_members(&st.members, avail);
+  MasterView { members: st.members.clone(), mode: st.mode.clone(), history: st.history.clone(), busy: is_busy(&key) }
+}
+
+/// Atur urutan + aktif/nonaktif anggota kartu ini.
+pub async fn master_set_members(mgr: &SessionManager, master_id: Option<&str>, order: Vec<String>, disabled: Vec<String>) -> Result<MasterView, String> {
+  let key = master_key(master_id);
   {
-    let mut st = master_lock().lock().await;
-    let avail = master::merge_members(&st.members, available_members(mgr).await);
+    let avail = available_members(mgr).await;
+    let mut store = master_lock().lock().await;
+    let st = master_entry(&mut store, &key);
+    let avail = master::merge_members(&st.members, avail);
     let mut out: Vec<Member> = Vec::new();
     for id in &order {
       if let Some(m) = avail.iter().find(|m| &m.id == id) {
@@ -313,66 +394,89 @@ pub async fn master_set_members(mgr: &SessionManager, order: Vec<String>, disabl
       m.enabled = !disabled.contains(&m.id);
     }
     st.members = out;
-    save_master(&st);
+    // Kunci yang kehilangan kandidat kembali Otomatis (evaluate #3).
+    if let master::Mode::Locked(q) = &st.mode.clone() {
+      if !st.members.iter().any(|m| m.enabled && (m.id == *q || m.platform == *q || m.label == *q)) {
+        st.mode = master::Mode::Auto;
+      }
+    }
+    save_master(&store)?;
   }
-  master_state(mgr).await
+  Ok(master_state(mgr, Some(&key)).await)
 }
 
-pub async fn master_set_mode(mgr: &SessionManager, query: Option<String>) -> MasterView {
+pub async fn master_set_mode(mgr: &SessionManager, master_id: Option<&str>, query: Option<String>) -> Result<MasterView, String> {
+  let key = master_key(master_id);
   {
-    let mut st = master_lock().lock().await;
+    let mut store = master_lock().lock().await;
+    let st = master_entry(&mut store, &key);
     st.mode = match query.filter(|q| !q.trim().is_empty()) {
       Some(q) => master::Mode::Locked(q),
       None => master::Mode::Auto,
     };
-    save_master(&st);
+    save_master(&store)?;
   }
-  master_state(mgr).await
+  Ok(master_state(mgr, Some(&key)).await)
 }
 
-pub async fn master_clear(mgr: &SessionManager) -> MasterView {
+pub async fn master_clear(mgr: &SessionManager, master_id: Option<&str>) -> Result<MasterView, String> {
+  let key = master_key(master_id);
   {
-    let mut st = master_lock().lock().await;
+    let mut store = master_lock().lock().await;
+    let st = master_entry(&mut store, &key);
     st.history.clear();
     st.cooldown_until.clear();
-    save_master(&st);
+    save_master(&store)?;
   }
-  master_state(mgr).await
+  Ok(master_state(mgr, Some(&key)).await)
 }
 
-/// Kirim satu pesan di Master. Progres teks dikirim lewat event `sinaps-master-progress`.
-pub async fn master_send(app: AppHandle, mgr: Arc<SessionManager>, text: String, lang_id: bool) -> Result<MasterView, String> {
-  if MASTER_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
-    return Err("MASTER_BUSY".into());
-  }
-  struct Reset;
-  impl Drop for Reset {
-    fn drop(&mut self) {
-      MASTER_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+/// Kirim satu pesan di Master kartu ini. Progres lewat event `sinaps-master-progress`.
+pub async fn master_send(app: AppHandle, mgr: Arc<SessionManager>, master_id: Option<&str>, text: String, lang_id: bool, setups: HashMap<String, AiSetup>) -> Result<MasterView, String> {
+  let key = master_key(master_id);
+  {
+    let mut busy = master_busy().lock().map_err(|_| "MASTER_BUSY".to_string())?;
+    if !busy.insert(key.clone()) {
+      return Err("MASTER_BUSY".into());
     }
   }
-  let _reset = Reset;
-  let mut st = master_lock().lock().await;
-  st.members = master::merge_members(&st.members, available_members(&mgr).await);
-  let now = crate::storage::now_ms();
-  let (rest, note) = master::resolve_command(&mut st, &text, lang_id);
-  if let Some(n) = note {
-    st.history.push(Msg { role: "system".into(), text: n, member_id: None, member_label: None, model: None, note: None, at_ms: now });
-  }
-  if !rest.trim().is_empty() {
-    st.history.push(Msg { role: "user".into(), text: rest, member_id: None, member_label: None, model: None, note: None, at_ms: now });
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let app2 = app.clone();
-    let fwd = tauri::async_runtime::spawn(async move {
-      while let Some(p) = rx.recv().await {
-        let _ = app2.emit(MASTER_EVENT, serde_json::json!({ "text": p }));
+  struct Reset(String);
+  impl Drop for Reset {
+    fn drop(&mut self) {
+      if let Ok(mut b) = master_busy().lock() {
+        b.remove(&self.0);
       }
-    });
-    let driver = AppMasterDriver { app: app.clone(), mgr: mgr.clone(), lang_id };
-    master::run_turn(&mut st, &driver, now, lang_id, Some(tx)).await;
-    fwd.abort();
+    }
   }
-  save_master(&st);
-  drop(st);
-  Ok(master_state(&mgr).await)
+  let reset = Reset(key.clone());
+  let save_result = {
+    let mut store = master_lock().lock().await;
+    let avail = available_members(&mgr).await;
+    let st = master_entry(&mut store, &key);
+    st.members = master::merge_members(&st.members, avail);
+    let now = crate::storage::now_ms();
+    let (rest, note) = master::resolve_command(st, &text, lang_id);
+    if let Some(n) = note {
+      st.history.push(Msg { role: "system".into(), text: n, member_id: None, member_label: None, model: None, note: None, at_ms: now });
+    }
+    if !rest.trim().is_empty() {
+      st.history.push(Msg { role: "user".into(), text: rest, member_id: None, member_label: None, model: None, note: None, at_ms: now });
+      let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+      let app2 = app.clone();
+      let fwd = tauri::async_runtime::spawn(async move {
+        while let Some(p) = rx.recv().await {
+          let _ = app2.emit(MASTER_EVENT, serde_json::json!({ "text": p }));
+        }
+      });
+      let driver = AppMasterDriver { app: app.clone(), mgr: mgr.clone(), lang_id, setups };
+      master::run_turn(st, &driver, now, lang_id, Some(tx)).await;
+      fwd.abort();
+    }
+    save_master(&store)
+  };
+  // Busy dilepas SEBELUM snapshot akhir dibaca, supaya pesan kedua bisa
+  // langsung dikirim (temuan kritis evaluate Devin #1).
+  drop(reset);
+  save_result?;
+  Ok(master_state(&mgr, Some(&key)).await)
 }

@@ -611,6 +611,20 @@ pub async fn scan_qr_code(app: &AppHandle) -> Result<MobileScanQrResponse, Strin
     .map_err(|e| e.to_string())
 }
 
+#[cfg(mobile)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileVoiceNoteResponse {
+  pub text: String,
+  pub cancelled: bool,
+}
+
+#[cfg(mobile)]
+pub async fn voice_note(app: &AppHandle, lang: &str) -> Result<MobileVoiceNoteResponse, String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge.0.run_mobile_plugin_async("voiceNote", serde_json::json!({ "lang": lang })).await.map_err(|e| e.to_string())
+}
+
 #[cfg(target_os = "android")]
 pub async fn save_download(
   app: &AppHandle,

@@ -2035,34 +2035,49 @@ fn sinaps_museapi_revoke_key(webview: tauri::Webview, id: String) -> Result<bool
 }
 
 #[tauri::command]
-async fn sinaps_master_state(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+async fn sinaps_master_state(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, master_id: Option<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
   sinaps_manager_only(&webview)?;
-  Ok(sinaps_muse_api_driver::master_state(&mgr).await)
+  Ok(sinaps_muse_api_driver::master_state(&mgr, master_id.as_deref()).await)
 }
 
 #[tauri::command]
-async fn sinaps_master_send(webview: tauri::Webview, app: tauri::AppHandle, mgr: State<'_, Arc<SessionManager>>, text: String, lang: String) -> Result<sinaps_muse_api_driver::MasterView, String> {
+async fn sinaps_master_send(webview: tauri::Webview, app: tauri::AppHandle, mgr: State<'_, Arc<SessionManager>>, master_id: Option<String>, text: String, lang: String, setups: Option<std::collections::HashMap<String, sinaps_muse_api_driver::AiSetup>>) -> Result<sinaps_muse_api_driver::MasterView, String> {
   sinaps_manager_only(&webview)?;
   let mgr = Arc::clone(&mgr);
-  sinaps_muse_api_driver::master_send(app, mgr, text, lang.starts_with("id")).await
+  sinaps_muse_api_driver::master_send(app, mgr, master_id.as_deref(), text, lang.starts_with("id"), setups.unwrap_or_default()).await
 }
 
 #[tauri::command]
-async fn sinaps_master_set_members(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, order: Vec<String>, disabled: Vec<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+async fn sinaps_voice_note(webview: tauri::Webview, app: tauri::AppHandle, lang: String) -> Result<serde_json::Value, String> {
   sinaps_manager_only(&webview)?;
-  Ok(sinaps_muse_api_driver::master_set_members(&mgr, order, disabled).await)
+  #[cfg(mobile)]
+  {
+    let r = platform::mobile::voice_note(&app, &lang).await?;
+    Ok(serde_json::json!({ "text": r.text, "cancelled": r.cancelled }))
+  }
+  #[cfg(not(mobile))]
+  {
+    let _ = (app, lang);
+    Err("VN native hanya di Android, ketik saja.".into())
+  }
 }
 
 #[tauri::command]
-async fn sinaps_master_set_mode(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, query: Option<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+async fn sinaps_master_set_members(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, master_id: Option<String>, order: Vec<String>, disabled: Vec<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
   sinaps_manager_only(&webview)?;
-  Ok(sinaps_muse_api_driver::master_set_mode(&mgr, query).await)
+  sinaps_muse_api_driver::master_set_members(&mgr, master_id.as_deref(), order, disabled).await
 }
 
 #[tauri::command]
-async fn sinaps_master_clear(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+async fn sinaps_master_set_mode(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, master_id: Option<String>, query: Option<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
   sinaps_manager_only(&webview)?;
-  Ok(sinaps_muse_api_driver::master_clear(&mgr).await)
+  sinaps_muse_api_driver::master_set_mode(&mgr, master_id.as_deref(), query).await
+}
+
+#[tauri::command]
+async fn sinaps_master_clear(webview: tauri::Webview, mgr: State<'_, Arc<SessionManager>>, master_id: Option<String>) -> Result<sinaps_muse_api_driver::MasterView, String> {
+  sinaps_manager_only(&webview)?;
+  sinaps_muse_api_driver::master_clear(&mgr, master_id.as_deref()).await
 }
 
 /// Notifikasi sistem untuk kartu persetujuan mesin (supaya terlihat walau app di latar belakang).
@@ -4393,6 +4408,7 @@ pub fn run() {
       sinaps_museapi_revoke_key,
       sinaps_master_state,
       sinaps_master_send,
+      sinaps_voice_note,
       sinaps_master_set_members,
       sinaps_master_set_mode,
       sinaps_master_clear,

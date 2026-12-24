@@ -1097,3 +1097,45 @@ button:active,.cmp-row:active,.cmp-card:active,.cmp-home-card:active,.cmp-thread
 .login-first-box { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
 .login-first-box .modal-desc { font-weight: 600; }
 #modal-use-cookies-btn { align-self: flex-start; }
+
+/* Tampilan 24 Des: Master full-bleed sama chat pribadi, avatar figura,
+   formulir tambah akun Lanjutan tertutup. */
+.sx-master-full{margin:0 -16px;padding:0 16px;display:flex;flex-direction:column;gap:12px}
+.sx-master-full .sx-master-log{display:flex;flex-direction:column;gap:10px}
+.sx-master-full .sx-master-msg{max-width:88%}
+.sx-master-full .sx-master-msg.is-user{align-self:flex-end}
+.cmp-figura{border:1px solid var(--wx-mob-divider,#26384a);border-radius:20px;padding:6px;background:var(--wx-mob-surface,#121934)}
+.modal-advanced{margin-top:12px;border-top:1px solid var(--wx-mob-divider,#26384a);padding-top:10px}
+.modal-advanced>summary{cursor:pointer;font-weight:600;padding:8px 0;list-style:none}
+.modal-advanced>summary::-webkit-details-marker{display:none}
+.modal-advanced>summary::after{content:" \203A";opacity:.7}
+.modal-advanced[open]>summary::after{content:" \2304"}
+.sx-master-full .sx-master-msg{padding:10px 14px;border-radius:16px;background:var(--wx-mob-surface,#121934);color:var(--wx-mob-text,#f6eddd);font-size:15px;line-height:1.5;overflow-wrap:anywhere}
+.sx-master-full .sx-master-msg.is-user{background:#105d59;color:#f6eddd;border-bottom-right-radius:6px}
+.sx-master-full .sx-master-msg.is-ai{border-bottom-left-radius:6px;align-self:flex-start}
+.sx-master-full .sx-pre{white-space:pre-wrap}
+.sx-master-full .sx-textarea{flex:1;min-height:44px}
+.sx-master-stage.cmp-presence-ringkas{display:flex;flex-direction:column;align-items:center;gap:8px}
+/* Rombak 24 Des: login provider, composer interaktif, setup AI */
+.provider-login{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:28px 8px 8px}
+.provider-login-logo{width:72px;height:72px;display:grid;place-items:center}
+.provider-login-logo-img{width:72px;height:72px;object-fit:contain;border-radius:18px}
+.provider-login-initial{width:72px;height:72px;border-radius:18px;display:grid;place-items:center;font-size:34px;font-weight:700;background:#121934;color:#f6eddd}
+.provider-login-title{font-size:28px;font-weight:700;line-height:1.15}
+.provider-login-sub{margin:0;font-size:14px;line-height:1.5;opacity:.75;max-width:340px}
+.provider-login-cookies{background:none;border:0;color:inherit;opacity:.65;font-size:13px;text-decoration:underline;cursor:pointer;padding:6px}
+.provider-login .cookie-import-section{width:100%;text-align:left}
+.sx-composer{display:flex;align-items:flex-end;gap:8px;background:var(--wx-mob-surface,#121934);border:1px solid var(--wx-mob-divider,#26384a);border-radius:24px;padding:6px}
+.sx-composer .sx-textarea{flex:1;border:0;background:transparent;resize:none;min-height:40px;padding:10px 4px;color:inherit;font:inherit}
+.sx-composer-btn{flex:0 0 44px;width:44px;height:44px;border-radius:50%;border:0;display:grid;place-items:center;background:transparent;color:inherit;cursor:pointer}
+.sx-composer-btn[hidden]{display:none}
+.sx-send-btn{background:#2f7cf6;color:#fff}
+.sx-composer-files{display:flex;flex-wrap:wrap;gap:6px}
+.sx-file-chip{display:inline-flex;gap:6px;align-items:center;padding:4px 10px;border-radius:999px;background:var(--wx-mob-surface,#121934);font-size:13px}
+.sx-file-chip button{background:none;border:0;color:inherit;cursor:pointer}
+.group-send-btn.sx-vn-btn,.group-send-btn.sx-send-btn{border-radius:50%;width:44px;height:44px;display:grid;place-items:center;padding:0}
+.group-send-btn[hidden]{display:none}
+.cmp-ai-setup{display:flex;flex-direction:column;gap:12px}
+.cmp-setup-field{display:flex;flex-direction:column;gap:6px;font-weight:600}
+.cmp-setup-field textarea,.cmp-setup-field input{border:1px solid var(--wx-mob-divider,#26384a);border-radius:14px;background:var(--wx-mob-surface,#121934);color:inherit;padding:12px;font:inherit;font-weight:400;resize:vertical}
+.cmp-setup-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}

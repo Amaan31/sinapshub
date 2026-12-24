@@ -101,8 +101,9 @@ import { confirmApprovalPin } from "./sinaps/pinGate";
 import { isLegacyMemorySite, memoryServerUrl } from "./sinaps/memoryServer";
 import { chatStructureFor, companionAvatarMode, filterCompanions, pickRecentCompanion, type CompanionFilter, type CompanionItem } from "./sinaps/companion";
 import { ecosystemFor, parseViewModes, resolveViewMode, serializeViewModes, type AiViewMode } from "./sinaps/viewMode";
-import { loginFirstHtml } from "./sinaps/loginFirst";
-import { parsePresenceModes, resolvePresenceMode, resolvePresenceState, serializePresenceModes, PRESENCE_IDLE_MS, type PresenceMode, type PresenceState } from "./sinaps/presence";
+import { loginFirstHtml, providerLogin } from "./sinaps/loginFirst";
+import { ICON_MIC, ICON_SEND_ARROW, bindComposerMorph, composerAction, startVoiceNoteNative } from "./sinaps/composer";
+import { resolvePresenceState, PRESENCE_IDLE_MS, type PresenceMode, type PresenceState } from "./sinaps/presence";
 import { AlurPersetujuan, labelTingkat, tindakanDariKartu, tingkatDariRingkasan, TINGKAT } from "./kartu-persetujuan";
 import type { DirectApprovalRequest as KartuApprovalRequest } from "./types";
 
@@ -2607,9 +2608,7 @@ let companionFilter: CompanionFilter = "all";
 // Pilihan terakhir diingat per AI.
 let aiViewModes: Record<string, AiViewMode> = (() => { try { return parseViewModes(localStorage.getItem("sinaps.aiViewMode")); } catch { return {}; } })();
 let companionProfileKey: string | null = null;
-// Kehadiran companion per AI: bawaan Otomatis (panggung Replika buka/idle,
-// header Muse scroll/mengetik), Penuh/Ringkas manual hanya pengunci.
-let presenceModes: Record<string, PresenceMode> = (() => { try { return parsePresenceModes(localStorage.getItem("sinaps.presenceMode")); } catch { return {}; } })();
+// Kehadiran companion: langsung otomatis, tanpa pilihan manual (Amaan 24 Des).
 let companionRecentKey: string | null = (() => { try { return localStorage.getItem("sinaps.companion.recent"); } catch { return null; } })();
 type MasterCard = { id: string; name: string };
 let masterCards: MasterCard[] = (() => { try { return JSON.parse(localStorage.getItem("sinaps.master.cards") || "[]"); } catch { return []; } })();
@@ -7551,8 +7550,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card">
-          <div class="modal-title">${title}</div>
-          <input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />
+          ${creating && providerLogin(targetProvider.id, targetProvider.entryUrl).method !== "key" ? "" : `<div class="modal-title">${title}</div>`}
+          ${creating ? loginFirstHtml({ providerId: targetProvider.id, providerName: localizeProviderShortName(targetProvider), entryUrl: targetProvider.entryUrl, cookieOpen: Boolean(modal.cookieOpen), cookieDraft: modal.cookieDraft ?? "", saving, logoHtml: renderProviderLogo(targetProvider, "provider-login-logo-img") }) : `<input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />`}
+          <details class="modal-advanced"><summary>Lanjutan</summary>
+          ${creating ? `<label class="modal-desc" for="modal-alias-input">Nama tampilan (opsional, kosongkan untuk pakai nama dari akun sesudah login)</label>
+          <input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />` : ""}
           ${supportsProxy ? `
             ${pools.length > 0 ? `
               <label class="modal-desc" for="modal-proxy-pool-select">${tHtml("代理方式（绑定代理池或使用独立代理）")}</label>
@@ -7665,6 +7667,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             ).join("")}
           </div>
           <div class="modal-hint">${platform === "windows" ? t("通过 WebView2 原生接口按账号独立生效，留空则使用系统时区。") : t("文档加载前注入该账号独立页面，支持夏令时，留空则使用系统时区。")}</div>
+          </details>
           ${!creating && (currentAcc?.providerId === "hark" || currentAcc?.providerId === "muse" || (currentAcc?.providerId === "dot" && !isMobilePlatform(platform))) ? `
             <label class="modal-check-row">
               <input id="modal-lightweight-toggle" class="setting-checkbox" type="checkbox" ${modal.lightweightChat ? "checked" : ""} ${saving ? "disabled" : ""} />
@@ -7672,7 +7675,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
           ` : ""}
           ${cookieInfo ? `<div class="cookie-detail-box ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.detailText)}</span></div>` : ""}
-          ${creating ? loginFirstHtml({ providerId: targetProvider.id, providerName: localizeProviderShortName(targetProvider), entryUrl: targetProvider.entryUrl, cookieOpen: Boolean(modal.cookieOpen), cookieDraft: modal.cookieDraft ?? "", saving }) : ""}
           ${creating ? "" : `
           <div class="cookie-import-section">
             <label class="modal-desc" for="modal-cookie-import-input">${t("导入 Cookie（支持从 Chrome 等浏览器登录后粘贴）")}</label>
@@ -7691,7 +7693,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-footer">
             ${!creating && currentAcc ? `<div class="modal-footer-left"><button id="modal-clear-data-btn" class="btn danger-outline" type="button" ${saving ? "disabled" : ""}>${modal.confirmClear ? t("确认清空？") : t("清空登录缓存")}</button><button class="btn danger-outline" data-provider-id="${escapeHtml(currentAcc.providerId)}" data-remove-uuid="${escapeHtml(currentAcc.uuid)}" type="button" ${saving ? "disabled" : ""}>${tHtml("移除账号")}</button></div>` : ""}
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
-            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? (creating ? t("创建中...") : t("保存中...")) : (creating ? (modal.cookieOpen && (modal.cookieDraft ?? "").trim() ? t("创建并打开") : t("Login dan buka")) : t("保存"))}</button>
+            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? (creating ? t("创建中...") : t("保存中...")) : (creating ? (modal.cookieOpen && (modal.cookieDraft ?? "").trim() ? t("创建并打开") : `Login ${escapeHtml(localizeProviderShortName(targetProvider))}`) : t("保存"))}</button>
           </div>
         </div>
       </div>
@@ -9967,7 +9969,7 @@ function renderMobileAiTab(state: ManagerSnapshot): string {
       ${renderMobileQuickMenu(state)}
     </div>
     ${groupBtn}
-    <div class="mobile-im-scroll"><div class="cmp-scroll">${masterChatHtml()}${renderCompanionGroups(state)}</div></div>`;
+    <div class="mobile-im-scroll"><div class="cmp-scroll">${masterChatHtml()}</div></div>`;
   }
   const items = buildCompanions(state);
   // Profil hanya tampil bila AI dipilih eksplisit. Render tidak boleh
@@ -10032,46 +10034,44 @@ function renderMobileCompanionProfile(state: ManagerSnapshot, groupBtn = ""): st
     ${groupBtn}
     <div class="mobile-im-scroll"><div class="cmp-scroll">
       ${(() => {
-        const presence = resolvePresenceMode(c.key, presenceModes);
-        const initialState: PresenceState = presence === "ringkas" ? "ringkas" : "penuh";
-        const stage = `<div class="cmp-presence-auto is-${initialState}" data-cmp-presence-auto data-presence-mode="${presence}" data-presence-state="${initialState}">
+        // Figura: avatar + nama saja, tanpa deskripsi (koreksi Amaan 24 Des).
+        // Kehadiran langsung otomatis, tanpa pilihan.
+        const initialState: PresenceState = "penuh";
+        return `<div class="cmp-presence-auto cmp-figura is-${initialState}" data-cmp-presence-auto data-presence-mode="otomatis" data-presence-state="${initialState}">
             <div class="cmp-presence-stage" data-cmp-presence-stage>
               ${companionAvatarHtml(c, "cmp-presence-photo")}
               <span class="cmp-presence-name">${escapeHtml(c.name)}</span>
-              <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
-              <span class="cmp-role">${escapeHtml(c.role)}</span>
             </div>
             <div class="cmp-presence-ringkas">
               ${companionAvatarHtml(c, "cmp-presence-avatar")}
               <span class="cmp-presence-pill">${escapeHtml(c.name)}</span>
-              <span class="cmp-status ${c.statusState}"><i></i>${escapeHtml(c.statusLabel)}</span>
             </div>
           </div>`;
-        return `${stage}
-      <div class="cmp-section-head"><span>${tHtml("Presence")}</span>${companionFavBtn(c)}</div>
-      <div class="cmp-view-seg" role="tablist" aria-label="${tHtml("Presence")}">
-        <button class="cmp-view-opt ${presence === "otomatis" ? "active" : ""}" data-cmp-presence-mode="otomatis" type="button" role="tab" aria-selected="${presence === "otomatis"}">${tHtml("Automatic")}</button>
-        <button class="cmp-view-opt ${presence === "penuh" ? "active" : ""}" data-cmp-presence-mode="penuh" type="button" role="tab" aria-selected="${presence === "penuh"}">${tHtml("Full")}</button>
-        <button class="cmp-view-opt ${presence === "ringkas" ? "active" : ""}" data-cmp-presence-mode="ringkas" type="button" role="tab" aria-selected="${presence === "ringkas"}">${tHtml("Compact")}</button>
-      </div>
-      <p class="cmp-view-desc">${presence === "otomatis" ? tHtml("Full stage when you open or idle, compact header while you scroll or type.") : presence === "penuh" ? tHtml("Your companion is present in full, like Replika. Scrolling shrinks the stage.") : tHtml("A round avatar and name label, like Muse. Quiet and discreet.")}</p>`;
       })()}
       ${(() => {
+        // Setup AI ini: persona, ingatan, model, mode, pengaturan akun.
         const eco = ecosystemFor(c);
         const mode = resolveViewMode(c.key, aiViewModes, c);
-        const ecoDesc = eco.kind === "muse"
-          ? t("Main chat and side chats, moving avatar, and its own workspace, skills, memory, and tools in the Sinaps Hub interface.")
-          : eco.kind === "runtime"
-            ? t("Works on this device itself: chat here, files and terminal in the device runtime, skills online or offline.")
-            : eco.kind === "api" || eco.kind === "cli"
-              ? t("Chat in the Sinaps Hub interface through its own API/CLI connection.")
-              : t("Chat in the Sinaps Hub interface through its own connection.");
-        return `<div class="cmp-section-head"><span>${tHtml("Display mode")}</span></div>
-      <div class="cmp-view-seg" role="tablist" aria-label="${tHtml("Display mode")}">
-        <button class="cmp-view-opt ${mode === "webview" ? "active" : ""}" data-cmp-view-mode="webview" type="button" role="tab" aria-selected="${mode === "webview"}">${tHtml("WebView")}</button>
-        <button class="cmp-view-opt ${mode === "ecosystem" ? "active" : ""}" data-cmp-view-mode="ecosystem" type="button" role="tab" aria-selected="${mode === "ecosystem"}" ${eco.available ? "" : "disabled"}>${tHtml("Ecosystem")}</button>
-      </div>
-      <p class="cmp-view-desc">${mode === "ecosystem" && eco.available ? escapeHtml(ecoDesc) : eco.available ? tHtml("The original website inside the app, exactly like its own web version.") : tHtml(eco.reason)}</p>`;
+        let setup: { persona?: string; memory?: string; model?: string } = {};
+        try { setup = JSON.parse(localStorage.getItem(`sinaps.aiSetup.${c.key}`) ?? "{}"); } catch { setup = {}; }
+        return `<div class="cmp-section-head"><span>Setup AI</span>${companionFavBtn(c)}</div>
+      <div class="cmp-ai-setup">
+        <label class="cmp-setup-field"><span>Persona</span>
+          <textarea data-ai-setup="persona" rows="3" maxlength="4000" placeholder="Sifat dan cara bicara AI ini">${escapeHtml(setup.persona ?? "")}</textarea></label>
+        <label class="cmp-setup-field"><span>Ingatan</span>
+          <textarea data-ai-setup="memory" rows="3" maxlength="4000" placeholder="Hal yang harus selalu diingat AI ini">${escapeHtml(setup.memory ?? "")}</textarea></label>
+        <label class="cmp-setup-field"><span>Model</span>
+          <input data-ai-setup="model" maxlength="120" placeholder="Nama model pilihan" value="${escapeHtml(setup.model ?? "")}" /></label>
+        <div class="cmp-view-seg" role="tablist" aria-label="Mode tampilan">
+          <button class="cmp-view-opt ${mode === "webview" ? "active" : ""}" data-cmp-view-mode="webview" type="button" role="tab" aria-selected="${mode === "webview"}">WebView</button>
+          <button class="cmp-view-opt ${mode === "ecosystem" ? "active" : ""}" data-cmp-view-mode="ecosystem" type="button" role="tab" aria-selected="${mode === "ecosystem"}" ${eco.available ? "" : "disabled"}>Ekosistem</button>
+        </div>
+        <div class="cmp-setup-actions">
+          <button class="cmp-chip active" data-ai-setup-save type="button">Simpan setup</button>
+          <button class="cmp-chip" data-ai-account-settings type="button">Pengaturan akun</button>
+          <span class="cmp-role" data-ai-setup-status>Persona, ingatan, dan model berlaku di Master, API, dan CLI. Di WebView provider, tampilannya tetap ekosistem asli mereka.</span>
+        </div>
+      </div>`;
       })()}
       ${threads}
       ${renderCompanionGroups(state)}
@@ -11054,7 +11054,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           ${
             hasBusyMsg
               ? `<button id="cue-direct-stop-btn" class="btn danger-outline group-send-btn" type="button" data-stop-msg-id="${escapeHtml(allMessages.slice().reverse().find((m) => m.status === "sending" || m.status === "streaming" || m.status === "queued")?.id ?? "")}">${tHtml("停止")}</button>`
-              : `<button id="cue-direct-send-btn" class="btn primary group-send-btn" type="button" ${cueDirectSending ? "disabled" : ""}>${cueDirectSending ? t("发送中…") : t("发送")}</button>`
+              : `<button id="cue-direct-vn-btn" class="btn group-send-btn sx-vn-btn" type="button" aria-label="VN" title="VN" ${cueDirectSending ? "disabled" : ""} ${composerAction(draftVal) === "vn" ? "" : "hidden"}>${ICON_MIC}</button><button id="cue-direct-send-btn" class="btn primary group-send-btn sx-send-btn" type="button" aria-label="${tHtml("发送")}" title="${tHtml("发送")}" ${cueDirectSending ? "disabled" : ""} ${composerAction(draftVal) === "send" ? "" : "hidden"}>${ICON_SEND_ARROW}</button>`
           }
         </div>
       </div>
@@ -13096,7 +13096,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 placeholder="${isMobilePlatform(state.platform) ? t("输入消息，@ 点名…") : t("输入消息，输入 @ 可点名成员，输入 / 可调出提示词模板（Enter 发送，Shift+Enter 换行）")}"
               >${escapeHtml(draftVal)}</textarea>
             </div>
-            <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? t("发送中…") : t("发送")}</button>
+            <button id="group-vn-btn" class="btn group-send-btn sx-vn-btn" type="button" aria-label="VN" title="VN" ${groupSending ? "disabled" : ""} ${composerAction(draftVal) === "vn" ? "" : "hidden"}>${ICON_MIC}</button>
+            <button id="group-send-btn" class="btn primary group-send-btn sx-send-btn" type="button" aria-label="${tHtml("发送")}" title="${tHtml("发送")}" ${groupSending ? "disabled" : ""} ${composerAction(draftVal) === "send" ? "" : "hidden"}>${ICON_SEND_ARROW}</button>
           </div>
         </div>
       </div>
@@ -13803,6 +13804,25 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   };
 
+
+  const bindVnButton = (btnId: string, inputId: string, onText: (text: string) => void) => {
+    let stop: (() => void) | null = null;
+    document.querySelector(btnId)?.addEventListener("click", () => {
+      if (stop) { stop(); stop = null; return; }
+      const started = startVoiceNoteNative({
+        lang: "id-ID",
+        onText: (text) => {
+          const input = document.querySelector<HTMLTextAreaElement>(inputId);
+          if (input) { input.value = input.value ? `${input.value} ${text}` : text; input.dispatchEvent(new Event("input", { bubbles: true })); }
+          onText(text);
+        },
+        onError: () => window.alert("VN gagal di perangkat ini, ketik saja."),
+        onEnd: () => { stop = null; },
+      });
+      if (!started) window.alert("VN belum didukung di perangkat ini, ketik saja.");
+      else stop = started;
+    });
+  };
   const openAddModalForProvider = async (targetPid: ProviderId) => {
     await setModal({
       kind: "add",
@@ -13924,14 +13944,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     creatingMaster = false;
     selectedMasterId = card.id;
     mobileTab = "ai";
-    await setMasterMembers(selected, boxes.map((b) => b.dataset.cmpMasterMember!));
+    await setMasterMembers(selected, boxes.map((b) => b.dataset.cmpMasterMember!), card.id);
     render();
   });
   document.querySelectorAll<HTMLElement>("[data-cmp-master]").forEach((el) => {
     el.addEventListener("click", () => {
       selectedMasterId = el.dataset.cmpMaster!;
       mobileTab = "ai";
-      void loadMasterChat().then(render);
+      void loadMasterChat(selectedMasterId).then(render);
       render();
     });
   });
@@ -13974,15 +13994,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       rerenderPreservingScroll();
     });
   });
-  document.querySelectorAll<HTMLElement>("[data-cmp-presence-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (!companionProfileKey) return;
-      const mode = btn.dataset.cmpPresenceMode as PresenceMode;
-      presenceModes = { ...presenceModes, [companionProfileKey]: mode };
-      try { localStorage.setItem("sinaps.presenceMode", serializePresenceModes(presenceModes)); } catch {}
-      rerenderPreservingScroll();
-    });
+  document.querySelector("[data-ai-setup-save]")?.addEventListener("click", () => {
+    if (!companionProfileKey) return;
+    const get = (k: string) => (document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-ai-setup="${k}"]`)?.value ?? "").trim();
+    try {
+      localStorage.setItem(`sinaps.aiSetup.${companionProfileKey}`, JSON.stringify({ persona: get("persona"), memory: get("memory"), model: get("model") }));
+      const st = document.querySelector("[data-ai-setup-status]");
+      if (st) st.textContent = "Tersimpan";
+    } catch { window.alert("Setup gagal disimpan di perangkat ini."); }
   });
+  document.querySelector("[data-ai-account-settings]")?.addEventListener("click", () => openHub("accounts"));
   const presenceAuto = document.querySelector<HTMLElement>("[data-cmp-presence-auto]");
   const presenceScroll = presenceAuto?.closest<HTMLElement>(".mobile-im-scroll");
   if (presenceAuto && presenceScroll) {
@@ -16036,6 +16057,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#group-send-btn")?.addEventListener("click", () => {
     void submitGroupMessage();
   });
+  bindComposerMorph(document.querySelector<HTMLTextAreaElement>("#group-chat-input"), document.querySelector("#group-vn-btn"), document.querySelector("#group-send-btn"));
+  bindVnButton("#group-vn-btn", "#group-chat-input", () => {});
 
   document.querySelector("#theme-toggle-btn")?.addEventListener("click", () => {
     cycleThemeMode();
@@ -18778,6 +18801,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       cueDirectDrafts[activeDraftKey] = cueDirectInput.value;
       autoResizeComposerTextarea(cueDirectInput);
     });
+    bindComposerMorph(cueDirectInput, document.querySelector("#cue-direct-vn-btn"), document.querySelector("#cue-direct-send-btn"), () => (directAttachedFiles[activeDraftKey] ?? []).length > 0);
+    bindVnButton("#cue-direct-vn-btn", "#cue-direct-input", () => {});
     cueDirectInput?.addEventListener("dragover", (e) => {
       e.preventDefault();
     });

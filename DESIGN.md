@@ -198,3 +198,26 @@ krem/navy/teal, amber hanya momen hidup, kehadiran companion otomatis
 (panggung saat buka/idle, header saat scroll/mengetik), Master avatar
 swipe siapa bertindak dan bukan grup, motion transform/opacity ringan,
 status nyata tanpa tombol palsu, Mode Privasi inisial."
+
+## 10. Keputusan konsep: rasa asli provider (23 Dec 2026)
+
+Keputusan Amaan 23 Dec 2026 15:42 WIB ("oke, thats what i want"):
+
+- Konsep Sinaps Hub tetap membawa AI lain (web dan app) masuk dengan
+  rasa aslinya, rasa "oh aku lagi di aplikasi ChatGPT nih" atau "loh
+  fiturnya, isinya, sama kayak aplikasi Muse nih" tidak boleh hilang.
+- WebView = rasa aplikasi provider (tampilan, fitur, isi akun mereka).
+  Ekosistem = rasa Sinaps. Dua mode ini penjaga rasa itu.
+- Mini-app bawaan per provider lewat API hanya jalan cadangan, buat
+  provider yang login web-nya mentok atau yang dipakai sebagai mesin
+  kerja. Bukan jalan utama, dan tidak mengganti provider yang rasa
+  aslinya penting seperti Muse.
+- Login bawaan tambah akun = login provider, tombol "Pakai cookies"
+  di bawah formulir login sebagai cadangan manual (23 Dec 2026).
+- Provider yang tidak punya ekosistem sendiri (API saja, tanpa web/app
+  rasa asli yang bisa dibawa masuk): tampilannya mengikuti template
+  provider Muse (arahan Amaan 23 Dec 2026 15:49 WIB). Mini-app/API
+  di Sinaps memakai pola tampilan chat Muse — header/avatar figura,
+  gelembung, composer — sebagai template, bukan kulit generik dan
+  bukan meniru merek provider lain secara menyesatkan. Identitas
+  provider tetap ditampilkan apa adanya di figura/header.

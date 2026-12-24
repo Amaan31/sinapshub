@@ -1374,6 +1374,23 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun voiceNote(invoke: Invoke) {
+        val lang = try { invoke.getArgs().getString("lang") } catch (_: Throwable) { null } ?: "id-ID"
+        activity.runOnUiThread {
+            try {
+                VoiceNoteBridge.setCallback { text, cancelled, error ->
+                    if (error != null) invoke.reject(error)
+                    else invoke.resolve(JSObject().apply { put("text", text ?: ""); put("cancelled", cancelled) })
+                }
+                val intent = Intent(activity, VoiceNoteActivity::class.java).putExtra("lang", lang)
+                activity.startActivity(intent)
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: "VN gagal di perangkat ini, ketik saja.")
+            }
+        }
+    }
+
     private fun computeSha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->

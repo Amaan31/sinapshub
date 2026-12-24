@@ -62,8 +62,11 @@ function esc(s: string): string {
 }
 
 /**
- * Bagian login formulir tambah akun. Bawaan: login provider.
- * Tombol "Pakai cookies" di bawah formulir login membuka impor cookie manual.
+ * Layar login provider (koreksi Amaan 24 Des 2026): tambah akun mukanya
+ * login provider itu sendiri, kurang lebih sama login aslinya, bukan
+ * formulir generik Sinaps. Tombol utama membuka halaman login resmi
+ * provider di WebView akun itu; nama sesudah login/dari akun.
+ * "Pakai cookies" cadangan kecil di bawahnya.
  */
 export function loginFirstHtml(opts: {
   providerId: string;
@@ -72,6 +75,7 @@ export function loginFirstHtml(opts: {
   cookieOpen: boolean;
   cookieDraft?: string;
   saving?: boolean;
+  logoHtml?: string;
 }): string {
   const login = providerLogin(opts.providerId, opts.entryUrl ?? "");
   const name = esc(opts.providerName);
@@ -87,11 +91,13 @@ export function loginFirstHtml(opts: {
         <div class="modal-hint">Cookie masuk ke profil terisolasi akun ini saja. Kosongkan kalau mau login biasa.</div>
       </div>`
     : "";
+  const logo = opts.logoHtml ?? `<span class="provider-login-initial" aria-hidden="true">${esc(Array.from(opts.providerName.trim())[0]?.toUpperCase() || "A")}</span>`;
   return `
-    <div class="login-first-box">
-      <div class="modal-desc">Login ${name}</div>
-      <div class="modal-hint">Tekan tombol di bawah, halaman login resmi ${name} dibuka di dalam app dan sesinya tersimpan otomatis untuk akun ini. Password tidak disimpan app.${login.note ? ` ${esc(login.note)}` : ""}</div>
-      <button id="modal-use-cookies-btn" class="btn mini-test-btn" type="button" aria-expanded="${opts.cookieOpen ? "true" : "false"}" ${disabled}>${opts.cookieOpen ? "Sembunyikan cookies" : "Pakai cookies"}</button>
+    <div class="provider-login" data-provider="${esc(opts.providerId)}">
+      <div class="provider-login-logo">${logo}</div>
+      <div class="provider-login-title">Login ${name}</div>
+      <p class="provider-login-sub">Halaman login resmi ${name} dibuka di dalam app, sesinya tersimpan untuk akun ini saja. Password tidak disimpan app.${login.note ? ` ${esc(login.note)}` : ""}</p>
+      <button id="modal-use-cookies-btn" class="provider-login-cookies" type="button" aria-expanded="${opts.cookieOpen ? "true" : "false"}" ${disabled}>${opts.cookieOpen ? "Sembunyikan cookies" : "Pakai cookies"}</button>
       ${cookieSection}
     </div>`;
 }

@@ -240,9 +240,8 @@ test("mode kehadiran per AI, avatar bergerak nyata", async () => {
   assert.deepEqual(p.parsePresenceModes('{"a":"penuh","b":"x"}'), { a: "penuh" });
   assert.equal(p.shouldShrinkPresence(0), false);
   assert.equal(p.shouldShrinkPresence(80), true);
-  assert.match(main, /sinaps\.presenceMode/);
-  assert.match(main, /data-cmp-presence-mode="penuh"/);
-  assert.match(main, /data-cmp-presence-mode="ringkas"/);
+  // 24 Des: kehadiran langsung otomatis, pilihan manual dihilangkan dari UI.
+  assert.doesNotMatch(main, /data-cmp-presence-mode/);
   assert.match(main, /cmp-presence-stage/);
   assert.match(main, /sinaps-av-img/);
   assert.match(hub, /accountAvatarVideoUrl/);
@@ -250,7 +249,7 @@ test("mode kehadiran per AI, avatar bergerak nyata", async () => {
   assert.match(css, /prefers-reduced-motion/);
 });
 
-test("kehadiran otomatis: buka/idle panggung, scroll/mengetik header, manual pengunci", async () => {
+test("kehadiran otomatis: buka/idle panggung, scroll/mengetik header, tanpa pilihan manual", async () => {
   const p = await import("../../src/sinaps/presence.ts");
   assert.equal(p.resolvePresenceMode("muse:1", {}), "otomatis");
   assert.deepEqual(p.parsePresenceModes('{"a":"otomatis","b":"penuh","c":"x"}'), { a: "otomatis", b: "penuh" });
@@ -267,7 +266,7 @@ test("kehadiran otomatis: buka/idle panggung, scroll/mengetik header, manual pen
   // Manual pengunci menang atas otomatis.
   assert.equal(p.resolvePresenceState("penuh", { scrollTop: 200, typing: true, idleMs: 0, prev: "ringkas" }), "penuh");
   assert.equal(p.resolvePresenceState("ringkas", { scrollTop: 0, typing: false, idleMs: 9999, prev: "penuh" }), "ringkas");
-  assert.match(main, /data-cmp-presence-mode="otomatis"/);
+  assert.match(main, /data-presence-mode="otomatis"/);
   assert.match(main, /resolvePresenceState/);
   assert.match(css, /cmp-presence-auto/);
 });

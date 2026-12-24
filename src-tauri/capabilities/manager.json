@@ -246,6 +246,7 @@
     "allow-sinaps-museapi-revoke-key",
     "allow-sinaps-master-state",
     "allow-sinaps-master-send",
+    "allow-sinaps-voice-note",
     "allow-sinaps-master-set-members",
     "allow-sinaps-master-set-mode",
     "allow-sinaps-master-clear",

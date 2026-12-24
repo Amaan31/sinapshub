@@ -73,6 +73,11 @@
             android:exported="false"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
         <activity
+            android:name="id.amaan.sinapshub.VoiceNoteActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+        <activity
             android:name="id.amaan.sinapshub.OAuthCallbackActivity"
             android:exported="true"
             android:launchMode="singleTask"

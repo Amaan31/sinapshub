@@ -237,6 +237,7 @@ const APP_COMMANDS: &[&str] = &[
   "sinaps_museapi_revoke_key",
   "sinaps_master_state",
   "sinaps_master_send",
+  "sinaps_voice_note",
   "sinaps_master_set_members",
   "sinaps_master_set_mode",
   "sinaps_master_clear",
