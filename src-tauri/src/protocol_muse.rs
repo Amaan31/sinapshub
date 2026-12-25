@@ -1921,6 +1921,9 @@ async fn connect_muse_noise(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<MuseNoiseConn> {
+  // Jaring: provider rustls harus terpasang sebelum client_async_tls,
+  // kalau tidak panic (logcat 25 Des 2026 13:56) dan pesan tidak terkirim.
+  crate::sinaps_relay::ensure_crypto_provider();
   let mut connected_ws = None;
   let mut last_ws_err = None;
   for attempt in 0..3 {
@@ -1965,6 +1968,7 @@ async fn connect_muse_noise(
       }
     };
 
+    eprintln!("[muse-diag] ws_connect attempt={} host={}", attempt, ws_host);
     match tokio::time::timeout(
       Duration::from_secs(12),
       tokio_tungstenite::client_async_tls(ws_url.as_str(), tcp_stream),
@@ -1972,13 +1976,16 @@ async fn connect_muse_noise(
     .await
     {
       Ok(Ok((ws, _))) => {
+        eprintln!("[muse-diag] ws_connected attempt={}", attempt);
         connected_ws = Some(ws);
         break;
       }
       Ok(Err(e)) => {
+        eprintln!("[muse-diag] ws_err attempt={}", attempt);
         last_ws_err = Some(format!("Muse Noise WS 连接失败: {e}"));
       }
       Err(_) => {
+        eprintln!("[muse-diag] ws_timeout attempt={}", attempt);
         last_ws_err = Some("Muse Noise WS 连接超时".to_string());
       }
     }

@@ -252,7 +252,11 @@ fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
 /// di dalam tokio-tungstenite PANIC sebelum request apa pun terkirim; task command Tauri
 /// mati dan invoke tidak pernah kembali, UI menggantung di "Menyambung…" selamanya.
 /// Pasang aws-lc-rs sebagai provider bawaan sekali sebelum WSS pertama.
-fn ensure_crypto_provider() {
+/// Wajib juga untuk WSS Muse (protocol_muse::connect_muse_noise): logcat POCO
+/// 25 Des 2026 13:56 lease+hatch token OK lalu panic persis di sini, chat.stream
+/// tidak pernah terkirim dan UI loading selamanya. Dipanggil saat startup (lib::run)
+/// dan di awal connect_muse_noise sebagai jaring.
+pub(crate) fn ensure_crypto_provider() {
   #[cfg(any(target_os = "android", target_os = "ios"))]
   {
     static ONCE: OnceLock<()> = OnceLock::new();

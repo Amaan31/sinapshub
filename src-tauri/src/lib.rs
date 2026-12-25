@@ -4076,6 +4076,9 @@ fn try_forward_cue_callback_from_cli() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  // Android/iOS: rustls punya dua provider (ring + aws-lc-rs); tanpa provider
+  // bawaan, WSS pertama (relay/Muse Noise) panic sebelum terkirim.
+  sinaps_relay::ensure_crypto_provider();
   #[cfg(desktop)]
   if try_forward_cue_callback_from_cli() {
     return;
