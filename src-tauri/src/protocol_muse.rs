@@ -56,6 +56,11 @@ fn muse_creds_cache_key(cookie_header: &str, proxy_url: Option<&url::Url>) -> St
 }
 
 pub fn resolve_noise_ws_url(gateway_url: &str) -> url::Url {
+  // muse-cli/muse-gateway pattern: always shared hatch host.
+  // Per-VM gateway hosts reset plain TLS at the edge.
+  let _ = gateway_url;
+  return url::Url::parse(DEFAULT_MUSE_NOISE_WS).unwrap();
+  #[allow(unreachable_code)]
   let trimmed = gateway_url.trim();
   if !trimmed.is_empty() {
     let normalized = if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
@@ -1948,6 +1953,7 @@ async fn connect_muse_noise(
         q.append_pair("notary_token", nt);
       }
       q.append_pair("app_id", "hatch-web");
+      q.append_pair("app_version", "2");
       q.append_pair("request_id", &request_id);
     }
 
@@ -4531,10 +4537,10 @@ async fn stream_muse_reply_baseline(
     }
 
     let read_timeout = match state.settle_deadline {
-      Some(sd) => Duration::from_millis(2500)
+      Some(sd) => Duration::from_millis(1000)
         .min(sd.saturating_duration_since(tokio::time::Instant::now()))
         .max(Duration::from_millis(10)),
-      None => Duration::from_millis(2500),
+      None => Duration::from_millis(1000),
     };
 
     let ev = match conn.read_next_event(read_timeout).await {
@@ -4546,7 +4552,7 @@ async fn stream_muse_reply_baseline(
           idle_deadline = (tokio::time::Instant::now() + Duration::from_secs(75)).min(hard_deadline);
         }
 
-        if state.reply_text.trim().is_empty() && last_history_poll_at.elapsed() >= Duration::from_millis(3000) {
+        if state.reply_text.trim().is_empty() && last_history_poll_at.elapsed() >= Duration::from_millis(1000) {
           last_history_poll_at = Instant::now();
           match conn.unary_json(SERVICE_DAEMON, "GET", "/chat/history?limit=15", &[], Duration::from_secs(8)).await {
             Ok((st, val)) => {
@@ -5025,11 +5031,11 @@ mod tests {
 
     assert_eq!(
       resolve_noise_ws_url("https://us-east.metaaivm.com").as_str(),
-      "wss://us-east.metaaivm.com/v1/noise"
+      DEFAULT_MUSE_NOISE_WS
     );
     assert_eq!(
       resolve_noise_ws_url("gw2.metaaivm.com:8443").as_str(),
-      "wss://gw2.metaaivm.com:8443/v1/noise"
+      DEFAULT_MUSE_NOISE_WS
     );
     assert_eq!(resolve_noise_ws_url("vm-123.internal").as_str(), DEFAULT_MUSE_NOISE_WS);
     assert_eq!(resolve_noise_ws_url("10.0.0.5:8080").as_str(), DEFAULT_MUSE_NOISE_WS);
