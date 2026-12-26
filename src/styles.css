@@ -1830,12 +1830,24 @@ body,
 }
 
 .mobile-shell .group-bubble {
-  font-size: 14px;
+  font-size: 16px;
   padding: 9px 13px;
   border-radius: 15px;
   max-width: 100%;
   overflow: hidden;
   box-sizing: border-box;
+}
+
+.mobile-shell .chat-time-divider span,
+.mobile-shell .group-provider-tag,
+.mobile-shell .group-msg-time,
+.mobile-shell .group-status-pill,
+.mobile-shell .group-msg-quote-ref,
+.mobile-shell .group-msg-targets,
+.mobile-shell .group-msg-foot,
+.mobile-shell .group-auth-card,
+.mobile-shell .group-error-box {
+  font-size: 12px;
 }
 
 .mobile-shell .cue-direct-modal .group-msg-name {
@@ -1890,34 +1902,34 @@ body,
 }
 
 .mobile-shell .composer-input-box {
-  min-height: 36px;
+  min-height: 44px;
   border-radius: 18px;
 }
 
 .mobile-shell .composer-input-box .group-chat-input {
   height: auto;
-  min-height: 34px;
+  min-height: 44px;
   max-height: 112px;
-  line-height: 20px;
+  line-height: 22px;
   padding: 7px 12px;
   border-radius: 0;
-  font-size: 14px;
+  font-size: 16px;
   resize: none;
   box-sizing: border-box;
   overflow-y: auto;
 }
 
 .mobile-shell .direct-attach-btn {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
   padding: 0;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
 .mobile-shell .group-send-btn {
-  height: 36px;
+  height: 44px;
   padding: 0 13px;
   border-radius: 18px;
   font-size: 13.5px;
