@@ -103,7 +103,7 @@ jobs:
 
   android:
     name: Android
-    runs-on: ubuntu-24.04
+    runs-on: zipline-2vcpu-ubuntu-2404
     timeout-minutes: 70
     env:
       NDK_VERSION: 28.2.13676358
@@ -237,7 +237,7 @@ jobs:
     name: Publish Release
     needs: [desktop, android, ios]
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true && inputs.android_variant == 'release')
-    runs-on: ubuntu-24.04
+    runs-on: zipline-2vcpu-ubuntu-2404
     permissions:
       contents: write
     steps:

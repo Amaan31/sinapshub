@@ -23,7 +23,7 @@ permissions:
 jobs:
   docker:
     name: Docker (linux/amd64, linux/arm64)
-    runs-on: ubuntu-24.04
+    runs-on: zipline-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
         with:
